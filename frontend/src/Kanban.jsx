@@ -59,7 +59,7 @@ export default function Kanban({id,labelledBy,admin,onOpenChat}){
   const total=data?.clients.length??0;
   return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel crm-board-panel">
     <header className="admin-head">
-      <div><h1>Kanban board</h1><p>{!data?'Loading…':total+' client'+(total===1?'':'s')+' · drag a card to change its stage'}</p></div>
+      <div><h1>Board</h1><p>{!data?'Loading…':total+' client'+(total===1?'':'s')+' · drag a card to change its stage'}</p></div>
       <div className="crm-filters">
         {admin&&<Dropdown variant="pill" icon="users" label="Show clients of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
         <label className="cp-search"><Icon name="search" size={16}/><span className="idle-sr">Search clients</span>

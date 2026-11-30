@@ -44,7 +44,7 @@ class Boundary extends Component{
 }
 const OFFLINE='offline-requirements';
 // [id, label, icon]
-const TABS=[['chat','Chat','chat'],['dashboard','Dashboard','chart'],['kanban','Kanban','board'],['calendar','Calendar','calendar'],['users','Users','users'],['register','Register user','userPlus'],['campaigns','Assign WA Num','campaign'],
+const TABS=[['chat','Chat','chat'],['dashboard','Dashboard','chart'],['kanban','Board','board'],['calendar','Calendar','calendar'],['users','Users','users'],['register','Register user','userPlus'],['campaigns','Assign WA Num','campaign'],
  ['assigned','Assign Contacts','contacts'],[OFFLINE,'Whatix AI','clipboard'],['numbers','Add Number','phone']];
 // On a phone these get their own bottom-bar button; the rest open from "More".
 const PHONE_TABS=['chat','users','campaigns','assigned'];
