@@ -23,8 +23,11 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
  const [removing,setRemoving]=useState(null);const[deleting,setDeleting]=useState(false);const[deleteError,setDeleteError]=useState('');
  const deleteDialog=useRef(null);
  const [page,setPage]=useState(1);const[search,setSearch]=useState('');const query=useDebounced(search.trim().toLowerCase());
- // Super Admin only: "outsiders" lists every Outsider and the users they created, apart from the Super Admin's own accounts.
+ // Super Admin only: "outsiders" lists the Outsiders, one row each, with the people they created nested
+ // beneath them (u.members). The server pages that list by Outsider, so a realm is never split.
  const [scope,setScope]=useState('users');const outsiders=superUser&&scope==='outsiders';
+ const [folded,setFolded]=useState(()=>new Set());
+ const fold=realm=>setFolded(s=>{const n=new Set(s);if(!n.delete(realm))n.add(realm);return n;});
  function showScope(next){if(next===scope)return;setScope(next);setPage(1);setSearch('');setUsers(null);setSummary(null);setNote('');setError('');}
  const [total,setTotal]=useState(0);const[summary,setSummary]=useState(null);const[fetching,setFetching]=useState(false);
  const seq=useRef(0),shownView=useRef(''),live=useRef(true),dialog=useRef(null);
@@ -71,8 +74,11 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
    const response=await authorizedFetch('/api/admin/users/'+encodeURIComponent(u.id)+'/ban',json({banLogin:next}));
    if(handled(response))return;
    if(response.status===204){
-    setUsers(list=>list&&list.map(x=>x.id===u.id?{...x,banLogin:next,sessionId:next?null:x.sessionId}:x));
-    setNote(next?`${u.username} can no longer sign in.`:`${u.username} can sign in again.`);load();return;
+    // Banning an Outsider suspends everyone in their realm with them.
+    const people=outsiders&&u.isOutsider?u.members?.length??0:0,them=people?` and their ${people} user${people===1?'':'s'}`:'';
+    const apply=x=>x.id===u.id?{...x,banLogin:next,sessionId:next?null:x.sessionId,members:x.members?.map(m=>({...m,realmBanned:next,sessionId:next?null:m.sessionId}))}:x;
+    setUsers(list=>list&&list.map(x=>({...apply(x),members:apply(x).members?.map(apply)})));
+    setNote(next?`${u.username}${them} can no longer sign in.`:`${u.username}${them} can sign in again.`);load();return;
    }
    if(response.status===404){setNote(`${u.username}'s account no longer exists.`);load();return;}
    throw await failure(response,`Could not ${next?'ban':'unban'} ${u.username}`);
@@ -100,7 +106,7 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
   try{
    const response=await authorizedFetch('/api/admin/sessions/'+encodeURIComponent(u.sessionId)+'/end',json({banLogin}));
    if(handled(response)){setTarget(null);return;}
-   if(response.status===204){setTarget(null);setNote(banLogin?`Ended ${u.username}'s session and banned the account.`:`Ended ${u.username}'s session.`);await load();return;}
+   if(response.status===204){setTarget(null);setNote(banLogin?`Ended ${u.username}'s session and banned the account${outsiders&&u.isOutsider?', together with everyone in their realm':''}.`:`Ended ${u.username}'s session.`);await load();return;}
    if(response.status===404){setTarget(null);setNote(`${u.username}'s session had already ended.`);await load();return;}
    throw await failure(response,'Could not end the session');
   }catch(err){setEndError(offline(err));}
@@ -133,21 +139,24 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
   :<><div className={'admin-table-wrap'+(fetching?' grid-loading':'')} aria-busy={fetching}><table className="admin-table um-table">
    <caption className="idle-sr">{outsiders?'Outsiders and their users':'All accounts'}</caption>
    <thead><tr><th scope="col">User</th><th scope="col">Status</th><th scope="col">Phone</th><th scope="col">Created</th><th scope="col">Last IP</th><th scope="col">Ban login</th><th scope="col"><span className="idle-sr">Actions</span></th></tr></thead>
-   <tbody>{users.map(u=>{
+   <tbody>{users.flatMap(g=>[g,...(outsiders&&!(folded.has(g.id)&&!query)?g.members??[]:[]).map(m=>({...m,parent:g}))]).map(u=>{
+    const child=!!u.parent,group=outsiders&&u.isOutsider,open=group&&!(folded.has(u.id)&&!query),people=u.members?.length??0;
     const on=u.sessionId!=null,showControls=!u.isSuperUser&&u.username!==signedInUsername,managed=owner||!u.isAdmin;
     // An admin inside an Outsider's realm is that Outsider's Sub-Admin.
     const subAdmin=u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&u.realm>0,chief=u.realm>0?'their admin':'the Super Admin';
-    return <tr key={u.id} className={[u.banLogin&&'um-banned',outsiders&&u.isOutsider&&'um-realm-head'].filter(Boolean).join(' ')||undefined}>
-    <th scope="row"><div className="admin-user"><ContactAvatar className="admin-avatar" contactId={u.phoneNumber} fallback={String(u.name||u.username||'?').slice(0,1).toUpperCase()}/>
+    return <tr key={u.id} className={[(u.banLogin||u.realmBanned)&&'um-banned',group&&'um-realm-head',child&&'um-child'].filter(Boolean).join(' ')||undefined}>
+    <th scope="row"><div className="admin-user">
+     {group&&<button type="button" className="um-fold" aria-expanded={open} disabled={!people||!!query} onClick={()=>fold(u.id)}
+       title={!people?'No users yet':open?'Hide their users':'Show their users'} aria-label={`${open?'Hide':'Show'} the users of ${u.username}`}><Icon name="chevron" size={16}/></button>}
+     <ContactAvatar className="admin-avatar" contactId={u.phoneNumber} fallback={String(u.name||u.username||'?').slice(0,1).toUpperCase()}/>
      <span className="um-who"><strong>{show(u.name)}</strong><small>@{show(u.username)}</small>
       {(u.isSuperUser||u.isAdmin)&&<span className="um-badges">{u.isSuperUser&&<span className="um-badge super">Super Admin</span>}
        {u.isAdmin&&!u.isSuperUser&&(u.isOutsider&&superUser?<span className="um-badge outsider">Outsider</span>:<span className="um-badge">{subAdmin?'Sub-Admin':'Admin'}</span>)}</span>}
       {/* The owner of the realm sees which numbers each admin was allotted. */}
       {owner&&u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&Array.isArray(u.numbers)&&<small className="um-realm">{u.numbers.length?u.numbers.map(n=>n.phone?'+'+n.phone:n.session).join(', '):'No WhatsApp number allotted'}</small>}
       {/* Super Admin's Outsiders list: an Outsider's own numbers and users; for their users, whose they are. */}
-      {outsiders&&u.isOutsider&&<small className="um-realm">{u.numbers?.length?u.numbers.map(n=>n.phone?'+'+n.phone:n.session).join(', '):'No WhatsApp number'} · {u.realmUsers??0} user{u.realmUsers===1?'':'s'}</small>}
-      {outsiders&&!u.isOutsider&&u.outsider&&<small className="um-realm">under {u.outsider.name||u.outsider.username}</small>}</span></div></th>
-    <td data-label="Status"><span className={'um-status'+(on?' on':'')}>{on?'Signed in':'Offline'}</span>{u.banLogin&&<span className="um-badge banned">Banned</span>}{u.mustChangePassword&&<span className="um-badge pending" title="Has not chosen their own password yet. They will be asked at their next sign-in.">Password pending</span>}</td>
+      {group&&<small className="um-realm">{u.numbers?.length?u.numbers.map(n=>n.phone?'+'+n.phone:n.session).join(', '):'No WhatsApp number'} · {u.realmUsers??0} user{u.realmUsers===1?'':'s'}{query&&people<(u.realmUsers??0)?` (${people} match${people===1?'':'es'})`:''}</small>}</span></div></th>
+    <td data-label="Status"><span className={'um-status'+(on?' on':'')}>{on?'Signed in':'Offline'}</span>{u.banLogin&&<span className="um-badge banned">Banned</span>}{!u.banLogin&&u.realmBanned&&<span className="um-badge banned" title="Their Outsider is banned, so nobody in that realm can sign in. Lifting the Outsider’s ban restores this account.">Suspended</span>}{u.mustChangePassword&&<span className="um-badge pending" title="Has not chosen their own password yet. They will be asked at their next sign-in.">Password pending</span>}</td>
     <td data-label="Phone" className="um-mono">{show(u.phoneNumber)}</td>
     <td data-label="Created">{date(u.dateCreated)}</td>
     <td data-label="Last IP" className="um-mono">{show(u.userIp)}</td>
@@ -163,7 +172,7 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
     </span></td>
    </tr>;})}</tbody>
   </table></div>
-  <Pagination page={page} total={total} onPage={setPage} disabled={fetching} noun="accounts"/></>}
+  <Pagination page={page} total={total} onPage={setPage} disabled={fetching} noun={outsiders?'outsiders':'accounts'}/></>}
   <dialog ref={deleteDialog} className="idle-dialog um-dialog" aria-labelledby="um-delete-title" aria-describedby="um-delete-desc" onCancel={e=>{if(deleting)e.preventDefault();else setRemoving(null);}} onClose={()=>setRemoving(null)}>
    {removing&&<>
     <h2 id="um-delete-title">Delete {removing.name||removing.username}?</h2>
@@ -181,7 +190,7 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
     <h2 id="um-end-title">End {target.name||target.username}'s session?</h2>
     <p id="um-end-desc">{target.name&&target.name!==target.username?<>@{target.username} </>:null}will be signed out of every open tab right away.</p>
     <label className="um-ban-option"><input type="checkbox" checked={ban} disabled={ending} onChange={e=>setBan(e.target.checked)}/>
-     <span><strong>Ban user</strong><small>Blocks future sign-ins until the ban is removed in the user directory.</small></span></label>
+     <span><strong>Ban user</strong><small>Blocks future sign-ins until the ban is removed in the user directory.{outsiders&&target.isOutsider?' Everyone this Outsider created is signed out and blocked with them.':''}</small></span></label>
     {endError&&<p className="idle-error" role="alert">{endError}</p>}
     <div className="idle-actions">
      <button type="button" className="idle-leave" disabled={ending} onClick={()=>setTarget(null)}>Cancel</button>

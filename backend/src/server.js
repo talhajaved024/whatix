@@ -541,8 +541,12 @@ function userProfile(account){
 function visibleAccount(actor,account){
   if(!account)return false;
   if(roleOf(actor)==='super_user')return true;
-  return account.username!==USERNAME && account.realm===realmOf(actor);
+  return account.username!==USERNAME && account.realm===realmOf(actor) && !hiddenOwner(actor,account);
 }
+// An Outsider heads their realm the way the Super Admin heads his: their own
+// account is shown to themselves and the Super Admin, not to the Sub-Admins and
+// users they created.
+const hiddenOwner=(actor,account)=>account.realm!==HOME && account.realm===account.id && account.username!==actor && roleOf(actor)!=='super_user';
 // Changes to an account of another realm are answered as if it did not exist.
 const reachable=(actor,account)=>!!account && (roleOf(actor)==='super_user' || account.realm===realmOf(actor));
 // What the owner of a realm is told about its accounts: the WhatsApp numbers
@@ -694,8 +698,10 @@ const directoryOrder=(a,b)=>(b.isSuperUser-a.isSuperUser)||(b.isAdmin-a.isAdmin)
 // Accounts number in the dozens and their order depends on live sign-ins, so
 // they are filtered and paged here rather than in SQL; only one page is sent.
 // Each caller gets the accounts of their own realm. scope=outsiders (Super Admin
-// only) lists every Outsider and the users they created instead, each Outsider
-// followed by their users.
+// only) lists the Outsiders instead, one row each, with the people they created
+// nested in members. That list is paged by Outsider, so a realm is never split
+// over two pages; a search keeps an Outsider who matches (with everyone) or
+// whose people match (with those people only).
 app.get('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
   const paging=pageRequest(req.query),q=searchTerm(req.query.q);
   const {role,campaign,campaignPhone:phone,scope}=req.query;
@@ -706,25 +712,35 @@ app.get('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
   if(outsiders && roleOf(req.auth.sub)!=='super_user')return res.status(403).json({error:'Super Admin access required'});
   try{
     const all=await accounts.list(),realm=realmOf(req.auth.sub);
-    let users=all.filter(account=>outsiders?account.realm!==HOME:account.realm===realm).map(userProfile);
+    if(outsiders){
+      const details=await realmDetails(all);
+      const rows=all.filter(account=>account.realm!==HOME).map(account=>({...userProfile(account),...details(account)}));
+      const hit=u=>[u.name,u.username,u.phoneNumber,...(u.numbers??[]).map(n=>n.phone)].some(v=>String(v??'').toLowerCase().includes(q));
+      let groups=rows.filter(u=>u.isOutsider).map(owner=>({...owner,members:rows.filter(u=>u.realm===owner.id && !u.isOutsider).sort(directoryOrder)}));
+      if(q)groups=groups.map(group=>hit(group)?group:{...group,members:group.members.filter(hit)}).filter(group=>hit(group) || group.members.length);
+      groups.sort((a,b)=>String(a.name??a.username).localeCompare(String(b.name??b.username)) || a.id-b.id);
+      const summary={total:rows.length,online:rows.filter(u=>u.sessionId!=null).length,outsiders:rows.filter(u=>u.isOutsider).length};
+      if(!paging)return res.json({users:groups,summary});
+      return res.json({users:groups.slice(paging.offset,paging.offset+paging.pageSize),summary,...pageMeta(paging,groups.length)});
+    }
+    let users=all.filter(account=>account.realm===realm).map(userProfile);
     // The super user's account is shown to the super user only: nobody else finds it
     // in the directory, its counts or a search.
-    if(roleOf(req.auth.sub)!=='super_user')users=users.filter(u=>!u.isSuperUser);
+    if(roleOf(req.auth.sub)!=='super_user')users=users.filter(u=>!u.isSuperUser && !hiddenOwner(req.auth.sub,u));
     if(role==='user')users=users.filter(u=>!u.isAdmin && !u.isSuperUser);
     const summary={total:users.length,online:users.filter(u=>u.sessionId!=null).length};
     // The owner of a realm also sees which numbers each admin holds.
-    if(outsiders || isOwner(req.auth.sub)){
+    if(isOwner(req.auth.sub)){
       const details=await realmDetails(all);
       users=users.map(u=>({...u,...details(u)}));
     }
-    if(outsiders)summary.outsiders=users.filter(u=>u.isOutsider).length;
     if(campaign!==undefined){
       const holders=new Set(await campaignStoreDb.userIdsFor(campaign,String(phone)));
       users=users.filter(u=>holders.has(u.id));
     }
-    if(q)users=users.filter(u=>[u.name,u.username,u.phoneNumber,u.outsider?.name,u.outsider?.username,...(u.numbers??[]).map(n=>n.phone)]
+    if(q)users=users.filter(u=>[u.name,u.username,u.phoneNumber,...(u.numbers??[]).map(n=>n.phone)]
       .some(v=>String(v??'').toLowerCase().includes(q)));
-    users.sort(outsiders?(a,b)=>String(a.outsider?.name??'').localeCompare(String(b.outsider?.name??''))||(a.realm-b.realm)||(b.isOutsider-a.isOutsider)||directoryOrder(a,b):directoryOrder);
+    users.sort(directoryOrder);
     if(!paging)return res.json({users,summary});
     res.json({users:users.slice(paging.offset,paging.offset+paging.pageSize),summary,...pageMeta(paging,users.length)});
   }catch{res.status(503).json({error:'Account database unavailable'});}
@@ -732,6 +748,18 @@ app.get('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
 function revokeAccount(account){
   const session=currentSession(account.username);
   if(session && session.userId===account.id)endSession(session,'admin_revoked');
+}
+// A banned account, or anyone in the realm of a banned Outsider.
+const barred=account=>!!account && (account.banLogin || account.realmBanned);
+// Banning an Outsider suspends the whole realm: everyone they created is signed
+// out with them, and none of them can sign in until the ban is lifted.
+function revokeBanned(account){
+  revokeAccount(account);
+  if(account.realm===HOME || account.realm!==account.id)return;
+  for(const username of [...sessions.keys()]){
+    const session=currentSession(username);
+    if(session && session.realm===account.id)endSession(session,'admin_revoked');
+  }
 }
 app.route('/api/admin/users/:id')
   .all(protectedRoute,adminAccess,(req,res,next)=>{
@@ -769,6 +797,7 @@ app.route('/api/admin/users/:id')
         (isOwner(req.auth.sub) || (!Object.hasOwn(req.body,'username') && !Object.hasOwn(req.body,'isAdmin')));};
       const result=await accounts.update(req.accountId,req.body,allowed,revokeAccount);
       if(result.status===200){
+        if(req.body.banLogin===true)revokeBanned(result.user);
         // No longer an admin: the numbers allotted to them as one are taken back.
         if(req.body.isAdmin===false && realms.adminSessions(req.accountId).length)await realms.setAdmin(req.accountId,[]).catch(()=>realms.refresh());
         // A display-name change shows in that user's header without signing in again.
@@ -819,7 +848,7 @@ app.post('/api/admin/users/:id/ban',protectedRoute,adminAccess,async(req,res)=>{
   const {banLogin}=req.body || {};
   if(typeof banLogin!=='boolean')return res.status(400).json({error:'banLogin must be a boolean'});
   try{
-    const status=await accounts.ban(Number(req.params.id),banLogin,account=>!reachable(req.auth.sub,account)?404:canManageAccount(req.auth.sub,account)?204:403,account=>{if(banLogin)revokeAccount(account);});
+    const status=await accounts.ban(Number(req.params.id),banLogin,account=>!reachable(req.auth.sub,account)?404:canManageAccount(req.auth.sub,account)?204:403,account=>{if(banLogin)revokeBanned(account);});
     res.sendStatus(status);
   }catch{res.status(503).json({error:'Account database unavailable'});}
 });
@@ -845,7 +874,7 @@ app.post('/api/admin/sessions/:id/end',protectedRoute,adminAccess,async(req,res)
         const status=await accounts.ban(session.userId,true,account=>{
           if(!canManageAccount(req.auth.sub,account))return 403;
           return account.username===session.username && currentSession(session.username)===session?204:404;
-        },revokeAccount);
+        },revokeBanned);
         return res.sendStatus(status);
       }catch{return res.status(503).json({error:'Could not save the account ban.'});}
     }
@@ -1093,7 +1122,7 @@ const teamChatServer=teamChat({server,allowedOrigin:isAllowedOrigin,otherUpgrade
       register(close){session.streams.add(close);return ()=>session.streams.delete(close);}
     };
   },
-  directory:async()=>(await accounts.list()).filter(account=>!account.banLogin)
+  directory:async()=>(await accounts.list()).filter(account=>!barred(account))
     .map(account=>({id:account.id,username:account.username,name:account.name||account.username,role:chatRole(account),realm:account.realm,
       outsider:account.realm!==HOME && account.realm===account.id}))
 });
@@ -1261,10 +1290,10 @@ async function createInboxRouter(SESSION){
   const broadcasts=await broadcastQueue(records(db,'broadcasts:'+sessionKey),{
     send:async(job,number,body)=>{
       const owner=await accounts.get(job.owner);
-      if(!owner || owner.banLogin || !opens(owner,SESSION) || (!owner.isAdmin && !await access.allowed(await access.load(job.owner),number)))return {ok:false,error:'Recipient is no longer assigned'};
+      if(!owner || barred(owner) || !opens(owner,SESSION) || (!owner.isAdmin && !await access.allowed(await access.load(job.owner),number)))return {ok:false,error:'Recipient is no longer assigned'};
       return broadcastSender(WAHA,SESSION,wahaHeaders,sent)(job,number,body);
     },
-    canSend:async id=>{const account=await accounts.get(id);return !!account && !account.banLogin;}
+    canSend:async id=>{const account=await accounts.get(id);return !barred(account) && !!account;}
   });
   // A media link is downloaded by the backend (never by WAHA) when the job is accepted.
   app.post('/api/broadcasts',async(req,res,next)=>{

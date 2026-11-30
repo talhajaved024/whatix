@@ -148,13 +148,19 @@ test('an Outsider works in a realm of their own', {timeout:60000}, async t => {
   assert.equal((await call(hadmin,'GET','/admin/users?scope=outsiders')).status,403);
   assert.equal((await call(outsider,'GET','/admin/users?scope=outsiders')).status,403);
   const listed=(await call(boss,'GET','/admin/users?scope=outsiders&page=1')).body;
-  assert.deepEqual(listed.users.map(u=>u.username),['out1','sub1']);   // the Outsider, then their users
+  // One row per Outsider, the people they created nested beneath; paged by Outsider.
+  assert.deepEqual(listed.users.map(u=>[u.username,u.members.map(m=>m.username)]),[['out1',['sub1']]]);
+  assert.equal(listed.total,1);
   assert.deepEqual(listed.summary,{total:2,online:1,outsiders:1});
   assert.deepEqual(listed.users[0].numbers,[{session:'second',status:'WORKING',phone:'15550002222'}]);
   assert.equal(listed.users[0].realmUsers,1);
-  assert.equal(listed.users[1].outsider.username,'out1');
+  assert.equal(listed.users[0].members[0].outsider.username,'out1');
   assert.ok(listed.users[0].sessionId);                                // session details, as in the Users grid
-  assert.deepEqual((await call(boss,'GET','/admin/users?scope=outsiders&q=15550002222')).body.users.map(u=>u.username),['out1']);
+  // A search keeps an Outsider who matches with everyone, or one whose people match with those people.
+  const found=async q=>(await call(boss,'GET','/admin/users?scope=outsiders&q='+q)).body.users.map(u=>[u.username,u.members.map(m=>m.username)]);
+  assert.deepEqual(await found('15550002222'),[['out1',['sub1']]]);
+  assert.deepEqual(await found('sub1'),[['out1',['sub1']]]);
+  assert.deepEqual(await found('huser'),[]);
   // Accounts of another realm do not exist for an admin.
   assert.equal((await call(hadmin,'GET','/admin/users/'+sub1.id)).status,404);
   assert.equal((await call(hadmin,'GET','/admin/users/'+out1.id)).status,404);
@@ -187,7 +193,11 @@ test('an Outsider works in a realm of their own', {timeout:60000}, async t => {
   assert.equal((await call(outsider,'PUT','/admin/users/'+idle.id+'/numbers',{sessions:['second']})).status,200);
   assert.deepEqual(await sessionsOf(unallotted),['second']);
   // A Sub-Admin manages the realm's regular users, not its admins, and makes no admins.
-  assert.deepEqual(await usernames(sub2),['deputy','idle','out1','sub1']);
+  // The Outsider heads the realm: their own account is not shown to the people they created.
+  assert.deepEqual(await usernames(sub2),['deputy','idle','sub1']);
+  assert.equal((await call(sub2,'GET','/admin/users/'+out1.id)).status,404);
+  assert.equal((await call(sub2,'GET','/admin/users?q=out1')).body.summary.total,3);
+  assert.equal((await call(outsider,'GET','/admin/users/'+out1.id)).status,200);
   assert.equal((await call(sub2,'POST','/admin/users',account('deputy2',{category:'admin'}))).status,403);
   assert.equal((await call(sub2,'PATCH','/admin/users/'+sub1.id,{name:'Sub One'})).status,200);
   assert.equal((await call(sub2,'PATCH','/admin/users/'+out1.id,{name:'Mine now'})).status,403);
@@ -207,6 +217,32 @@ test('an Outsider works in a realm of their own', {timeout:60000}, async t => {
   assert.equal((await call(outsider,'POST','/inboxes/second/api/campaign-contacts',{phoneNumber:923009990001,username:'sub1'},'15550002222')).status,201);
   await completePasswordSetup(base,'sub1',password);
   const sub=await signIn('sub1');
+  // Banning an Outsider suspends their whole realm: everyone is signed out and
+  // cannot sign in. Nothing is saved on their own accounts, so lifting the ban
+  // restores each of them as they were.
+  const attempt=async username=>(await fetch(base+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({credentials:Buffer.from(JSON.stringify({username,password})).toString('base64')})})).status;
+  const realmRow=async()=>(await call(boss,'GET','/admin/users?scope=outsiders')).body.users.find(u=>u.username==='out1');
+  assert.equal((await call(outsider,'POST','/admin/users/'+out1.id+'/ban',{banLogin:true})).status,403);   // nobody bans themselves
+  assert.equal((await call(boss,'POST','/admin/users/'+out1.id+'/ban',{banLogin:true})).status,204);
+  for(const who of [outsider,sub,sub2])assert.equal((await call(who,'GET','/my-campaigns')).status,401);
+  for(const username of ['out1','sub1','deputy'])assert.equal(await attempt(username),403);
+  assert.equal((await call(hadmin,'GET','/my-campaigns')).status,200);                                     // the home realm is untouched
+  let suspended=await realmRow();
+  assert.equal(suspended.banLogin,true);
+  assert.equal(suspended.members.every(m=>m.realmBanned && !m.banLogin && m.sessionId===null),true);
+  assert.equal((await call(boss,'POST','/admin/users/'+out1.id+'/ban',{banLogin:false})).status,204);
+  suspended=await realmRow();
+  assert.equal(suspended.banLogin || suspended.members.some(m=>m.realmBanned),false);
+  Object.assign(outsider,await signIn('out1'));Object.assign(sub,await signIn('sub1'));Object.assign(sub2,await signIn('deputy'));
+  // A ban of one person inside the realm stays theirs alone, whatever happens to the Outsider.
+  assert.equal((await call(boss,'POST','/admin/users/'+sub1.id+'/ban',{banLogin:true})).status,204);
+  assert.equal((await call(boss,'PATCH','/admin/users/'+out1.id,{banLogin:true})).status,200);
+  assert.equal((await call(sub2,'GET','/my-campaigns')).status,401);
+  assert.equal((await call(boss,'PATCH','/admin/users/'+out1.id,{banLogin:false})).status,200);
+  assert.equal(await attempt('sub1'),403);
+  assert.equal((await call(boss,'POST','/admin/users/'+sub1.id+'/ban',{banLogin:false})).status,204);
+  Object.assign(outsider,await signIn('out1'));Object.assign(sub,await signIn('sub1'));Object.assign(sub2,await signIn('deputy'));
   assert.deepEqual(await sessionsOf(sub),['second']);
   assert.deepEqual((await call(sub,'GET','/inboxes/second/api/second/chats/overview')).body,[{id:'923009990001@c.us'}]);
   assert.equal((await call(sub,'GET','/inbox-availability')).status,403);

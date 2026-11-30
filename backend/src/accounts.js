@@ -32,10 +32,15 @@ function profile(row){
     userIp:row.USER_IP,phoneNumber:row.PHONE_NUMBER,isAdmin:!!row.IS_ADMIN,mustChangePassword:!!row.MUST_CHANGE_PASSWORD,
     // 0: the Super Admin's own organisation. Otherwise the ID of the Outsider who owns this
     // account's realm; an Outsider's own account carries its own ID (realms.js).
-    realm:row.REALM??0}:null;
+    realm:row.REALM??0,
+    // Banning an Outsider suspends their whole realm: true for everyone they created
+    // while the Outsider is banned. Nothing is written on their own rows, so lifting
+    // the ban gives each of them back exactly the access they had.
+    realmBanned:!!row.REALM_BANNED}:null;
 }
+const ROW="SELECT u.*,(SELECT o.BAN_LOGIN FROM users o WHERE o.ID=u.REALM AND o.ID<>u.ID) AS REALM_BANNED FROM users u";
 export function accountStore(db,admin,cipher){
-  const get=(s,id)=>s.get('SELECT * FROM users WHERE ID=?',[id]);
+  const get=(s,id)=>s.get(ROW+' WHERE u.ID=?',[id]);
   // scrypt is slow on purpose. It runs outside the database queue, so a sign-in
   // (or a burst of wrong passwords) never stalls other requests (audit PERF-01).
   // Callers re-read the row afterwards and give up if it changed meanwhile.
@@ -48,7 +53,7 @@ export function accountStore(db,admin,cipher){
   const exists=(s,u)=>s.get('SELECT ID FROM users WHERE USER_NAME=?',[u]);
   return {
     usernameAvailable:u=>db.use(async s=>!reserved(u)&&!await exists(s,u)),
-    list:()=>db.use(async s=>(await s.all('SELECT * FROM users ORDER BY ID')).map(profile)),
+    list:()=>db.use(async s=>(await s.all(ROW+' ORDER BY u.ID')).map(profile)),
     get:id=>db.use(async s=>profile(await get(s,id))),
     // realm: the realm the account joins (0 by default), or 'own' for an Outsider, who
     // starts a realm of their own. within(s,account) runs in the same transaction, so what
@@ -115,7 +120,7 @@ export function accountStore(db,admin,cipher){
         const row=await get(s,checked.ID);
         // Renamed, deleted or given a new password while the hash ran: not this password any more.
         if(!unchanged(row,checked))return {status:401};
-        if(row.BAN_LOGIN)return {status:403};
+        if(row.BAN_LOGIN || row.REALM_BANNED)return {status:403};
         const result=verified(profile(row),false);
         if(result.status!==200)return result;
         if(row.USER_IP!==ip)await s.run('UPDATE users SET USER_IP=? WHERE ID=?',[ip,row.ID]);
