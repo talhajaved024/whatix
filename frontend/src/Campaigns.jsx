@@ -3,11 +3,11 @@ import Icon from './components/Icon.jsx';
 import {crmApi} from './crm.js';
 import './crm.css';
 
-// Add Campaign (admins): the campaign codes of this realm. A code added here
+// Add Campaign, a sub-tab of CRM for admins and the Super Admin: the campaign codes of this realm. A code added here
 // appears in the campaign list on every card of the CRM board, and as a filter
 // on the dashboard. Removing a code leaves its clients under no campaign.
 const date=iso=>iso?new Date(iso).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'—';
-export default function Campaigns({id,labelledBy,onForbidden}){
+export default function Campaigns({id,labelledBy,subtabs,onForbidden}){
   const [campaigns,setCampaigns]=useState(null);const[error,setError]=useState('');const[note,setNote]=useState('');
   const [code,setCode]=useState('');const[description,setDescription]=useState('');const[saving,setSaving]=useState(false);
   const [removing,setRemoving]=useState(null);const[deleting,setDeleting]=useState(false);
@@ -39,6 +39,7 @@ export default function Campaigns({id,labelledBy,onForbidden}){
     finally{setDeleting(false);setRemoving(null);load();}
   }
   return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel crm-campaigns">
+    {subtabs}
     <header className="admin-head">
       <div><h1>Add Campaign</h1><p>{campaigns===null?'Loading…':campaigns.length+' campaign code'+(campaigns.length===1?'':'s')+' · chosen per client on the CRM board'}</p></div>
     </header>

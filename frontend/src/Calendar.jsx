@@ -88,6 +88,10 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   const [draft,setDraft]=useState(null);
   const [clients,setClients]=useState([]);const[aliases,setAliases]=useState({});
   const [flash,setFlash]=useState(null);
+  const [dragging,setDragging]=useState(null);const[over,setOver]=useState(null);
+  // Reminder types switched off in the legend (call, message, other).
+  const [hidden,setHidden]=useState(()=>new Set());
+  const toggleType=key=>setHidden(set=>{const next=new Set(set);if(!next.delete(key))next.add(key);return next;});
   const seq=useRef(0);
   const days=useMemo(()=>gridDays(month),[month]);
   const load=useCallback(async()=>{
@@ -123,11 +127,13 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
     return ()=>clearTimeout(timer);
   },[focus]);
   useEffect(()=>{if(flash&&data)document.getElementById('crm-note-'+flash)?.scrollIntoView({block:'nearest'});},[flash,data]);
+  // A highlight set by a move or a click fades by itself.
+  useEffect(()=>{if(!flash||focus?.id===flash)return;const timer=setTimeout(()=>setFlash(null),2500);return ()=>clearTimeout(timer);},[flash,focus]);
   const byDay=useMemo(()=>{
     const map=new Map();
-    for(const r of data?.reminders??[])map.set(r.dueDate,[...(map.get(r.dueDate)??[]),r]);
+    for(const r of data?.reminders??[])if(!hidden.has(r.action))map.set(r.dueDate,[...(map.get(r.dueDate)??[]),r]);
     return map;
-  },[data]);
+  },[data,hidden]);
   const changed=()=>{load();announceReminders();};
   async function patch(reminder,body){
     setError('');
@@ -147,6 +153,25 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
     setSelected(next.getFullYear()===now.getFullYear()&&next.getMonth()===now.getMonth()?today:localDate(next));
   }
   const notes=byDay.get(selected)??[];
+  // Reminders the signed-in user can pick up and drop on another day.
+  function dropOn(key){
+    const moved=dragging;
+    setDragging(null);setOver(null);
+    if(!moved||moved.dueDate===key)return;
+    // Shown on its new day at once; the server's answer follows.
+    setData(d=>d&&{...d,reminders:d.reminders.map(r=>r.id===moved.id?{...r,dueDate:key}:r)});
+    setSelected(key);setFlash(moved.id);
+    patch(moved,{dueDate:key});
+  }
+  const dragProps=r=>r.mine?{draggable:true,
+    onDragStart:e=>{e.stopPropagation();e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',actionLabel(r.action));setDragging(r);},
+    onDragEnd:()=>{setDragging(null);setOver(null);}}:{};
+  const open=(data?.reminders??[]).filter(r=>!r.done);
+  const stats={today:open.filter(r=>r.dueDate===today).length,overdue:open.filter(r=>r.dueDate<today).length,
+    done:(data?.reminders??[]).filter(r=>r.done).length};
+  // What comes next after today, for the side panel.
+  const upcoming=open.filter(r=>r.dueDate>today&&r.dueDate!==selected&&!hidden.has(r.action)).slice(0,4);
+  const shortDate=text=>fromDate(text).toLocaleDateString([],{weekday:'short',day:'numeric',month:'short'});
   const thisMonth=month.getFullYear()===new Date().getFullYear()&&month.getMonth()===new Date().getMonth();
   return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel">
     {subtabs}
@@ -161,38 +186,62 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
     <div className="crm-calendar">
       <div className="crm-month">
         <div className="crm-month-head">
-          <button type="button" className="row-icon" aria-label="Previous month" onClick={()=>step(-1)}><span className="crm-prev"><Icon name="chevron" size={17}/></span></button>
-          <h2 aria-live="polite">{month.toLocaleDateString([],{month:'long',year:'numeric'})}</h2>
-          <button type="button" className="row-icon" aria-label="Next month" onClick={()=>step(1)}><span className="crm-next"><Icon name="chevron" size={17}/></span></button>
-          {!thisMonth&&<button type="button" className="admin-refresh" onClick={()=>{setMonth(monthStart(new Date()));setSelected(today);}}>This month</button>}
+          <div className="crm-month-nav">
+            <button type="button" className="row-icon" aria-label="Previous month" onClick={()=>step(-1)}><span className="crm-prev"><Icon name="chevron" size={17}/></span></button>
+            <h2 aria-live="polite">{month.toLocaleDateString([],{month:'long'})} <span>{month.getFullYear()}</span></h2>
+            <button type="button" className="row-icon" aria-label="Next month" onClick={()=>step(1)}><span className="crm-next"><Icon name="chevron" size={17}/></span></button>
+            <button type="button" className="crm-today" disabled={thisMonth&&selected===today} onClick={()=>{setMonth(monthStart(new Date()));setSelected(today);}}>Today</button>
+          </div>
+          <div className="crm-month-stats">
+            <span className={stats.today?'due':undefined}><strong>{stats.today}</strong> due today</span>
+            <span className={stats.overdue?'late':undefined}><strong>{stats.overdue}</strong> overdue</span>
+            <span><strong>{stats.done}</strong> done</span>
+          </div>
         </div>
-        <div className="crm-grid" role="grid" aria-label={month.toLocaleDateString([],{month:'long',year:'numeric'})} aria-busy={!data}>
-          {WEEKDAYS.map(day=><span key={day} className="crm-weekday" role="columnheader">{day}</span>)}
-          {days.map(day=>{
-            const key=localDate(day),list=byDay.get(key)??[],open=list.filter(r=>!r.done).length;
-            return <button key={key} type="button" role="gridcell" aria-selected={selected===key}
-              className={'crm-day'+(day.getMonth()!==month.getMonth()?' other':'')+(key===today?' today':'')+(selected===key?' on':'')}
-              aria-label={longDate(key)+(list.length?', '+list.length+' reminder'+(list.length===1?'':'s'):'')} onClick={()=>setSelected(key)} onDoubleClick={()=>setDraft(blank(key))}>
-              <span className="crm-day-number">{day.getDate()}</span>
-              {list.slice(0,2).map(r=><span key={r.id} className={'crm-chip '+r.action+(r.done?' done':'')}>{actionLabel(r.action)}{r.phoneNumber?' +'+String(r.phoneNumber).slice(-4):''}</span>)}
+        {/* The legend doubles as a filter: press a type to hide or show it. */}
+        <div className="crm-legend-row" role="group" aria-label="Show reminder types">
+          {ACTIONS.map(action=><button key={action.key} type="button" className={'crm-type '+action.key} aria-pressed={!hidden.has(action.key)} onClick={()=>toggleType(action.key)}><i aria-hidden="true"/>{action.label}</button>)}
+          <small>{dragging?'Drop it on a day to move it':'Drag a reminder to another day to move it'}</small>
+        </div>
+        <div key={month.getTime()} className={'crm-grid'+(dragging?' is-dragging':'')} role="grid" aria-label={month.toLocaleDateString([],{month:'long',year:'numeric'})} aria-busy={!data}>
+          {WEEKDAYS.map((day,i)=><span key={day} className={'crm-weekday'+(i>4?' weekend':'')} role="columnheader">{day}</span>)}
+          {(days[35].getMonth()===month.getMonth()?days:days.slice(0,35)).map((day,i)=>{
+            const key=localDate(day),list=byDay.get(key)??[],left=list.filter(r=>!r.done).length;
+            const late=left>0&&key<today;
+            return <div key={key} role="gridcell" tabIndex={0} aria-selected={selected===key}
+              className={'crm-day'+(day.getMonth()!==month.getMonth()?' other':'')+(i%7>4?' weekend':'')+(key===today?' today':'')+(selected===key?' on':'')+(over===key&&dragging&&dragging.dueDate!==key?' over':'')+(late?' late':'')}
+              aria-label={longDate(key)+(list.length?', '+list.length+' reminder'+(list.length===1?'':'s'):'')}
+              onClick={()=>setSelected(key)} onDoubleClick={()=>setDraft(blank(key))}
+              onKeyDown={e=>{if(e.target!==e.currentTarget)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();setSelected(key);}}}
+              onDragOver={e=>{if(dragging){e.preventDefault();e.dataTransfer.dropEffect='move';if(over!==key)setOver(key);}}}
+              onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget))setOver(null);}}
+              onDrop={e=>{e.preventDefault();dropOn(key);}}>
+              <span className="crm-day-top"><span className="crm-day-number">{day.getDate()}</span>
+                {left>0&&<span className="crm-day-count" aria-hidden="true">{left}</span>}
+                <button type="button" className="crm-day-add" title="Add a reminder on this day" aria-label={'Add a reminder on '+longDate(key)} onClick={e=>{e.stopPropagation();setSelected(key);setDraft(blank(key));}}><Icon name="plus" size={13}/></button></span>
+              {list.slice(0,2).map(r=><span key={r.id} className={'crm-chip '+r.action+(r.done?' done':'')+(dragging?.id===r.id?' dragging':'')} {...dragProps(r)}
+                title={actionLabel(r.action)+(r.phoneNumber?' '+(nameOf(r.phoneNumber)||'+'+r.phoneNumber):'')+(r.note?' · '+r.note:'')}>
+                <i aria-hidden="true"/>{r.dueTime&&<b>{r.dueTime}</b>}{r.phoneNumber?nameOf(r.phoneNumber)||'+'+String(r.phoneNumber).slice(-4):actionLabel(r.action)}</span>)}
               {list.length>2&&<span className="crm-chip more">+{list.length-2} more</span>}
-              {open>0&&<span className="crm-day-count" aria-hidden="true">{open}</span>}
-            </button>;
+            </div>;
           })}
         </div>
       </div>
       <aside className="crm-day-panel" aria-label={'Reminders on '+longDate(selected)}>
-        <div className="crm-day-head"><div><h2>{longDate(selected)}</h2><p>{notes.length?notes.length+' reminder'+(notes.length===1?'':'s'):'No reminders'}</p></div>
+        <div className="crm-day-head">
+          <span className="crm-date-badge" aria-hidden="true"><small>{fromDate(selected).toLocaleDateString([],{month:'short'})}</small><strong>{fromDate(selected).getDate()}</strong></span>
+          <div><h2>{selected===today?'Today':fromDate(selected).toLocaleDateString([],{weekday:'long'})}</h2><p>{notes.length?notes.length+' reminder'+(notes.length===1?'':'s'):'No reminders'}</p></div>
           <button type="button" className="row-icon" title="Add a reminder on this day" aria-label={'Add a reminder on '+longDate(selected)} onClick={()=>setDraft(blank(selected))}><Icon name="plus" size={17}/></button></div>
         <div className="crm-notes">
-          {notes.map((r,i)=><article key={r.id} id={'crm-note-'+r.id} className={'crm-note '+r.action+(r.done?' done':'')+(flash===r.id?' flash':'')} style={{'--tilt':(i%2?.6:-.6)+'deg'}}>
-            <header><strong>{actionLabel(r.action)}{r.phoneNumber?' '+(nameOf(r.phoneNumber)||'+'+r.phoneNumber):''}</strong>{r.dueTime&&<time>{r.dueTime}</time>}</header>
+          {notes.map((r,i)=><article key={r.id} id={'crm-note-'+r.id} className={'crm-note '+r.action+(r.done?' done':'')+(flash===r.id?' flash':'')+(dragging?.id===r.id?' dragging':'')} style={{'--tilt':(i%2?.8:-.8)+'deg','--i':i}} {...dragProps(r)}>
+            <header><strong>{actionLabel(r.action)}{r.phoneNumber?' '+(nameOf(r.phoneNumber)||'+'+r.phoneNumber):''}</strong>
+              {!r.done&&r.dueDate<today?<em className="crm-late">Overdue</em>:r.dueTime&&<time>{r.dueTime}</time>}</header>
             {r.phoneNumber&&nameOf(r.phoneNumber)&&<p className="crm-note-number">+{r.phoneNumber}</p>}
             {r.clientDetails&&<p className="crm-note-client">{r.clientDetails}</p>}
             {r.note&&<p>{r.note}</p>}
             {!r.mine&&<small className="crm-note-owner"><Icon name="person" size={12}/>{r.name||r.username}</small>}
             <footer>
-              {r.mine?<label className="crm-done"><input type="checkbox" checked={r.done} onChange={e=>patch(r,{done:e.target.checked})}/>Done</label>:<span className="crm-done">{r.done?'Done':'Open'}</span>}
+              {r.mine?<label className="crm-done"><input type="checkbox" checked={r.done} onChange={e=>patch(r,{done:e.target.checked})}/><span className="crm-check" aria-hidden="true"><Icon name="check" size={13}/></span>Done</label>:<span className="crm-done">{r.done?'Done':'Open'}</span>}
               <span className="row-actions">
                 {r.phoneNumber&&r.session&&onOpenChat&&<button type="button" className="row-icon" title="Open chat" aria-label={'Open chat with +'+r.phoneNumber} onClick={()=>onOpenChat(r)}><Icon name="chat" size={15}/></button>}
                 {r.mine&&<button type="button" className="row-icon" title="Edit" aria-label="Edit reminder" onClick={()=>setDraft({id:r.id,phoneNumber:r.phoneNumber?String(r.phoneNumber):'',clientDetails:r.clientDetails,action:r.action,note:r.note,dueDate:r.dueDate,dueTime:r.dueTime??''})}><Icon name="edit" size={15}/></button>}
@@ -201,6 +250,10 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
             </footer>
           </article>)}
           {!notes.length&&<button type="button" className="crm-note empty" onClick={()=>setDraft(blank(selected))}><Icon name="plus" size={18}/>Stick a reminder on this day</button>}
+          {upcoming.length>0&&<div className="crm-upcoming"><h3>Coming up</h3>
+            {upcoming.map(r=><button key={r.id} type="button" className={'crm-upcoming-item '+r.action} onClick={()=>{setMonth(monthStart(fromDate(r.dueDate)));setSelected(r.dueDate);setFlash(r.id);}}>
+              <i aria-hidden="true"/><span><strong>{actionLabel(r.action)}{r.phoneNumber?' '+(nameOf(r.phoneNumber)||'+'+r.phoneNumber):''}</strong><small>{shortDate(r.dueDate)}{r.dueTime?' · '+r.dueTime:''}</small></span>
+            </button>)}</div>}
         </div>
       </aside>
     </div>

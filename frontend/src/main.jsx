@@ -45,14 +45,16 @@ class Boundary extends Component{
 }
 const OFFLINE='offline-requirements';
 // [id, label, icon]
-const TABS=[['chat','Chat','chat'],['dashboard','Dashboard','chart'],['crm','CRM','board'],['add-campaign','Add Campaign','tag'],['users','Users','users'],['register','Register user','userPlus'],['campaigns','Assign WA Num','campaign'],
+const TABS=[['chat','Chat','chat'],['dashboard','Dashboard','chart'],['crm','CRM','board'],['users','Users','users'],['register','Register user','userPlus'],['campaigns','Assign WA Num','campaign'],
  ['assigned','Assign Contacts','contacts'],[OFFLINE,'Whatix AI','clipboard'],['numbers','Add Number','phone']];
 // On a phone these get their own bottom-bar button; the rest open from "More".
 const PHONE_TABS=['chat','users','campaigns','assigned'];
 // Regular users: the chat and their own clients and reminders.
 const USER_TAB_IDS=['chat','dashboard','crm'];
-// The CRM tab holds the board and the calendar as sub-tabs.
-const CRM_VIEWS=[['board','Board','board'],['calendar','Calendar','calendar']];
+// The CRM tab holds the board and the calendar as sub-tabs, and for admins and
+// the Super Admin a third one, Add Campaign, where they enter campaign codes.
+const CRM_VIEWS=[['board','Board','board'],['calendar','Calendar','calendar'],['campaigns','Add Campaign','tag']];
+const ADMIN_CRM_VIEWS=['campaigns'];
 const USER_TABS=TABS.filter(([id])=>USER_TAB_IDS.includes(id));
 // Add Number (pairing, logging out and deleting WhatsApp numbers) is the Super
 // Admin's alone; the server refuses it to everyone else.
@@ -206,14 +208,14 @@ function AuthGate(){
  let panel=null;
  if(tab==='dashboard')panel=<Boundary key="dashboard" name="dashboard"><Suspense fallback={<PanelLoading/>}><Dashboard id="panel-dashboard" labelledBy="tab-dashboard" admin={admin}/></Suspense></Boundary>;
  const crmTabs=<div className="um-scope crm-subtabs" role="tablist" aria-label="CRM views">
-  {CRM_VIEWS.map(([key,label,icon])=><button key={key} type="button" role="tab" aria-selected={crmView===key} onClick={()=>{setReminderFocus(null);setCrmView(key);}}><Icon name={icon} size={15}/>{label}</button>)}
+  {CRM_VIEWS.filter(([key])=>admin||!ADMIN_CRM_VIEWS.includes(key)).map(([key,label,icon])=><button key={key} type="button" role="tab" aria-selected={crmView===key} onClick={()=>{setReminderFocus(null);setCrmView(key);}}><Icon name={icon} size={15}/>{label}</button>)}
  </div>;
- if(tab==='crm')panel=openChat=><Boundary key={'crm-'+crmView} name={crmView==='board'?'CRM board':'calendar'}><Suspense fallback={<PanelLoading/>}>
-  {crmView==='board'
+ if(tab==='crm')panel=openChat=><Boundary key={'crm-'+crmView} name={crmView==='board'?'CRM board':crmView==='calendar'?'calendar':'campaigns'}><Suspense fallback={<PanelLoading/>}>
+  {admin&&crmView==='campaigns'?<Campaigns id="panel-crm" labelledBy="tab-crm" subtabs={crmTabs} onForbidden={()=>setCrmView('board')}/>
+   :crmView!=='calendar'
    ?<Kanban id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} onOpenChat={clientChat(openChat)}/>
    :<Calendar id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} focus={reminderFocus} onOpenChat={clientChat(openChat)}/>}
  </Suspense></Boundary>;
- if(admin&&tab==='add-campaign')panel=<Boundary key="add-campaign" name="campaigns"><Suspense fallback={<PanelLoading/>}><Campaigns id="panel-add-campaign" labelledBy="tab-add-campaign" onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='users')panel=<Boundary key="users" name="user management"><Suspense fallback={<PanelLoading/>}><Users id="panel-users" labelledBy="tab-users" superUser={superUser} realmOwner={realmOwner} signedInUsername={user.username} onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='register')panel=<Boundary key="register" name="registration"><Suspense fallback={<PanelLoading/>}><Register id="panel-register" labelledBy="tab-register" superUser={superUser} realmOwner={realmOwner} onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='campaigns')panel=<Boundary key="campaigns" name="campaign assignment"><Suspense fallback={<PanelLoading/>}><AssignCampaigns id="panel-campaigns" labelledBy="tab-campaigns" onForbidden={toChat}/></Suspense></Boundary>;

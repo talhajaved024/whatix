@@ -1,8 +1,8 @@
 /* Dashboard, Kanban and Calendar tabs (crm.js). Text keeps the app's inks; a stage's colour is carried by its dot or mark. */
 .crm-panel{max-width:1320px}
 .crm-filters{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.crm-filters .cp-search{flex:0 1 240px}
-@media(min-width:681px){.crm-filters{flex-wrap:nowrap}.crm-filters .cp-search{min-width:180px}}
+.crm-filters .cp-search{flex:0 1 300px}
+@media(min-width:681px){.crm-filters{flex-wrap:nowrap}.crm-filters .cp-search{min-width:250px}}
 .crm-dot{display:inline-block;flex:none;width:10px;height:10px;border-radius:50%}
 
 /* Dashboard */
@@ -44,73 +44,169 @@
 .crm-table tbody th{font-weight:600}.crm-table th small{font-weight:400;color:#6a7f75}
 .crm-table tfoot th,.crm-table tfoot td{font-weight:700;border-bottom:0}
 
-/* Kanban */
+/* Board (kanban). --stage is the column's stage colour; it tints the column, never the text. */
 .crm-board-panel{max-width:1420px}
-.crm-board{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:repeat(4,minmax(220px,1fr));gap:12px;overflow-x:auto}
-.crm-column{display:flex;flex-direction:column;min-height:260px;min-width:0;border-radius:18px;border:1px solid #ffffffcc;background:#f3f7f4cc;transition:background .15s,box-shadow .15s}
-.crm-column.over{background:#e3f4e9;box-shadow:inset 0 0 0 2px #2fa57b}
-.crm-column-head{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:4px 8px;padding:14px 16px 10px;border-top:4px solid var(--stage);border-radius:18px 18px 0 0}
-.crm-column-head h2{font-size:15px;font-weight:700;margin:0}
-.crm-column-head small{grid-column:1/-1;font-size:12px;color:#6a7f75}
-.crm-count{min-width:26px;padding:2px 8px;border-radius:999px;font-size:12.5px;font-weight:700;text-align:center;color:#183a34;background:#ffffffd9;font-variant-numeric:tabular-nums}
-.crm-cards{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:8px;padding:4px 10px 12px;overflow-y:auto}
-.crm-client{padding:11px 12px;border-radius:13px;border:1px solid #dfe7e1;background:#fff;box-shadow:0 2px 6px #183a340f;cursor:grab;transition:box-shadow .15s,transform .15s}
-.crm-client:hover{box-shadow:0 8px 18px #183a341f;transform:translateY(-1px)}
-.crm-client.dragging{opacity:.45}
-.crm-client-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.crm-client-top strong{font-size:14.5px;font-variant-numeric:tabular-nums}
-.crm-client-top .row-icon{width:28px;height:28px;border-radius:8px}
-.crm-client-meta{display:flex;flex-wrap:wrap;gap:3px 12px;margin:5px 0 8px;font-size:12.5px;color:#52675e}
+.crm-pipeline{display:grid;gap:10px;padding:14px 18px;border-radius:16px;border:1px solid #ffffffcc;background:#ffffffb8;box-shadow:0 4px 14px #183a3412}
+.crm-pipeline-bar{display:flex;gap:3px;height:10px}
+.crm-pipeline-bar span{min-width:6px;border-radius:999px;transition:flex-grow .5s cubic-bezier(.2,.8,.2,1)}
+.crm-pipeline ul{display:flex;flex-wrap:wrap;gap:6px 26px;margin:0;padding:0;list-style:none;font-size:13px;color:#52675e}
+.crm-pipeline li{display:flex;align-items:center;gap:7px}
+.crm-pipeline strong{color:#183a34;font-variant-numeric:tabular-nums}.crm-pipeline em{font-style:normal;font-size:12px;color:#8a9b93}
+.crm-board{flex:1 1 auto;min-height:320px;display:grid;grid-template-columns:repeat(4,minmax(236px,1fr));gap:14px;overflow-x:auto;padding-bottom:4px}
+.crm-column{display:flex;flex-direction:column;min-height:260px;min-width:0;border-radius:20px;border:1px solid color-mix(in srgb,var(--stage) 22%,#fff);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--stage) 13%,#fff) 0,color-mix(in srgb,var(--stage) 5%,#f6f9f7) 150px);transition:box-shadow .2s,transform .2s,border-color .2s}
+.crm-column.target{border-style:dashed;border-color:color-mix(in srgb,var(--stage) 55%,#fff)}
+.crm-column.over{border-style:solid;border-color:var(--stage);box-shadow:0 0 0 3px color-mix(in srgb,var(--stage) 28%,transparent),0 18px 36px #183a3426;transform:translateY(-3px)}
+.crm-column-head{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:5px 10px;padding:16px 16px 12px}
+.crm-column-mark{width:12px;height:12px;border-radius:50%;background:var(--stage);box-shadow:0 0 0 4px color-mix(in srgb,var(--stage) 22%,transparent)}
+.crm-column-head h2{font-size:15.5px;font-weight:700;margin:0;letter-spacing:-.2px}
+.crm-column-head small{grid-column:1/-1;font-size:12px;color:#52675e}
+.crm-count{min-width:30px;padding:3px 10px;border-radius:999px;font-size:12.5px;font-weight:700;text-align:center;color:#fff;background:var(--stage);font-variant-numeric:tabular-nums}
+.crm-column:nth-child(4) .crm-count{color:#3b2300}
+.crm-column-share{grid-column:1/-1;height:4px;margin-top:4px;border-radius:999px;background:#ffffffb3;overflow:hidden}
+.crm-column-share i{display:block;height:100%;border-radius:999px;background:var(--stage);transition:width .5s cubic-bezier(.2,.8,.2,1)}
+.crm-cards{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:10px;padding:4px 12px 14px;overflow-y:auto;scrollbar-width:thin}
+.crm-drop{display:flex;align-items:center;justify-content:center;gap:6px;min-height:54px;font-size:13px;font-weight:700;color:#3d5a4f;border:2px dashed color-mix(in srgb,var(--stage) 60%,#fff);border-radius:14px;background:#ffffff8c;animation:crm-drop-in .2s ease both}
+.crm-column.over .crm-drop{color:#183a34;background:#fff;border-color:var(--stage);min-height:74px}
+@keyframes crm-drop-in{from{opacity:0;min-height:0}}
+.crm-client{position:relative;padding:12px 12px 10px 16px;border-radius:14px;border:1px solid #e3eae5;background:#fff;box-shadow:0 2px 6px #183a340f;cursor:grab;overflow:hidden;transition:box-shadow .2s,transform .2s,border-color .2s}
+.crm-client::before{content:"";position:absolute;inset:0 auto 0 0;width:4px;background:var(--stage)}
+.crm-client:hover{border-color:color-mix(in srgb,var(--stage) 40%,#e3eae5);box-shadow:0 12px 24px #183a3424;transform:translateY(-2px)}
+.crm-client:active{cursor:grabbing}
+.crm-client.dragging{opacity:.4;transform:rotate(-2deg) scale(.97);box-shadow:none}
+.crm-client.landed{animation:crm-land .6s cubic-bezier(.2,.9,.3,1.3) both}
+@keyframes crm-land{0%{transform:scale(.9);box-shadow:0 0 0 0 color-mix(in srgb,var(--stage) 60%,transparent)}60%{transform:scale(1.03)}100%{transform:none;box-shadow:0 0 0 12px transparent}}
+.crm-client-top{display:flex;align-items:center;gap:10px}
+.crm-avatar{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:11px;font-size:14px;font-weight:700;color:#183a34;background:color-mix(in srgb,var(--stage) 18%,#fff)}
+.crm-client-id{flex:1;min-width:0;display:grid}
+.crm-client-id strong{font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+.crm-client-id small{font-size:12px;color:#6a7f75;font-variant-numeric:tabular-nums}
+.crm-chat{flex:none;display:grid;place-items:center;width:30px;height:30px;padding:0;color:#167456;border:0;border-radius:9px;background:#e9f6ee;cursor:pointer;opacity:.75;transition:opacity .15s,background .15s,transform .15s}
+.crm-client:hover .crm-chat,.crm-chat:focus-visible{opacity:1}.crm-chat:hover{color:#fff;background:#167456;transform:scale(1.08)}
+.crm-chat:focus-visible{outline:2px solid #167456;outline-offset:2px}
+.crm-client-meta{display:flex;flex-wrap:wrap;gap:3px 12px;margin:9px 0 8px;font-size:12.5px;color:#52675e}
 .crm-client-meta span{display:inline-flex;align-items:center;gap:4px;min-width:0}
-.crm-client-foot{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.crm-campaign{display:inline-flex;align-items:center;gap:5px;max-width:100%;margin:0 0 10px;padding:3px 4px 3px 9px;border-radius:999px;color:#6a7f75;border:1px dashed #cdd8cf;background:#f6faf7;transition:background .15s,border-color .15s}
+.crm-campaign.set{color:#174d3d;border:1px solid #a9dcc0;background:#dff5e8}
+.crm-campaign:hover,.crm-campaign:focus-within{border-color:#167456}
+.crm-campaign select{min-width:0;max-width:150px;padding:2px 2px 2px 0;font:inherit;font-size:12px;font-weight:600;color:inherit;border:0;background:transparent;cursor:pointer}
+.crm-campaign select:focus-visible{outline:none}
+.crm-client-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:9px;border-top:1px solid #edf2ee}
 .crm-client-foot small{min-width:0;font-size:11.5px;color:#6a7f75}
-.crm-move select{max-width:108px;padding:4px 6px;font:inherit;font-size:12px;color:#183a34;border:1px solid #cdd8cf;border-radius:8px;background:#fff;cursor:pointer}
-.crm-column-empty{margin:auto;padding:18px 8px;font-size:13px;color:#8a9b93;text-align:center}
-.crm-more{padding:8px;font:inherit;font-size:12.5px;font-weight:600;color:#167456;border:1px dashed #b7d6c5;border-radius:10px;background:transparent;cursor:pointer}
+/* The four stage dots: the filled one is the client's stage; press another to move it there. */
+.crm-steps{flex:none;display:inline-flex;gap:5px;padding:4px 6px;border-radius:999px;background:#f1f5f2}
+.crm-steps button{width:14px;height:14px;padding:0;border-radius:50%;border:2px solid var(--step);background:transparent;cursor:pointer;transition:transform .15s,background .15s,box-shadow .15s}
+.crm-steps button:hover{transform:scale(1.3);background:color-mix(in srgb,var(--step) 35%,#fff)}
+.crm-steps button[aria-pressed=true]{background:var(--step);box-shadow:0 0 0 3px color-mix(in srgb,var(--step) 25%,transparent);cursor:default;transform:none}
+.crm-steps button:focus-visible{outline:2px solid #183a34;outline-offset:2px}
+.crm-column-empty{display:grid;justify-items:center;gap:8px;margin:auto;padding:22px 10px;font-size:13px;color:#7c8f86;text-align:center}
+.crm-column-empty svg{opacity:.5}
+.crm-more{padding:9px;font:inherit;font-size:12.5px;font-weight:700;color:#183a34;border:1px dashed color-mix(in srgb,var(--stage) 55%,#fff);border-radius:12px;background:#ffffff99;cursor:pointer}
+.crm-more:hover{background:#fff}
+.crm-toast{position:fixed;z-index:30;left:50%;bottom:28px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;max-width:calc(100vw - 32px);padding:10px 10px 10px 16px;border-radius:999px;font-size:13.5px;color:#fff;background:#183a34;box-shadow:0 14px 34px #04120f59;animation:crm-toast-in .25s cubic-bezier(.2,.9,.3,1.2) both}
+@keyframes crm-toast-in{from{opacity:0;transform:translate(-50%,14px)}}
+.crm-toast span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crm-toast button{flex:none;padding:6px 14px;font:inherit;font-size:13px;font-weight:700;color:#0f3a2f;border:0;border-radius:999px;background:#a8e9bd;cursor:pointer}
+.crm-toast button:hover{background:#c8f3d6}
+.crm-toast .crm-toast-close{display:grid;place-items:center;width:28px;height:28px;padding:0;color:#d3ebdf;background:#ffffff1f}
+.crm-toast .crm-toast-close:hover{color:#fff;background:#ffffff38}
 
-/* Calendar */
-.crm-add{display:inline-flex;align-items:center;gap:6px;padding:9px 16px;font:inherit;font-size:14px;font-weight:700;color:#fff;border:0;border-radius:999px;background:linear-gradient(135deg,#1f8a66,#167456);box-shadow:0 6px 16px #16745640;cursor:pointer}
-.crm-add:hover{box-shadow:0 10px 22px #16745659}
-.crm-calendar{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:16px}
-.crm-month{display:flex;flex-direction:column;min-width:0;min-height:0}
-.crm-month-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
-.crm-month-head h2{min-width:170px;margin:0;font-size:18px;font-weight:700;text-align:center}
+/* Calendar. Call is yellow, Message blue, Other pink, on chips, notes and the legend alike. */
+.crm-add{display:inline-flex;align-items:center;gap:6px;padding:9px 16px;font:inherit;font-size:14px;font-weight:700;color:#fff;border:0;border-radius:999px;background:linear-gradient(135deg,#1f8a66,#167456);box-shadow:0 6px 16px #16745640;cursor:pointer;transition:box-shadow .2s,transform .2s}
+.crm-add:not(:disabled):hover{box-shadow:0 10px 22px #16745659;transform:translateY(-1px)}
+.crm-calendar{flex:1 0 auto;display:grid;align-items:start;grid-template-columns:minmax(0,1fr) 340px;gap:16px}
+.crm-month{display:flex;flex-direction:column;min-width:0;padding:16px 18px 18px;border-radius:20px;border:1px solid #ffffffcc;background:#ffffffa6;box-shadow:0 4px 14px #183a3412}
+.crm-month-head{display:flex;align-items:center;justify-content:space-between;gap:10px 18px;flex-wrap:wrap;margin-bottom:10px}
+.crm-month-nav{display:flex;align-items:center;gap:8px}
+.crm-month-nav h2{min-width:176px;margin:0;font-size:21px;font-weight:700;letter-spacing:-.5px;text-align:center}
+.crm-month-nav h2 span{font-weight:400;color:#6a7f75}
 .crm-prev svg{transform:rotate(90deg)}.crm-next svg{transform:rotate(-90deg)}
 .crm-prev,.crm-next{display:grid}
-.crm-grid{flex:1 1 auto;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));grid-template-rows:auto;grid-auto-rows:minmax(76px,1fr);gap:6px}
-.crm-weekday{padding:4px 0;font-size:12px;font-weight:700;letter-spacing:.3px;color:#52675e;text-align:center}
-.crm-day{position:relative;display:flex;flex-direction:column;align-items:stretch;gap:3px;min-width:0;padding:6px;font:inherit;text-align:left;color:#183a34;border:1px solid #ffffffcc;border-radius:12px;background:#ffffffb8;cursor:pointer;transition:background .15s,box-shadow .15s}
-.crm-day:hover{background:#fff}.crm-day:focus-visible{outline:3px solid #8ff0b5;outline-offset:1px}
-.crm-day.other{color:#9aa9a1;background:#ffffff59}
-.crm-day.on{border-color:#167456;box-shadow:inset 0 0 0 1px #167456,0 6px 16px #16745626;background:#fff}
-.crm-day-number{align-self:flex-start;min-width:24px;height:24px;display:grid;place-items:center;font-size:13px;font-weight:600;border-radius:50%;font-variant-numeric:tabular-nums}
-.crm-day.today .crm-day-number{color:#fff;background:#167456}
-.crm-chip{display:block;padding:2px 6px;border-radius:5px;font-size:11px;font-weight:600;line-height:1.35;color:#4a3d05;background:#ffe98a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.crm-chip.message{color:#0e3f5c;background:#bfe6fb}.crm-chip.other{color:#5a2348;background:#ffd0e8}
-.crm-chip.done{opacity:.55;text-decoration:line-through}
+.crm-today{padding:7px 14px;font:inherit;font-size:13px;font-weight:700;color:#167456;border:1px solid #a9dcc0;border-radius:999px;background:#e9f6ee;cursor:pointer}
+.crm-today:not(:disabled):hover{color:#fff;background:#167456;border-color:#167456}.crm-today:disabled{opacity:.5;cursor:default}
+.crm-month-stats{display:flex;gap:8px;flex-wrap:wrap;font-size:12.5px;color:#52675e}
+.crm-month-stats span{padding:5px 11px;border-radius:999px;background:#eef3ef}
+.crm-month-stats strong{color:#183a34;font-variant-numeric:tabular-nums}
+.crm-month-stats .due{background:#dff5e8}.crm-month-stats .late{color:#8f2c22;background:#ffe3de}.crm-month-stats .late strong{color:#8f2c22}
+.crm-legend-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.crm-legend-row small{margin-left:auto;font-size:12px;color:#8a9b93}
+.crm-type{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;font:inherit;font-size:12.5px;font-weight:600;color:#183a34;border:1px solid #d5ded7;border-radius:999px;background:#fff;cursor:pointer;transition:opacity .15s,background .15s}
+.crm-type i,.crm-chip i,.crm-upcoming-item i{flex:none;width:9px;height:9px;border-radius:3px;background:#e9b90c}
+.crm-type.message i,.crm-chip.message i,.crm-upcoming-item.message i{background:#2a9bd8}
+.crm-type.other i,.crm-chip.other i,.crm-upcoming-item.other i{background:#d6589f}
+.crm-type[aria-pressed=false]{opacity:.5;text-decoration:line-through;background:transparent}
+.crm-type:hover{background:#f1f6f2}.crm-type:focus-visible{outline:2px solid #167456;outline-offset:2px}
+.crm-grid{flex:1 1 auto;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));grid-template-rows:auto;grid-auto-rows:minmax(78px,1fr);gap:6px;animation:crm-month-in .28s ease both}
+@keyframes crm-month-in{from{opacity:0;transform:translateY(8px)}}
+.crm-weekday{padding:4px 0 2px;font-size:11.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:#6a7f75;text-align:center}
+.crm-weekday.weekend{color:#a2775c}
+.crm-day{position:relative;display:flex;flex-direction:column;align-items:stretch;gap:3px;min-width:0;padding:6px;color:#183a34;border:1px solid #e6ece8;border-radius:13px;background:#fff;cursor:pointer;transition:background .15s,box-shadow .2s,transform .2s,border-color .15s}
+.crm-day:hover{border-color:#a9dcc0;box-shadow:0 8px 18px #183a341f;transform:translateY(-2px);z-index:1}
+.crm-day:focus-visible{outline:3px solid #8ff0b5;outline-offset:1px}
+.crm-day.weekend{background:#fbf8f4}
+.crm-day.other{color:#a7b4ad;background:#ffffff66;border-color:transparent}.crm-day.other .crm-chip{opacity:.6}
+.crm-day.on{border-color:#167456;box-shadow:inset 0 0 0 1px #167456,0 8px 20px #16745629;background:#f3fbf6}
+.crm-day.over{border:2px dashed #167456;background:#dff5e8;transform:scale(1.03);z-index:2}
+.crm-grid.is-dragging .crm-day:not(.over){border-style:dashed}
+.crm-day-top{display:flex;align-items:center;gap:4px;min-height:24px}
+.crm-day-number{min-width:24px;height:24px;display:grid;place-items:center;font-size:13px;font-weight:600;border-radius:50%;font-variant-numeric:tabular-nums}
+.crm-day.today .crm-day-number{color:#fff;background:linear-gradient(135deg,#1f8a66,#12614a);box-shadow:0 0 0 3px #1f8a6633}
+.crm-day-count{min-width:18px;padding:0 5px;border-radius:999px;font-size:11px;font-weight:700;line-height:18px;text-align:center;color:#174d3d;background:#d3f0de}
+.crm-day.late .crm-day-count{color:#fff;background:#c2473a}
+.crm-day-add{display:grid;place-items:center;width:22px;height:22px;margin-left:auto;padding:0;color:#167456;border:0;border-radius:7px;background:#e3f4e9;cursor:pointer;opacity:0;transition:opacity .15s,transform .15s}
+.crm-day:hover .crm-day-add,.crm-day:focus-within .crm-day-add,.crm-day.on .crm-day-add{opacity:1}
+.crm-day-add:hover{color:#fff;background:#167456;transform:scale(1.1)}
+.crm-chip{display:flex;align-items:center;gap:5px;padding:2px 6px;border-radius:6px;font-size:11px;font-weight:600;line-height:1.4;color:#4a3d05;background:#fff0a8;overflow:hidden;white-space:nowrap;transition:transform .15s,box-shadow .15s}
+.crm-chip b{flex:none;font-weight:700;opacity:.75}
+.crm-chip.message{color:#0e3f5c;background:#cdeeff}.crm-chip.other{color:#5a2348;background:#ffd9ec}
+.crm-chip[draggable=true]{cursor:grab}.crm-chip[draggable=true]:hover{transform:translateX(2px);box-shadow:0 3px 8px #183a3426}
+.crm-chip.done{opacity:.5;text-decoration:line-through}
+.crm-chip.dragging,.crm-note.dragging{opacity:.4}
 .crm-chip.more{color:#52675e;background:transparent;padding-block:0}
-.crm-day-count{position:absolute;top:6px;right:6px;min-width:18px;padding:0 5px;border-radius:999px;font-size:11px;font-weight:700;line-height:18px;text-align:center;color:#fff;background:#c2473a}
-.crm-day-panel{display:flex;flex-direction:column;min-height:0;padding:16px;border-radius:18px;border:1px solid #ffffffcc;background:#f3f7f4cc}
-.crm-day-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:12px}
-.crm-day-head h2{margin:0;font-size:15px;font-weight:700}.crm-day-head p{font-size:12.5px;color:#6a7f75}
-.crm-notes{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:14px;padding:4px 4px 8px;overflow-y:auto}
-/* A sticky note: paper colour by what to do, a slight tilt, a folded corner. */
-.crm-note{position:relative;padding:14px 14px 10px;color:#3a3206;background:#fff3a6;border-radius:3px 3px 14px 3px;box-shadow:0 8px 16px #5c4a0033,0 1px 2px #5c4a0026;transform:rotate(var(--tilt,0deg))}
-.crm-note::before{content:"";position:absolute;top:-6px;left:50%;width:54px;height:14px;margin-left:-27px;border-radius:2px;background:#ffffff8c;box-shadow:0 1px 2px #0000001f}
-.crm-note.message{color:#0c3550;background:#cdeeff}.crm-note.other{color:#4f1c3e;background:#ffd9ec}
-.crm-note.done{opacity:.6}.crm-note.done header strong{text-decoration:line-through}
+.crm-day-panel{display:flex;flex-direction:column;align-self:stretch;min-height:320px;padding:16px;border-radius:20px;border:1px solid #ffffffcc;background:linear-gradient(180deg,#f8f3e3cc,#f3f7f4cc 180px);box-shadow:0 4px 14px #183a3412}
+.crm-day-head{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.crm-day-head>div{flex:1;min-width:0}
+.crm-day-head h2{margin:0;font-size:17px;font-weight:700;letter-spacing:-.3px}.crm-day-head p{font-size:12.5px;color:#6a7f75}
+.crm-date-badge{flex:none;display:grid;width:50px;border-radius:13px;overflow:hidden;text-align:center;background:#fff;box-shadow:0 4px 12px #183a341f}
+.crm-date-badge small{padding:3px 0;font-size:10.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:#fff;background:#c2473a}
+.crm-date-badge strong{padding:3px 0 5px;font-size:21px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums}
+.crm-notes{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:16px;padding:8px 6px 8px;overflow-y:auto;scrollbar-width:thin}
+/* A sticky note: paper colour by what to do, a slight tilt that straightens on hover, a strip of tape. */
+.crm-note{position:relative;padding:16px 14px 10px;color:#3a3206;background:linear-gradient(180deg,#fff6b0,#ffec86);border-radius:3px 3px 16px 3px;box-shadow:0 10px 18px #5c4a0033,0 1px 2px #5c4a0026;transform:rotate(var(--tilt,0deg));transition:transform .2s cubic-bezier(.2,.9,.3,1.3),box-shadow .2s;animation:crm-note-in .35s cubic-bezier(.2,.9,.3,1.2) both;animation-delay:calc(var(--i,0)*60ms)}
+@keyframes crm-note-in{from{opacity:0;transform:translateY(-10px) rotate(calc(var(--tilt,0deg)*4))}}
+.crm-note:not(.empty):hover,.crm-note:focus-within{transform:rotate(0) translateY(-3px) scale(1.015);box-shadow:0 18px 30px #5c4a0040,0 2px 4px #5c4a0026;z-index:1}
+.crm-note[draggable=true]{cursor:grab}
+.crm-note::before{content:"";position:absolute;top:-7px;left:50%;width:58px;height:16px;margin-left:-29px;border-radius:2px;background:#ffffff99;box-shadow:0 1px 3px #0000001f;transform:rotate(-2deg)}
+.crm-note::after{content:"";position:absolute;right:0;bottom:0;width:16px;height:16px;border-radius:16px 0 14px 0;background:#00000014}
+.crm-note.message{color:#0c3550;background:linear-gradient(180deg,#dcf3ff,#bfe6fb)}.crm-note.other{color:#4f1c3e;background:linear-gradient(180deg,#ffe4f1,#ffc9e3)}
+.crm-note.done{filter:saturate(.45);opacity:.72}.crm-note.done header strong,.crm-note.done p{text-decoration:line-through}
 .crm-note.flash{outline:3px solid #167456;outline-offset:3px;animation:crm-flash 1s ease 3}
 @keyframes crm-flash{50%{outline-color:transparent}}
 .crm-note header{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:6px}
-.crm-note header strong{font-size:14.5px;overflow-wrap:anywhere}.crm-note time{flex:none;font-size:12px;font-weight:700}
+.crm-note header strong{font-size:15px;overflow-wrap:anywhere}.crm-note time{flex:none;padding:1px 7px;border-radius:999px;font-size:12px;font-weight:700;background:#ffffff8c}
+.crm-late{flex:none;padding:1px 8px;border-radius:999px;font-style:normal;font-size:11px;font-weight:700;color:#fff;background:#c2473a}
 .crm-note p{margin:0 0 6px;font-size:13.5px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
 .crm-note-client{font-weight:600}
 .crm-note-owner{display:inline-flex;align-items:center;gap:4px;font-size:12px;opacity:.8}
 .crm-note footer{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;padding-top:8px;border-top:1px dashed #0000002e}
-.crm-done{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;cursor:pointer}
-.crm-note .row-icon{width:28px;height:28px;border-radius:8px;background:#ffffffb3;border-color:#00000024}
-.crm-note.empty{display:flex;align-items:center;justify-content:center;gap:8px;min-height:110px;font:inherit;font-size:13.5px;font-weight:600;color:#7a6a14;border:2px dashed #e2cf63;background:#fff9d1;box-shadow:none;cursor:pointer}
-.crm-note.empty::before{display:none}
+.crm-done{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;cursor:pointer}
+.crm-done input{position:absolute;opacity:0;pointer-events:none}
+.crm-check{display:grid;place-items:center;width:20px;height:20px;border-radius:6px;border:2px solid currentColor;color:inherit;transition:background .15s,transform .2s cubic-bezier(.2,.9,.3,1.6)}
+.crm-check svg{opacity:0;transition:opacity .15s}
+.crm-done input:checked+.crm-check{color:#fff;border-color:#167456;background:#167456;transform:scale(1.12)}
+.crm-done input:checked+.crm-check svg{opacity:1}
+.crm-done input:focus-visible+.crm-check{outline:2px solid #183a34;outline-offset:2px}
+.crm-note .row-icon{width:28px;height:28px;border-radius:8px;background:#ffffffb3;border-color:#00000024;opacity:.7}
+.crm-note:hover .row-icon,.crm-note:focus-within .row-icon{opacity:1}
+.crm-note.empty{display:flex;align-items:center;justify-content:center;gap:8px;min-height:120px;font:inherit;font-size:13.5px;font-weight:600;color:#7a6a14;border:2px dashed #e2cf63;background:#fff9d1;box-shadow:none;cursor:pointer;transform:none}
+.crm-note.empty:hover{background:#fff3a6;border-color:#c9b23a}
+.crm-note.empty::before,.crm-note.empty::after{display:none}
+.crm-upcoming{display:grid;gap:6px;margin-top:auto;padding-top:14px;border-top:1px solid #dfe7e1}
+.crm-upcoming h3{margin:0 0 2px;font-size:11.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:#6a7f75}
+.crm-upcoming-item{display:flex;align-items:center;gap:10px;padding:8px 10px;font:inherit;text-align:left;color:#183a34;border:1px solid transparent;border-radius:11px;background:#ffffffb3;cursor:pointer;transition:background .15s,transform .15s,border-color .15s}
+.crm-upcoming-item:hover{background:#fff;border-color:#a9dcc0;transform:translateX(3px)}
+.crm-upcoming-item span{display:grid;min-width:0}
+.crm-upcoming-item strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.crm-upcoming-item small{font-size:11.5px;color:#6a7f75}
 .crm-dialog{width:min(calc(100% - 32px),460px);text-align:left}
 .crm-form{display:grid;gap:12px;margin-top:14px}
 .crm-form>label,.crm-when>label{display:grid;gap:5px;font-size:13px;font-weight:600;color:#3d5a4f}
@@ -137,18 +233,17 @@
   .crm-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
   .crm-tile strong{font-size:26px}
   .crm-board{grid-template-columns:repeat(4,minmax(250px,82vw));scroll-snap-type:x mandatory}.crm-column{scroll-snap-align:start;max-height:70vh}
-  .crm-grid{gap:3px;grid-auto-rows:minmax(48px,auto)}.crm-day{padding:4px;border-radius:9px}
-  .crm-chip{display:none}
-  .crm-day-count{top:auto;bottom:4px;right:4px}
+  .crm-grid{gap:3px;grid-auto-rows:minmax(50px,auto)}.crm-day{padding:4px;border-radius:9px}
+  .crm-chip,.crm-day-add,.crm-legend-row small{display:none}
+  .crm-month{padding:12px 8px}.crm-month-nav h2{min-width:0;flex:1;font-size:18px}
+  .crm-pipeline ul{gap:4px 14px}
+  .crm-toast{bottom:calc(92px + env(safe-area-inset-bottom))}
   .crm-filters{width:100%}.crm-filters .cp-search{flex:1 1 160px}
-  .crm-month-head h2{min-width:0;flex:1}
 }
-@media(prefers-reduced-motion:reduce){.crm-tile,.crm-client,.crm-note.flash{transition:none;animation:none}.crm-tile.on,.crm-client:hover{transform:none}}
+@media(prefers-reduced-motion:reduce){.crm-tile,.crm-client,.crm-client.landed,.crm-note,.crm-note.flash,.crm-grid,.crm-day,.crm-column,.crm-drop,.crm-toast,.crm-chip,.crm-check,.crm-pipeline-bar span,.crm-column-share i{transition:none;animation:none}.crm-tile.on,.crm-client:hover,.crm-day:hover,.crm-column.over,.crm-note:not(.empty):hover{transform:none}}
 @media(forced-colors:active){.crm-note,.crm-client,.crm-day,.crm-tile,.crm-card{border:1px solid CanvasText}.crm-bar-part,.crm-dot{forced-color-adjust:none}}
 /* CRM sub-tabs (Board, Calendar), campaign codes */
 .crm-subtabs{align-self:flex-start}
-.crm-campaign{display:flex;align-items:center;gap:6px;margin:0 0 8px;color:#52675e}
-.crm-campaign select{flex:1;min-width:0;padding:4px 6px;font:inherit;font-size:12px;color:#183a34;border:1px solid #cdd8cf;border-radius:8px;background:#f6faf7;cursor:pointer}
 .crm-campaigns{max-width:1000px}
 .crm-campaign-form{display:grid;grid-template-columns:minmax(160px,1fr) minmax(200px,2fr) auto;align-items:end;gap:12px;padding:16px 18px;border-radius:16px;border:1px solid #ffffffcc;background:#ffffffb8}
 .crm-campaign-form label{display:grid;gap:5px;font-size:13px;font-weight:600;color:#3d5a4f}.crm-campaign-form label small{font-weight:400;color:#6a7f75}
