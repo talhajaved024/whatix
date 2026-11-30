@@ -100,9 +100,35 @@ test('client stages and reminders stay with their user and realm', {timeout:6000
   assert.deepEqual(summary.byNumber.map(n=>[n.session,n.phone,n.total]),[['realm-main',main,3]]);
   assert.deepEqual((await call(aliS,'GET','/crm/summary')).body.totals,{total:2,new:1,interested:1,closed:0,waste:0});
   assert.deepEqual((await call(outsider,'GET','/crm/summary')).body.totals,{total:1,new:0,interested:0,closed:0,waste:1});
-  // A client moved to another user keeps its stage.
+  // Campaign codes: admins add them for their realm; anyone files their own clients under one.
+  assert.equal((await call(aliS,'POST','/crm/campaigns',{code:'EID-26'})).status,403);
+  assert.equal((await call(boss,'POST','/crm/campaigns',{code:'  '})).status,400);
+  const eid=(await call(adminS,'POST','/crm/campaigns',{code:' EID-26 ',description:'Eid offer'})).body;
+  assert.deepEqual([eid.code,eid.description,eid.clients,eid.createdBy],['EID-26','Eid offer',0,'hadmin']);
+  assert.equal((await call(boss,'POST','/crm/campaigns',{code:'eid-26'})).status,409);                // same code, whatever the case
+  const winter=(await call(boss,'POST','/crm/campaigns',{code:'WINTER'})).body;
+  const theirCode=(await call(outsider,'POST','/crm/campaigns',{code:'EID-26'})).body;                 // each realm has its own codes
+  assert.deepEqual((await call(aliS,'GET','/crm/campaigns')).body.campaigns.map(c=>c.code),['EID-26','WINTER']);
+  assert.deepEqual((await call(oscarS,'GET','/crm/campaigns')).body.campaigns.map(c=>c.id),[theirCode.id]);
+  const filed=(await call(aliS,'PATCH','/crm/clients/'+a1.id,{campaignId:eid.id})).body;
+  assert.deepEqual([filed.campaignCode,filed.stage],['EID-26','interested']);
+  assert.equal((await call(aliS,'PATCH','/crm/clients/'+a2.id,{campaignId:theirCode.id})).status,422);   // another realm's code
+  assert.equal((await call(aliS,'PATCH','/crm/clients/'+a2.id,{})).status,400);
+  assert.equal((await call(adminS,'PATCH','/crm/clients/'+b1.id,{campaignId:winter.id,stage:'closed'})).body.campaignCode,'WINTER');
+  assert.deepEqual(await ids(boss,'?campaign='+eid.id),[a1.id]);
+  assert.deepEqual(await ids(boss,'?campaign=none'),[a2.id]);
+  assert.deepEqual((await call(boss,'GET','/crm/summary?campaign='+winter.id)).body.totals,{total:1,new:0,interested:0,closed:1,waste:0});
+  assert.equal((await call(boss,'GET','/crm/summary?campaign=x')).status,400);
+  assert.equal((await call(boss,'GET','/crm/campaigns')).body.campaigns.find(c=>c.id===eid.id).clients,1);
+  // A client moved to another user keeps its stage and its campaign.
   const moved=(await call(boss,'PUT','/campaign-contacts/reassign',{phoneNumber:923000000001,username:'bea'},main)).body;
-  assert.equal((await call(beaS,'GET','/crm/clients')).body.clients.find(c=>c.id===moved.id).stage,'interested');
+  const kept=(await call(beaS,'GET','/crm/clients')).body.clients.find(c=>c.id===moved.id);
+  assert.deepEqual([kept.stage,kept.campaignCode],['interested','EID-26']);
+  // Removing a code leaves its clients under no campaign.
+  assert.equal((await call(aliS,'DELETE','/crm/campaigns/'+eid.id)).status,403);
+  assert.equal((await call(outsider,'DELETE','/crm/campaigns/'+eid.id)).status,404);
+  assert.equal((await call(boss,'DELETE','/crm/campaigns/'+eid.id)).status,204);
+  assert.equal((await call(beaS,'GET','/crm/clients')).body.clients.find(c=>c.id===moved.id).campaignId,null);
 
   // Reminders: a user's own; admins read their realm's.
   const now=new Date(),today=now.toISOString().slice(0,10),clock=now.toISOString().slice(11,16);

@@ -140,7 +140,16 @@ CREATE TABLE reminders(ID INTEGER PRIMARY KEY AUTOINCREMENT,
 CREATE INDEX reminders_user_due ON reminders(user_id,due_date);
 CREATE INDEX reminders_session ON reminders(session);
 `;
-export const SCHEMA_VERSION=10;
+// Schema version 11: campaign codes (crm.js). Admins add codes for their realm
+// on the Add Campaign tab; a client can be filed under one of them.
+export const crmCampaignSchema=`
+CREATE TABLE crm_campaigns(ID INTEGER PRIMARY KEY AUTOINCREMENT,realm INTEGER NOT NULL DEFAULT 0 CHECK(realm>=0),
+ code TEXT NOT NULL COLLATE NOCASE CHECK(length(code) BETWEEN 1 AND 40),description TEXT NOT NULL DEFAULT '',
+ created_by INTEGER REFERENCES users(ID) ON DELETE SET NULL,created_at TEXT NOT NULL,UNIQUE(realm,code));
+ALTER TABLE campaign_contacts ADD COLUMN crm_campaign_id INTEGER REFERENCES crm_campaigns(ID) ON DELETE SET NULL;
+CREATE INDEX campaign_contacts_crm_campaign ON campaign_contacts(crm_campaign_id);
+`;
+export const SCHEMA_VERSION=11;
 
 export function records(db,namespace){
   return {

@@ -79,7 +79,7 @@ function ReminderDialog({draft,clients,aliases,admin,onClose,onSaved}){
     </form>
   </dialog>;
 }
-export default function Calendar({id,labelledBy,admin,focus,onOpenChat}){
+export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat}){
   const today=localDate();
   const [month,setMonth]=useState(()=>monthStart(new Date()));
   const [selected,setSelected]=useState(today);
@@ -149,6 +149,7 @@ export default function Calendar({id,labelledBy,admin,focus,onOpenChat}){
   const notes=byDay.get(selected)??[];
   const thisMonth=month.getFullYear()===new Date().getFullYear()&&month.getMonth()===new Date().getMonth();
   return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel">
+    {subtabs}
     <header className="admin-head">
       <div><h1>Calendar</h1><p>{admin?'Reminders of everyone you manage. Yours can be edited here.':'Your reminders. On its date, a reminder shows in the notification bell.'}</p></div>
       <div className="crm-filters">

@@ -7,7 +7,10 @@ import {Router} from 'express';
 //   client). On that date it shows in the user's notification bell.
 // Regular users work with their own clients and reminders. Admins see those of
 // the people in their realm (viewer.people), on the numbers they may open.
-// Tables: campaign_contacts.stage/stage_at, reminders (sqlite.js, version 10).
+// - A campaign code is a label admins add for their realm (the Add Campaign
+//   tab). A client can be filed under one code, and the dashboard filtered by it.
+// Tables: campaign_contacts.stage/stage_at/crm_campaign_id, reminders,
+// crm_campaigns (sqlite.js, versions 10 and 11).
 export const STAGES=['new','interested','closed','waste'];
 const ACTIONS=['call','message','other'];
 const fail=(status,message)=>Object.assign(Error(message),{status});
@@ -19,8 +22,11 @@ const text=(value,max)=>typeof value==='string' && value.length<=max;
 const rowId=value=>/^[1-9]\d{0,15}$/.test(String(value))?Number(value):null;
 
 const clientSelect=`SELECT c.ID AS id,c.phone_number AS phoneNumber,c.stage,c.stage_at AS stageAt,c.assigned_at AS assignedAt,
- g.session,g.campaign_phone AS campaignPhone,u.ID AS userId,u.USER_NAME AS username,u.NAME AS name,u.REALM AS realm
- FROM campaign_contacts c JOIN campaign_grants g ON g.ID=c.grant_id JOIN users u ON u.ID=g.user_id`;
+ g.session,g.campaign_phone AS campaignPhone,u.ID AS userId,u.USER_NAME AS username,u.NAME AS name,u.REALM AS realm,
+ k.ID AS campaignId,k.code AS campaignCode
+ FROM campaign_contacts c JOIN campaign_grants g ON g.ID=c.grant_id JOIN users u ON u.ID=g.user_id
+ LEFT JOIN crm_campaigns k ON k.ID=c.crm_campaign_id AND k.realm=u.REALM`;
+const cleanCode=value=>typeof value==='string'?value.replace(/\s+/g,' ').trim():null;
 const reminderSelect=`SELECT r.ID AS id,r.user_id AS userId,u.USER_NAME AS username,u.NAME AS name,r.session,r.phone_number AS phoneNumber,
  r.client_details AS clientDetails,r.action,r.note,r.due_date AS dueDate,r.due_time AS dueTime,r.done,r.seen,r.created_at AS createdAt
  FROM reminders r JOIN users u ON u.ID=r.user_id`;
@@ -38,6 +44,19 @@ export function crmStore(db){
       await s.run('UPDATE campaign_contacts SET stage=?,stage_at=? WHERE ID=?',[stage,at,id]);
       return at;
     }),
+    // Campaign codes of one realm, with how many clients are filed under each.
+    campaigns:realm=>db.use(s=>s.all(`SELECT k.ID AS id,k.code,k.description,k.created_at AS createdAt,a.USER_NAME AS createdBy,
+      (SELECT COUNT(*) FROM campaign_contacts c WHERE c.crm_campaign_id=k.ID) AS clients
+      FROM crm_campaigns k LEFT JOIN users a ON a.ID=k.created_by WHERE k.realm=? ORDER BY k.code`,[realm])),
+    campaign:(realm,id)=>db.use(s=>s.get('SELECT ID AS id,code FROM crm_campaigns WHERE realm=? AND ID=?',[realm,id])),
+    addCampaign:(realm,code,description,actor)=>db.use(async s=>{
+      try{return (await s.run('INSERT INTO crm_campaigns(realm,code,description,created_by,created_at) VALUES(?,?,?,?,?)',[realm,code,description,actor,new Date().toISOString()])).id;}
+      catch(error){if(/UNIQUE constraint failed/.test(error?.message))throw fail(409,'That campaign code already exists.');throw error;}
+    }),
+    removeCampaign:(realm,id)=>db.use(async s=>(await s.run('DELETE FROM crm_campaigns WHERE realm=? AND ID=?',[realm,id])).changes),
+    setCampaign:(id,campaignId)=>db.use(s=>s.run('UPDATE campaign_contacts SET crm_campaign_id=? WHERE ID=?',[campaignId,id])),
+    // An Outsider was deleted: their realm's campaign codes go with them.
+    removeRealm:realm=>db.use(s=>s.run('DELETE FROM crm_campaigns WHERE realm=?',[realm])),
     reminders:(userIds,from,to)=>db.use(async s=>!userIds.length?[]:(await s.all(reminderSelect+' WHERE r.user_id IN ('+marks(userIds)+
       ') AND r.due_date BETWEEN ? AND ? ORDER BY r.due_date,COALESCE(r.due_time,\'99:99\'),r.ID',[...userIds,from,to])).map(reminder)),
     reminder:id=>db.use(async s=>reminder(await s.get(reminderSelect+' WHERE r.ID=?',[id]))),
@@ -73,8 +92,15 @@ export function crmRoutes({store,viewer}){
   }
   async function clientsFor(req,me){
     const staff=me.people.filter(person=>!person.isAdmin);
-    const rows=await store.clients(me.realm,chosen(req,me,staff));
-    return me.admin?rows.filter(row=>me.opens(row.session)):rows;
+    let rows=await store.clients(me.realm,chosen(req,me,staff));
+    if(me.admin)rows=rows.filter(row=>me.opens(row.session));
+    // ?campaign=ID keeps the clients filed under that code; ?campaign=none those under no code.
+    const campaign=req.query.campaign;
+    if(campaign!==undefined && campaign!==''){
+      if(campaign!=='none' && !rowId(campaign))throw fail(400,'Choose a campaign from the list.');
+      rows=rows.filter(row=>campaign==='none'?row.campaignId===null:row.campaignId===Number(campaign));
+    }
+    return rows;
   }
   const publicClient=({realm,...row})=>row;
   const users=me=>me.admin?me.people.filter(person=>!person.isAdmin).map(({id,name,username})=>({id,name:name||username,username})):undefined;
@@ -99,13 +125,44 @@ export function crmRoutes({store,viewer}){
     res.json({totals,byUser:sorted(byUser),byNumber:sorted(byNumber),users:users(me)});
   }));
   router.patch('/clients/:id',run(async(req,res,me)=>{
-    const id=rowId(req.params.id),stage=req.body?.stage;
+    // Body: stage and/or campaignId (a campaign code of this realm, or null for none).
+    const id=rowId(req.params.id),body=req.body??{},stage=body.stage??undefined,has=Object.hasOwn(body,'campaignId');
     if(!id)throw fail(400,'Invalid client');
-    if(!STAGES.includes(stage))throw fail(400,'Choose New, Interested, Closed or Waste.');
+    if(stage===undefined && !has)throw fail(400,'Send a stage or a campaign.');
+    if(stage!==undefined && !STAGES.includes(stage))throw fail(400,'Choose New, Interested, Closed or Waste.');
+    if(has && body.campaignId!==null && !rowId(body.campaignId))throw fail(400,'Choose a campaign from the list.');
     const row=await store.client(id);
     const allowed=row && (me.admin?row.realm===me.realm && me.opens(row.session) && me.people.some(person=>person.id===row.userId):row.userId===me.id);
     if(!allowed)throw fail(404,'This client is no longer assigned.');
-    res.json({id,stage,stageAt:row.stage===stage?row.stageAt:await store.setStage(id,stage)});
+    let campaign=has?null:{id:row.campaignId,code:row.campaignCode};
+    if(has && body.campaignId!==null){
+      campaign=await store.campaign(me.realm,Number(body.campaignId));
+      if(!campaign)throw fail(422,'That campaign no longer exists.');
+    }
+    if(has)await store.setCampaign(id,campaign?.id??null);
+    const stageAt=stage===undefined || row.stage===stage?row.stageAt:await store.setStage(id,stage);
+    res.json({id,stage:stage??row.stage,stageAt,campaignId:campaign?.id??null,campaignCode:campaign?.code??null});
+  }));
+
+  // Campaign codes: everyone in the realm reads them (the board's list); admins add and remove them.
+  const adminOnly=me=>{if(!me.admin)throw fail(403,'Admin access required');};
+  router.get('/campaigns',run(async(req,res,me)=>{
+    res.json({campaigns:await store.campaigns(me.realm)});
+  }));
+  router.post('/campaigns',run(async(req,res,me)=>{
+    adminOnly(me);
+    const code=cleanCode(req.body?.code),description=req.body?.description===undefined?'':cleanCode(req.body.description);
+    if(!code || code.length>40 || !/^[\p{L}\p{N}][\p{L}\p{N} ._\/#-]*$/u.test(code))throw fail(400,'Enter a campaign code of up to 40 letters, digits, spaces or . _ - / #.');
+    if(description===null || description.length>200)throw fail(400,'The description can be up to 200 characters.');
+    const id=await store.addCampaign(me.realm,code,description,me.id);
+    res.status(201).json((await store.campaigns(me.realm)).find(campaign=>campaign.id===id));
+  }));
+  // The clients filed under it stay; they are simply under no campaign again.
+  router.delete('/campaigns/:id',run(async(req,res,me)=>{
+    adminOnly(me);
+    const id=rowId(req.params.id);
+    if(!id || !await store.removeCampaign(me.realm,id))throw fail(404,'That campaign no longer exists.');
+    res.sendStatus(204);
   }));
 
   const shaped=(row,me)=>({...row,mine:row.userId===me.id});

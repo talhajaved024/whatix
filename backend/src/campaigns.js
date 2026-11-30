@@ -105,14 +105,14 @@ export function campaignStore(db){
         JOIN users u ON u.ID=g.user_id WHERE g.session=? AND g.campaign_phone=? AND c.phone_number=? AND c.grant_id<>? ORDER BY u.USER_NAME`,
         [name,phone,phoneNumber,grant])).map(row=>row.username);
       // The client's progress (crm.js) moves with the client.
-      const progress=await s.get(`SELECT stage,stage_at FROM campaign_contacts WHERE phone_number=? AND grant_id<>?
+      const progress=await s.get(`SELECT stage,stage_at,crm_campaign_id FROM campaign_contacts WHERE phone_number=? AND grant_id<>?
         AND grant_id IN (SELECT ID FROM campaign_grants WHERE session=? AND campaign_phone=?) ORDER BY stage_at DESC LIMIT 1`,[phoneNumber,grant,name,phone]);
       await s.run(`DELETE FROM campaign_contacts WHERE phone_number=? AND grant_id<>?
         AND grant_id IN (SELECT ID FROM campaign_grants WHERE session=? AND campaign_phone=?)`,[phoneNumber,grant,name,phone]);
       const kept=await s.get('SELECT ID,assigned_at FROM campaign_contacts WHERE grant_id=? AND phone_number=?',[grant,phoneNumber]);
       const at=now();
-      const id=kept?kept.ID:(await s.run('INSERT INTO campaign_contacts(grant_id,phone_number,assigned_at,assigned_by,stage,stage_at) VALUES(?,?,?,?,?,?)',
-        [grant,phoneNumber,at,actor,progress?.stage??'new',progress?.stage_at??null])).id;
+      const id=kept?kept.ID:(await s.run('INSERT INTO campaign_contacts(grant_id,phone_number,assigned_at,assigned_by,stage,stage_at,crm_campaign_id) VALUES(?,?,?,?,?,?,?)',
+        [grant,phoneNumber,at,actor,progress?.stage??'new',progress?.stage_at??null,progress?.crm_campaign_id??null])).id;
       changed();
       // fresh: the user did not have this customer before (told to the user, not sent to the browser).
       return {id,phoneNumber,username,assignedAt:kept?kept.assigned_at:at,removedFrom:previous,fresh:!kept};

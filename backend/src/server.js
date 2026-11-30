@@ -829,6 +829,7 @@ app.route('/api/admin/users/:id')
       if(status===204){
         await realms.refresh();campaignStoreDb.touch();
         if(target.realm===target.id){
+          await crm.removeRealm(target.id).catch(()=>console.error('The campaign codes of a deleted Outsider could not be erased'));
           await requirements.removeRealm(target.id).catch(()=>console.error('The requirements of a deleted Outsider could not be erased'));
           await wipeNumbers(held);
         }

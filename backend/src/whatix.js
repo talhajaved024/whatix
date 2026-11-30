@@ -2,7 +2,7 @@ import {chmod,readFile,readdir} from 'node:fs/promises';
 import {basename,join,dirname} from 'node:path';
 import {hkdfSync} from 'node:crypto';
 import ExcelJS from 'exceljs';
-import {connectDatabase,schema,campaignSchema,auditSchema,indexSchema,labelScopeSchema,receivedBySchema,passwordChangeSchema,realmSchema,adminNumberSchema,crmSchema,SCHEMA_VERSION} from './sqlite.js';
+import {connectDatabase,schema,campaignSchema,auditSchema,indexSchema,labelScopeSchema,receivedBySchema,passwordChangeSchema,realmSchema,adminNumberSchema,crmSchema,crmCampaignSchema,SCHEMA_VERSION} from './sqlite.js';
 import {hashPassword,passwordCipher,verifierPattern} from './accounts.js';
 
 async function optional(action){
@@ -151,6 +151,7 @@ export async function openWhatix(options){
       if(version<8)await s.exec(realmSchema);
       if(version<9)await s.exec(adminNumberSchema);
       if(version<10)await s.exec(crmSchema);
+      if(version<11)await s.exec(crmCampaignSchema);
       if(version!==SCHEMA_VERSION)await s.exec('PRAGMA user_version='+SCHEMA_VERSION);
       const account=await s.get('SELECT ID,USER_NAME,PASSWORD FROM users WHERE USER_NAME=? AND IS_ADMIN=1',[options.admin]);
       if(!account)throw Error('Configured super user missing from Whatix database');
