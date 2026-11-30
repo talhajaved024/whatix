@@ -1,8 +1,8 @@
-@import '@fontsource/rajdhani/400.css';
-@import '@fontsource/rajdhani/500.css';
-@import '@fontsource/rajdhani/600.css';
-@import '@fontsource/rajdhani/700.css';
-:root{font-family:"Rajdhani",Arial,sans-serif;color:#183a34;background:#eef2ed;font-synthesis:none}
+@import '@fontsource/dm-sans/400.css';
+@import '@fontsource/dm-sans/500.css';
+@import '@fontsource/dm-sans/600.css';
+@import '@fontsource/dm-sans/700.css';
+:root{font-family:"DM Sans",Arial,sans-serif;color:#183a34;background:#eef2ed;font-synthesis:none}
 *{box-sizing:border-box}
 body{margin:0}
 .incoming-calls{
@@ -653,7 +653,7 @@ button.user-pill{font-family:inherit;line-height:1;cursor:pointer}button.user-pi
 .message-reactions button{font:inherit;color:inherit;cursor:pointer}
 .reaction-badge,.reaction-trigger,.reaction-picker{background:#fff;border:1px solid #dde4e2;border-radius:999px;box-shadow:0 1px 4px #0b141a24}
 .reaction-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;margin-bottom:-8px}
-.reaction-badge small{color:#54656f;font:12px system-ui}
+.reaction-badge small{color:#54656f;font-size:12px}
 .reaction-trigger{width:27px;height:27px;padding:0;color:#54656f}
 @media(hover:hover){.bubble:not(:hover):not(:focus-within) .reaction-trigger{opacity:0}}
 .reaction-picker{display:flex;flex-wrap:wrap;gap:2px;padding:4px}
@@ -798,7 +798,7 @@ button.reaction-person:hover{background:#f0f2f5}
   .admin-table tbody tr:hover>*,.admin-table tr.um-banned>*{background:none !important}
   .admin-table tbody th:not([data-label]),.admin-table td:not([data-label]),.admin-table td.requirement-query{grid-column:1/-1}
   .admin-table td:empty{display:none}
-  .admin-table [data-label]::before{content:attr(data-label);display:block;margin-bottom:3px;font-family:"Rajdhani",Arial,sans-serif;font-size:11px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:#52675e}
+  .admin-table [data-label]::before{content:attr(data-label);display:block;margin-bottom:3px;font-family:"DM Sans",Arial,sans-serif;font-size:11px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:#52675e}
   .admin-table td:not([data-label])>button{width:100%;padding:10px}
   .an-actions{justify-content:stretch}.an-actions button{flex:1;padding:10px}
 }
@@ -844,12 +844,12 @@ body{overflow-x:clip}
   .mast>.mast-tabs{gap:2px}
   .mast>.mast-tabs button{padding:6px 9px;gap:5px}
 }
-@media(min-width:920px) and (max-width:1059px){.mast>.mast-tabs button svg{display:none}.mast>.mast-tabs button{padding:6px 10px}}
+@media(min-width:920px) and (max-width:1079px){.mast>.mast-tabs button svg{display:none}.mast>.mast-tabs button{padding:6px 10px}}
 @media(min-width:681px) and (max-width:919px){
   .mast>.mast-tabs button[aria-selected=false] span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .mast>.mast-tabs button[aria-selected=false]{padding:6px 8px}
 }
-@media(min-width:681px) and (max-width:859px){.mast>.brand{gap:0;font-size:0}}
+@media(min-width:681px) and (max-width:919px){.mast>.brand{gap:0;font-size:0}}
 @media(min-width:681px) and (max-height:800px){
   .mast{height:56px}.brand{font-size:22px}.logo{width:32px;height:32px}
   main:not(.auth-screen),.admin-panel{height:calc(100dvh - 76px);min-height:0;margin-block:10px}
@@ -996,3 +996,6 @@ body{overflow-x:clip}
 .rename-button:hover{color:#167456;background:#e0f1e6}
 .rename-button:focus-visible{outline:2px solid var(--a-accent);outline-offset:1px}
 .rename-contact .idle-actions{flex-wrap:wrap}
+/* DM Sans is wider than the earlier condensed font. Between 1080 and 1239px the seven
+   centred tabs would run into the logo, so they drop their icons there (names stay). */
+@media(min-width:1080px) and (max-width:1239px){.mast>.mast-tabs button svg{display:none}.mast>.mast-tabs button{padding:7px 11px}}

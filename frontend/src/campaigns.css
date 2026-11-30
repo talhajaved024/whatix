@@ -60,7 +60,7 @@
 
 /* Toolbar */
 .cp-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
-.cp-search{display:flex;flex:0 1 260px;align-items:center;gap:8px;min-width:180px;height:36px;box-sizing:border-box;padding:0 12px;color:#6a7f75;border:1px solid #cdd8cfcc;border-radius:999px;
+.cp-search{display:flex;flex:0 1 300px;align-items:center;gap:8px;min-width:180px;height:36px;box-sizing:border-box;padding:0 12px;color:#6a7f75;border:1px solid #cdd8cfcc;border-radius:999px;
  background:#ffffffc7;transition:border-color .2s,box-shadow .2s,background .2s}
 .cp-search:focus-within{color:#167456;background:#fff;border-color:#167456;box-shadow:0 0 0 4px #a8e9bd80}
 .cp-search input.cp-search-input,.cp-search input[type=search]{flex:1;min-width:0;padding:8px 0;font:inherit;font-size:14px;color:#183a34;border:0;outline:none;background:transparent;box-shadow:none}
