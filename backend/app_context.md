@@ -169,7 +169,14 @@ Writes must send header `X-Campaign-Phone` with the phone the admin was looking 
 
 ### Brand Matrix offline intake
 
-> **Status: switched off on purpose.** `AWAY_REPLIES_ENABLED` and `BUSY_REPLIES_ENABLED` are not set, so neither the AI intake nor the holding replies run. The owner wants it that way; do not re-enable them. The description below is kept for when they are turned back on. Both only ever listen to the **main number** (`WAHA_SESSION`); other connected numbers get no automatic replies. Requirements from other numbers are entered by hand on the Whatix AI tab.
+> **Status: switched off on purpose.** `AWAY_REPLIES_ENABLED` and `BUSY_REPLIES_ENABLED` are not set, so neither the AI intake nor the holding replies run. The owner wants it that way; do not re-enable them. The description below is kept for when they are turned back on. They are paused until the owner's Ollama (Llama) server is deployed; the owner switches them on then.
+
+> **Per number since 30 November 2026.** When switched on, every connected WhatsApp number has its own set (`autoReplies(name, alerts)` in `src/server.js`), not only the main number:
+> - Each number has its own WAHA event listener, its own `awayResponder` and `busyResponder`, and replies **from that same number** (`sendAutoReply(session, …)`).
+> - Each number has its own chat coverage (`coverageFor(name)`): a chat is covered only by signed-in people who can open that number. The Super Admin and his admins never cover an Outsider's number, and an Outsider's people never cover the main number. `coverage.changed()` tells every number's coverage.
+> - What the AI intake saves is filed under that number and its realm (`intakeRequirements` in `src/offline-requirements.js` passes `{session, main, realm, receivedBy}` to `lookup` and `add`). The main number's rows still carry no session. A requirement an admin entered by hand is adopted by an intake only when it is in the same realm and was received by the same number, so the same customer writing to two numbers gets two separate requirements.
+> - With either switch on, the server starts the inbox of every connected number at startup and checks for newly connected ones every minute, so a number nobody has opened yet still listens.
+> - With both switches off (the current state) none of this listens or sends. Where the text below says "the main number", read "each number".
 
 The responder in `src/away-replies.js` opens its own WAHA WebSocket for direct incoming messages. It works with every browser closed while the backend, WAHA and Ollama are running. Automatic replies are decided per chat, by who can see it (`src/coverage.js`):
 - **Covered:** at least one signed-in staff member can see the chat. That means any admin or the super user, or a regular user who has the client on the main number: as a campaign contact, an older assigned number, or an assigned requirement received by the main number. A covered chat gets holding replies instead of AI intake.
@@ -519,6 +526,15 @@ Still open from the audit, all low: PERF-05 (Excel parsing on the event loop), P
 
 ## Verification and coverage
 
+**30 November 2026 (latest).** `npm test` passed all 78 tests. `tests/auto-replies.test.js` (new) checks the per-number automatic replies: at the store, that one number's intake does not adopt another realm's requirement for the same phone and that new requirements carry the right session, receiving phone and realm; and with the real server, a mock WAHA event socket and `BUSY_REPLIES_ENABLED=true`, that both numbers listen without being opened, that with only an Outsider signed in their number sends the holding reply (from itself) while the main number stays silent, and the reverse with only the Super Admin signed in. The AI intake itself was not run against a model for this change; `tests/away-intent.test.js` still covers its conversation logic with a fake model.
+
+**30 November 2026 (later the same day).** `npm test` passed all 76 tests. Added or extended since the 74-test run below:
+- `tests/crm.test.js`: client visibility per user and realm, stages, the summary, campaign codes, reminders and the bell. It also covers progress outliving the assignment: a number taken from a user and given back with the same clients restores each stage and campaign code, a client unassigned from one user and assigned to another carries them, two clients swapped between users in Assign Contacts keep their own, an assignment edited to another customer does not hand over the old one's progress, and reminders are untouched throughout.
+- `tests/tasks.test.js` (new): only admins create tasks, only for regular users of their own realm; who sees which tasks; the bell (`unseen`, `seen`); what the assignee may change (status, one checklist item) and may not; comments; an admin editing and reassigning; deletion; a task going with its assignee's account.
+- `tests/realms.test.js`: the Super Admin cannot ban, update, sign out, delete or allot numbers to the people an Outsider created (403), while the Outsider can; banning the Outsider still suspends the realm.
+
+All of these run the real server against a mock WAHA. Nothing here was checked against the live server.
+
 **30 November 2026.** `npm test` passed all 74 tests. New: `tests/realms.test.js` runs the real server against a mock WAHA with three numbers and checks: an admin opening no number until one is allotted, and only those allotted; registering an Outsider (validation, the number taken by another Outsider, the Super Admin-only rules); that the Outsider, their user, their Sub-Admins, home admins and the super user each reach only their own numbers, users and requirements; what a Sub-Admin may and may not manage; that grants cannot cross realms; moving the Outsider to another number; and deleting the Outsider, after which the database holds no account, requirement, grant or allotment of the realm. A second test covers the team-chat rule. Existing tests that need an admin with numbers now register it with `sessions`. `tests/single-session.test.js` also checks that an admin is refused the Add Number dashboard.
 
 The latest `npm test` run on 28 November 2026 passed all 53 tests, including `tests/upstream-hub.test.js` (one socket for many streams, ready for late joiners, back-off) and `tests/requirements-cache.test.js` (every write shows in the next `numbersFor` answer). Test files added since 24 November:
@@ -570,7 +586,7 @@ A subsequent live check traced label and history HTTP 502 responses to an outdat
 
 ## Maintaining this document
 
-Update the affected sections alongside changes to backend behavior, permissions, configuration, storage, API contracts, and test coverage. Distinguish mock tests from live checks and keep credentials and message contents out of examples.
+Update the affected sections alongside changes to backend behavior, permissions, configuration, storage, API contracts, and test coverage. The two newest sections, "Client progress and reminders" and "Tasks", are at the end of this file. Distinguish mock tests from live checks and keep credentials and message contents out of examples.
 
 ## Client progress and reminders (Dashboard, Kanban, Calendar)
 

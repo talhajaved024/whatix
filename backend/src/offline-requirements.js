@@ -94,15 +94,22 @@ export function requirementStore(db){
     remove:write(id=>db.use(async s=>(await s.run('DELETE FROM '+table+' WHERE ID=?',[id])).changes>0)),
     // An Outsider was deleted: every requirement of their realm goes with them.
     removeRealm:write(realm=>db.use(async s=>(await s.run('DELETE FROM '+table+' WHERE REALM=? AND ?>0',[realm,realm])).changes)),
-    lookup:write((keys,verifiedPhone)=>db.transaction(async s=>{
+    // origin (the AI intake of one WhatsApp number): {session, main, realm, receivedBy}.
+    // With it, a requirement an admin entered by hand is picked up only when it
+    // belongs to that number's realm and was received by that number, so one
+    // number's intake never adopts another realm's requirement for the same phone.
+    lookup:write((keys,verifiedPhone,origin)=>db.transaction(async s=>{
       const old=(await matches(s,keys)).at(-1);
       if(old||!verifiedPhone)return record(old);
-      const row=await s.get('SELECT '+fields+' FROM '+table+' r WHERE PHONE=? AND NOT EXISTS(SELECT 1 FROM intake_context c WHERE c.ID=r.ID) ORDER BY r.ID DESC LIMIT 1',[verifiedPhone]);
+      const [limit,extra]=!origin?['',[]]:[' AND r.REALM=? AND (r.RECEIVED_SESSION=? OR (r.RECEIVED_SESSION IS NULL AND ?=1))',[origin.realm,origin.session,origin.main?1:0]];
+      const row=await s.get('SELECT '+fields+' FROM '+table+' r WHERE PHONE=?'+limit+' AND NOT EXISTS(SELECT 1 FROM intake_context c WHERE c.ID=r.ID) ORDER BY r.ID DESC LIMIT 1',[verifiedPhone,...extra]);
       if(!row)return null;
       await s.run("INSERT INTO intake_context VALUES(?,?,'[]',1,NULL)",[row.id,JSON.stringify(keys)]);
       return {...row,history:[],version:1};
     })),
-    add:write(input=>db.transaction(async s=>{
+    // origin: as for lookup. A new requirement is filed under that number and its
+    // realm. The main number's rows carry no session, as they always have.
+    add:write((input,origin)=>db.transaction(async s=>{
       const {name,phone,query,dateReceived,keys,history,updateVersion,baseId,separateAfter,callbackPhone,newName}=input;
       if(!name||!query||!Number.isSafeInteger(phone)||phone<=0||phone>999999999999999)throw Error('Incomplete requirement');
       const old=(await matches(s,keys)).at(-1);
@@ -119,10 +126,23 @@ export function requirementStore(db){
           [JSON.stringify([...new Set([...JSON.parse(old.keys),...keys])]),JSON.stringify(recent),updated.version,callbackPhone===undefined?null:old.phone,old.id]);
         return {state:'updated',record:updated};
       }
-      const {id}=await s.run('INSERT INTO '+table+'(NAME,PHONE,QUERY,DATE_RECIEVED) VALUES(?,?,?,?)',[name,phone,query,dateReceived]);
+      const {id}=await s.run('INSERT INTO '+table+'(NAME,PHONE,QUERY,DATE_RECIEVED,RECEIVED_SESSION,RECEIVED_BY,REALM) VALUES(?,?,?,?,?,?,?)',
+        [name,phone,query,dateReceived,origin && !origin.main?origin.session:null,origin && !origin.main?origin.receivedBy??null:null,origin?.realm??0]);
       await s.run('INSERT INTO intake_context VALUES(?,?,?,1,NULL)',[id,JSON.stringify(keys),JSON.stringify(recent)]);
       return {state:'created',record:{id,name,phone,query,history:recent,version:1}};
     }))
+  };
+}
+
+// The store as the AI intake of one WhatsApp number uses it (away-replies.js):
+// what it finds and what it saves stay with that number and its realm.
+// origin(): {session, main, realm, receivedBy}, read each time because a number's
+// phone and realm can change while the server runs.
+export function intakeRequirements(store,origin){
+  return {
+    projects:keys=>store.projects(keys),
+    lookup:async(keys,verifiedPhone)=>store.lookup(keys,verifiedPhone,await origin()),
+    add:async input=>store.add(input,await origin())
   };
 }
 

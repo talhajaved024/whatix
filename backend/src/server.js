@@ -7,7 +7,7 @@ import { upstreamHub } from './upstream-hub.js';
 import { chatList } from './chat-list.js';
 import { assignmentNotices } from './assignment-notices.js';
 import { contactAliases } from './contact-aliases.js';
-import { requirementStore, requirementRange, senderPhone, receivedDate } from './offline-requirements.js';
+import { intakeRequirements, requirementStore, requirementRange, senderPhone, receivedDate } from './offline-requirements.js';
 import 'dotenv/config';
 import { dirname, join, resolve } from 'node:path';
 import { sentMessages, validMessageId } from './sent-messages.js';
@@ -98,21 +98,36 @@ let numberState=null;
 const phones=sessionPhones({base:WAHA,headers:()=>wahaHeaders(),
   onPhone:(name,phone)=>Promise.resolve(numberState?.observe(name,phone)).catch(()=>{console.error('Could not erase the data of a replaced WhatsApp number; it is retried');})});
 const requirements=requirementStore(db);
+// (The AI intake of each number reaches it through intakeRequirements, below.)
 
 // Which chats signed-in staff can see: admins and the super user see all,
 // regular users see their manually assigned numbers and assigned requirements.
-const coverage=chatCoverage({
-  onlineStaff:()=>[...sessions.keys()].map(username=>currentSession(username)).filter(Boolean)
-    // Only admins who hold the main number cover its chats (never an Outsider's people).
-    .map(session=>({username:session.username,userId:session.userId,isAdmin:session.username===USERNAME || (!!session.isAdmin && canOpen(session.username,SESSION))})),
-  numbersFor:async member=>{
-    const phone=await phones.phone(SESSION).catch(()=>null);
-    const grant=phone && await campaignStoreDb.get(SESSION,phone,member.userId);
-    return [...(await assigned.list(member.username)).map(row=>row.phoneNumber),
-      ...(grant?grant.contacts.map(contact=>contact.phoneNumber):[]),...await requirements.numbersFor(member.userId,SESSION,true)];
-  },
-  phoneFor:chatId=>senderPhone(chatId,WAHA,SESSION,wahaHeaders)
-});
+// Each WhatsApp number has its own coverage: its chats are covered only by
+// people who can open that number (an Outsider's number never by the Super
+// Admin's people, and the other way round).
+const coverages=new Map();   // session -> chatCoverage
+function coverageFor(name){
+  if(coverages.has(name))return coverages.get(name);
+  const main=name===SESSION;
+  const made=chatCoverage({
+    onlineStaff:()=>[...sessions.keys()].map(username=>currentSession(username)).filter(Boolean)
+      // Only admins who hold this number cover its chats.
+      .map(session=>({username:session.username,userId:session.userId,isAdmin:(session.username===USERNAME || !!session.isAdmin) && canOpen(session.username,name)})),
+    numbersFor:async member=>{
+      const phone=await phones.phone(name).catch(()=>null);
+      const grant=phone && await campaignStoreDb.get(name,phone,member.userId);
+      // Legacy assigned numbers belong to the main number only.
+      return [...(main?(await assigned.list(member.username)).map(row=>row.phoneNumber):[]),
+        ...(grant?grant.contacts.map(contact=>contact.phoneNumber):[]),...await requirements.numbersFor(member.userId,name,main)];
+    },
+    phoneFor:chatId=>senderPhone(chatId,WAHA,name,wahaHeaders)
+  });
+  coverages.set(name,made);
+  return made;
+}
+coverageFor(SESSION);
+// Sign-ins, sign-outs and assignment changes are told to every number's coverage.
+const coverage={changed:()=>Promise.all([...coverages.values()].map(one=>one.changed())).then(()=>{})};
 // "+92… is waiting for your reply" notifications for the header bell.
 const defaultAlerts=waitingAlerts();
 const PORT = Number(process.env.PORT || 8080);
@@ -1148,35 +1163,50 @@ const teamChatServer=teamChat({server,allowedOrigin:isAllowedOrigin,otherUpgrade
     .map(account=>({id:account.id,username:account.username,name:account.name||account.username,role:chatRole(account),realm:account.realm,
       outsider:account.realm!==HOME && account.realm===account.id}))
 });
-const phoneFor=chatId=>senderPhone(chatId,WAHA,SESSION,wahaHeaders);
 // Automatic replies go straight to WAHA, not through the proxy, so they never
 // count as a staff member attending the chat and never mark messages as read.
-async function sendAutoReply(chatId,text){
+// session: the number that received the message; the reply leaves from that same number.
+async function sendAutoReply(session,chatId,text){
   const response=await fetch(WAHA+'/api/sendText',{method:'POST',headers:{...wahaHeaders(),'Content-Type':'application/json'},
-    redirect:'error',signal:AbortSignal.timeout(15000),body:JSON.stringify({chatId,text,session:SESSION,linkPreview:false})});
+    redirect:'error',signal:AbortSignal.timeout(15000),body:JSON.stringify({chatId,text,session,linkPreview:false})});
   await response.body?.cancel();
   if(!response.ok)throw Object.assign(Error('WAHA declined automatic reply'),{statusCode:response.status});
 }
-// Per chat: nobody who can see it signed in -> the AI intake responder; somebody
-// who can see it signed in -> holding replies until they reach the chat.
-const away=process.env.OLLAMA_MODEL && process.env.AWAY_REPLIES_ENABLED==='true'?awayResponder({
-  session:SESSION,markers:replyMarkers(db),
-  offlinePeriod:chatId=>coverage.periodFor(chatId),
-  model:intakeModel(process.env.OLLAMA_BASE_URL || 'http://localhost:11434',process.env.OLLAMA_MODEL),
-  requirements,phoneFor,send:sendAutoReply
-}):null;
+// Automatic replies, one set per WhatsApp number. Each number listens to its
+// own incoming messages and answers from itself:
+// - nobody who can open that chat is signed in -> the AI intake responder, whose
+//   requirement is filed under that number and its realm;
+// - somebody who can is signed in -> holding replies until they reach the chat.
+// Both are off unless switched on in the environment (AWAY_REPLIES_ENABLED with
+// OLLAMA_MODEL, BUSY_REPLIES_ENABLED); then nothing here listens or sends.
+const awayOn=!!process.env.OLLAMA_MODEL && process.env.AWAY_REPLIES_ENABLED==='true',busyOn=process.env.BUSY_REPLIES_ENABLED==='true';
+const intake=awayOn?intakeModel(process.env.OLLAMA_BASE_URL || 'http://localhost:11434',process.env.OLLAMA_MODEL):null;
+const intakeMarkers=awayOn?replyMarkers(db):null;
 const seconds=(name,fallback)=>{const value=Number(process.env[name]);return Number.isFinite(value) && value>=0?value*1000:fallback*1000;};
-const defaultBusy=process.env.BUSY_REPLIES_ENABLED==='true'?busyResponder({session:SESSION,staffOnline:chatId=>coverage.covered(chatId),phoneFor,
-  onHeld:(chatId,key)=>defaultAlerts.add(chatId,key),onAttended:key=>defaultAlerts.clear(key),send:sendAutoReply,
-  delayMs:seconds('BUSY_REPLY_DELAY_SECONDS',60),followUpGapMs:seconds('BUSY_FOLLOWUP_GAP_SECONDS',300),engagedMs:seconds('BUSY_ENGAGED_SECONDS',600),cooldownMs:seconds('BUSY_REPLY_COOLDOWN_SECONDS',1800)}):null;
-if(away || defaultBusy){
-  const stopListening=listenForAwayMessages(WAHA,SESSION,process.env.WAHA_API_KEY,
+// alerts: that number's "waiting for your reply" list. Resolves to {busy, stop}, or null when both are off.
+function autoReplies(name,alerts){
+  if(!awayOn && !busyOn)return null;
+  const cover=coverageFor(name),main=name===SESSION;
+  const phoneOf=chatId=>senderPhone(chatId,WAHA,name,wahaHeaders);
+  const send=(chatId,text)=>sendAutoReply(name,chatId,text);
+  // Where this number's requirements belong, read when one is saved.
+  const origin=async()=>({session:name,main,realm:realms.of(name),receivedBy:main?null:await phones.phone(name).catch(()=>null)});
+  const away=awayOn?awayResponder({session:name,markers:intakeMarkers,offlinePeriod:chatId=>cover.periodFor(chatId),model:intake,
+    requirements:intakeRequirements(requirements,origin),phoneFor:phoneOf,send}):null;
+  const busy=busyOn?busyResponder({session:name,staffOnline:chatId=>cover.covered(chatId),phoneFor:phoneOf,
+    onHeld:(chatId,key)=>alerts.add(chatId,key),onAttended:key=>alerts.clear(key),send,
+    delayMs:seconds('BUSY_REPLY_DELAY_SECONDS',60),followUpGapMs:seconds('BUSY_FOLLOWUP_GAP_SECONDS',300),engagedMs:seconds('BUSY_ENGAGED_SECONDS',600),cooldownMs:seconds('BUSY_REPLY_COOLDOWN_SECONDS',1800)}):null;
+  const stopListening=listenForAwayMessages(WAHA,name,process.env.WAHA_API_KEY,
     async event=>{
-      await coverage.resolve(event?.payload?.from);
-      await Promise.all([away?.(event),defaultBusy?.handle(event)]);
+      await cover.resolve(event?.payload?.from);
+      await Promise.all([away?.(event),busy?.handle(event)]);
     });
-  server.once('close',()=>{stopListening();defaultBusy?.stop();});
+  let stopped=false;
+  const stop=()=>{if(stopped)return;stopped=true;stopListening();busy?.stop();if(!main)coverages.delete(name);};
+  server.once('close',stop);
+  return {busy,stop};
 }
+const mainAuto=autoReplies(SESSION,defaultAlerts);
 async function createInboxRouter(SESSION){
   const app=express.Router();
   const primary=SESSION===defaultSession;
@@ -1184,7 +1214,9 @@ async function createInboxRouter(SESSION){
   const sessionKey=crypto.createHash('sha256').update(SESSION).digest('hex');
   const sent=sentMessages(records(db,'sent'),SESSION);
   const alerts=primary?defaultAlerts:waitingAlerts();
-  const busy=primary?defaultBusy:null;
+  // This number's own automatic replies (none while they are switched off).
+  const auto=primary?mainAuto:autoReplies(SESSION,alerts);
+  const busy=auto?.busy??null;
   const sendRoutes=new Set(['sendText','sendImage','sendVideo','sendSeen','sendFile','sendVoice']);
   // Generous for people, tight for scripts: protects the number from WhatsApp bans.
   const sendLimit=windowLimiter({limit:120,windowMs:60_000});
@@ -1639,7 +1671,7 @@ async function createInboxRouter(SESSION){
   });
   // The number left this session (number-retirement.js): drop what is held for it in memory.
   app.forget=async()=>{await broadcasts.clear();chats.reset();phones.invalidate(SESSION);identityAnswer=null;};
-  app.shutdown=()=>broadcasts.close();
+  app.shutdown=()=>{broadcasts.close();if(!primary)auto?.stop();};
   return app;
 }
 const defaultSession=SESSION;
@@ -1659,4 +1691,20 @@ await seedAdminNumbers().catch(()=>{});
 app.use(await inboxRouter(SESSION));
 // Restart durable broadcast workers even if no admin has reopened the inbox yet.
 for(const name of await inboxRegistry.keys())if(validInboxName(name) && name!==SESSION)await inboxRouter(name);
+// With automatic replies on, every connected number must be listening, also one
+// nobody has opened yet (a number paired a moment ago): its inbox is started here.
+if(awayOn || busyOn){
+  const startInboxes=async()=>{
+    try{
+      for(const row of await directory()){
+        if(row.status!=='WORKING' || !validInboxName(row.name) || row.name===SESSION || routers.has(row.name))continue;
+        await inboxRegistry.put(row.name,'true');
+        await inboxRouter(row.name).catch(()=>{});
+      }
+    }catch{ /* WAHA unreachable: the next round tries again */ }
+  };
+  startInboxes();
+  const rounds=setInterval(startInboxes,60000);rounds.unref?.();
+  server.once('close',()=>clearInterval(rounds));
+}
 server.listen(PORT,'0.0.0.0',()=>console.log(`Secure WAHA backend listening on ${server.address().port}`));
