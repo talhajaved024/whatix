@@ -29,6 +29,8 @@ export function campaignStore(db){
   }
   return {
     version:()=>version,
+    // Grants were removed outside this store (a number changed realm, realms.js).
+    touch:()=>{version++;},
     // One user's grant in one campaign, or null.
     get:(name,phone,userId)=>db.use(async s=>{
       const id=await grantId(s,name,phone,userId);
@@ -149,7 +151,9 @@ export function campaignStore(db){
 // onAssigned({username,phoneNumber,campaignPhone,actor}) is told of every customer
 // newly assigned to a user (actor: the admin's username), after it is saved;
 // onGranted({username,campaignPhone,actor}) of every user newly given this number.
-export function campaignRoutes({store,session,primary,identity,adminAccess,readLabels,onAssigned,onGranted}){
+// canHold(userId): whether that account may be given this number at all (it
+// belongs to the number's realm); everyone, when not given.
+export function campaignRoutes({store,session,primary,identity,adminAccess,readLabels,onAssigned,onGranted,canHold}){
   const router=Router();
   // Telling the user must never undo or fail the assignment itself.
   const assigned=(req,phone,contact)=>{
@@ -178,6 +182,7 @@ export function campaignRoutes({store,session,primary,identity,adminAccess,readL
     const ids=req.body?.labels;
     if(ids!==null && (!Array.isArray(ids)||ids.length>200||ids.some(label=>typeof label!=='string'||!/^[-\w]{1,100}$/.test(label))))throw fail(400,'Send labels as null (every label) or a list of label IDs');
     if(ids?.length){const labels=(await readLabels()).filter(isBusinessLabel);if(ids.some(label=>!labels.some(l=>String(l.id)===label)))throw fail(422,'A selected label is unavailable');}
+    if(canHold && !await canHold(id))throw fail(422,'Choose a regular user');
     const granted=await store.grant(session,phone,id,ids===null?null:[...new Set(ids)],primary,req.userId);
     if(granted.created){
       try{Promise.resolve(onGranted?.({username:granted.username,campaignPhone:phone,actor:req.auth.sub})).catch(()=>{});}

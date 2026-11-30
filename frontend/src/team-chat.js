@@ -9,7 +9,7 @@ import {checkSession,sessionRevoked,signedInElsewhere} from './auth.js';
 
 export const GROUP='group';
 export const isPrivileged=role=>role==='admin' || role==='super_user';
-export const roleLabel=role=>role==='super_user'?'Super user':role==='admin'?'Admin':'';
+export const roleLabel=role=>role==='super_user'?'Super Admin':role==='admin'?'Admin':'';
 export const initials=name=>String(name||'?').split(/\s+/).filter(Boolean).slice(0,2).map(word=>[...word][0].toUpperCase()).join('')||'?';
 // Closing this chat ends it for the other person (super user ↔ regular user).
 export const endsOnClose=(me,contact)=>me?.role==='super_user' && contact?.role==='user';

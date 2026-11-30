@@ -19,7 +19,7 @@ function ago(since, now) {
 // customer, one of our WhatsApp numbers, a Whatix AI requirement), kept by the
 // server until the user opens or dismisses it. Opening one opens that
 // customer's chat (or that number's inbox).
-const roles = {super_user:"Super user", admin:"Admin"};
+const roles = {super_user:"Super Admin", admin:"Admin"};
 // What a notice is about; the same rule as the server (assignment-notices.js).
 export const noticeSubject = notice => [notice.type, notice.session, notice.requirementId ?? notice.phoneNumber ?? ""].join("|");
 // Customers assigned in one go (same admin, same WhatsApp number, each within

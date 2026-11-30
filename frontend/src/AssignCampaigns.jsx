@@ -117,8 +117,8 @@ export default function AssignCampaigns({id,labelledBy,onForbidden}){
     <div className="cp-stat"><span className="cp-stat-icon"><Icon name="users" size={18}/></span><div><strong>{assignedCount}<span>/{regularTotal}</span></strong><small>Users with a campaign</small></div></div>
     <div className={'cp-stat'+(regularTotal-assignedCount?' warn':' good')}><span className="cp-stat-icon"><Icon name={regularTotal-assignedCount?'userPlus':'check'} size={18}/></span><div><strong>{regularTotal-assignedCount}</strong><small>{regularTotal-assignedCount?'Waiting for a campaign':'Everyone is assigned'}</small></div></div>
    </div>
-   {disconnected>0&&<div className="admin-msg" role="status">{plural(disconnected,'WhatsApp number')} {disconnected===1?'is':'are'} not connected. Reconnect on the Add Number tab to assign {disconnected===1?'it':'them'}.</div>}
-   {!campaigns.length?<div className="admin-empty"><span className="cp-empty-icon"><Icon name="phone" size={28}/></span><h2>No connected numbers</h2><p>Connect a WhatsApp number on the Add Number tab, then assign it here.</p></div>
+   {disconnected>0&&<div className="admin-msg" role="status">{plural(disconnected,'WhatsApp number')} {disconnected===1?'is':'are'} not connected. The Super Admin can reconnect on the Add Number tab to assign {disconnected===1?'it':'them'}.</div>}
+   {!campaigns.length?<div className="admin-empty"><span className="cp-empty-icon"><Icon name="phone" size={28}/></span><h2>No connected numbers</h2><p>The Super Admin connects WhatsApp numbers on the Add Number tab. Once one is connected, assign it here.</p></div>
    :!regularTotal?<div className="admin-empty"><span className="cp-empty-icon"><Icon name="userPlus" size={28}/></span><h2>No regular users yet</h2><p>Register a user, then give them a campaign number here.</p></div>
    :<>
     <div className="cp-toolbar">

@@ -23,6 +23,7 @@ import { numberRetirement } from './number-retirement.js';
 import { waitingAlerts } from './waiting-alerts.js';
 import { teamChat } from './team-chat.js';
 import { openWhatix } from './whatix.js';
+import { realmStore, HOME } from './realms.js';
 import { accountStore } from './accounts.js';
 import { records, replyMarkers } from './sqlite.js';
 import { assignmentStore } from './assigned-numbers.js';
@@ -44,6 +45,10 @@ const production = process.env.NODE_ENV === 'production';
 if (production && process.env.ADMIN_PASSWORD === 'admin' && process.env.ALLOW_INSECURE_DEMO_CREDENTIALS !== 'true') throw new Error('Default admin password blocked in production. Change ADMIN_PASSWORD before deploying.');
 const USERNAME = process.env.ADMIN_USERNAME || 'admin';
 const roleOf = username => sessions.get(username)?.isAdmin ? (username===USERNAME ? 'super_user' : 'admin') : 'user';
+// The realm of a signed-in account (realms.js): HOME for the Super Admin's own
+// organisation, otherwise the Outsider it belongs to. An Outsider has the admin
+// role inside their own realm.
+const realmOf = username => sessions.get(username)?.realm ?? HOME;
 const ACCESS_SECRET = process.env.JWT_ACCESS_SECRET;
 const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET;
 const WAHA = (process.env.WAHA_URL || 'http://127.0.0.1:3000').replace(/\/$/,'');
@@ -65,6 +70,24 @@ if(production)accounts.passwordMatches(USERNAME,'admin').then(weak=>{
 }).catch(()=>{});
 const assigned=assignmentStore(db);
 const campaignStoreDb=campaignStore(db);
+const realms=await realmStore(db,{onMoved:()=>campaignStoreDb.touch()});
+// May this account open this WhatsApp number at all (realms.js)?
+// - Only inside its own realm. The Super Admin belongs to HOME here, so an
+//   Outsider's chats are the Outsider's alone.
+// - The owner of the realm (the Super Admin, an Outsider) holds all its numbers.
+// - Any other admin needs the number allotted to them by that owner: a number
+//   never reaches an admin on its own.
+// - Regular users pass here and are limited by their grants (campaign-access.js).
+// account: {id, realm, isAdmin, username}.
+const opens=(account,session)=>{
+  if(!account || realms.of(session)!==(account.realm??HOME))return false;
+  if(account.username===USERNAME || !account.isAdmin || account.realm===account.id)return true;
+  return realms.authorized(account.id,session);
+};
+const liveAccount=username=>{const session=sessions.get(username);return session && {id:session.userId,realm:session.realm??HOME,isAdmin:!!session.isAdmin,username};};
+const canOpen=(username,session)=>opens(liveAccount(username),session);
+// The owner of a realm: the Super Admin for HOME, an Outsider for their own.
+const isOwner=username=>{const account=liveAccount(username);return !!account && (username===USERNAME?!!account.isAdmin:account.realm!==HOME && account.realm===account.id);};
 // Business phone of each WAHA session, cached and shared (see session-phones.js).
 // Set once the database is ready (below). Every connected number is reported to
 // it first, so one that replaced another has the old one's data erased.
@@ -77,7 +100,8 @@ const requirements=requirementStore(db);
 // regular users see their manually assigned numbers and assigned requirements.
 const coverage=chatCoverage({
   onlineStaff:()=>[...sessions.keys()].map(username=>currentSession(username)).filter(Boolean)
-    .map(session=>({username:session.username,userId:session.userId,isAdmin:!!session.isAdmin || session.username===USERNAME})),
+    // Only admins who hold the main number cover its chats (never an Outsider's people).
+    .map(session=>({username:session.username,userId:session.userId,isAdmin:session.username===USERNAME || (!!session.isAdmin && canOpen(session.username,SESSION))})),
   numbersFor:async member=>{
     const phone=await phones.phone(SESSION).catch(()=>null);
     const grant=phone && await campaignStoreDb.get(SESSION,phone,member.userId);
@@ -194,7 +218,7 @@ function issue(res,user,session){
   sessions.set(user,session);
   res.cookie('wa_access',access,tokenCookie);
   res.cookie('wa_refresh',refresh,refreshCookie);
-  return {username:user,name:session.name||user,role:roleOf(user),mustChangePassword:!!session.mustChangePassword,expiresIn:900,...idleStatus(session)};
+  return {username:user,name:session.name||user,role:roleOf(user),realm:session.realm??HOME,realmOwner:isOwner(user) && user!==USERNAME,mustChangePassword:!!session.mustChangePassword,expiresIn:900,...idleStatus(session)};
 }
 function clear(res){res.clearCookie('wa_access',cookieBase);res.clearCookie('wa_refresh',{...cookieBase,path:'/api/auth'});}
 function sessionClaims(token,secret,type){
@@ -261,7 +285,7 @@ app.post('/api/auth/login',limitLogin,async(req,res)=>{
         endSession(session,'signed_in_elsewhere');
         held=null;
       }
-      const owner=held || {userId:account.id,isAdmin:account.isAdmin,username:user,id:crypto.randomUUID(),listId:crypto.randomUUID(),startedAt:Date.now(),streams:new Set()};
+      const owner=held || {userId:account.id,isAdmin:account.isAdmin,realm:account.realm,username:user,id:crypto.randomUUID(),listId:crypto.randomUUID(),startedAt:Date.now(),streams:new Set()};
       // Full name from the NAME column, shown in the header pill.
       owner.name=typeof account.name==='string' && account.name.trim()?account.name.trim():user;
       owner.mustChangePassword=!!account.mustChangePassword;
@@ -321,7 +345,7 @@ app.post('/api/auth/logout',(req,res)=>{
   if(claims) endSession(sessions.get(claims.sub));
   clear(res);res.json({ok:true});
 });
-app.get('/api/auth/me',protectedRoute,(req,res)=>res.json({username:req.auth.sub,name:sessions.get(req.auth.sub)?.name||req.auth.sub,role:roleOf(req.auth.sub),mustChangePassword:!!sessions.get(req.auth.sub)?.mustChangePassword,expiresIn:req.auth.exp-Math.floor(Date.now()/1000),...idleStatus(sessions.get(req.auth.sub))}));
+app.get('/api/auth/me',protectedRoute,(req,res)=>res.json({username:req.auth.sub,name:sessions.get(req.auth.sub)?.name||req.auth.sub,role:roleOf(req.auth.sub),realm:realmOf(req.auth.sub),realmOwner:isOwner(req.auth.sub) && req.auth.sub!==USERNAME,mustChangePassword:!!sessions.get(req.auth.sub)?.mustChangePassword,expiresIn:req.auth.exp-Math.floor(Date.now()/1000),...idleStatus(sessions.get(req.auth.sub))}));
 app.post('/api/auth/activity',protectedRoute,(req,res)=>{
   const now=Date.now();
   const session=currentSession(req.auth.sub,now);
@@ -336,16 +360,26 @@ function adminAccess(req,res,next){
   if(roleOf(req.auth.sub)==='user')return res.status(403).json({error:'Admin access required'});
   next();
 }
-async function requirementAssignees(){
-  const users=(await accounts.list()).filter(account=>!account.isAdmin && account.username!==USERNAME);
+// The regular users of one realm: the only people a requirement there can go to.
+async function requirementAssignees(realm=HOME){
+  const users=(await accounts.list()).filter(account=>!account.isAdmin && account.username!==USERNAME && account.realm===realm);
   return new Map(users.map(({id,name,username})=>[id,{id,name,username}]));
 }
+// A requirement belongs to the realm it was entered in. The realm's owner sees
+// all of them; any other admin only those received by a number allotted to them.
+function requirementScope(req){
+  const realm=realmOf(req.auth.sub);
+  if(isOwner(req.auth.sub))return {realm};
+  const sessions=realms.adminSessions(req.userId).filter(session=>canOpen(req.auth.sub,session));
+  return {realm,sessions,main:sessions.includes(SESSION)};
+}
+const ownRequirement=(req,row)=>!!row && row.realm===realmOf(req.auth.sub) && (isOwner(req.auth.sub) || canOpen(req.auth.sub,receivedSessionOf(row)));
 // "Received by": which of our numbers (inbox session) received the requirement,
 // and its phone then. Rows without one belong to the main number.
 const mainNumber=()=>phones.phone(SESSION).then(phone=>phone?String(phone):null,()=>null);
 const receivedSessionOf=row=>row.receivedSession||SESSION;
 function requirementProfile(row,users,mainPhone=null){
-  const {assignedUserIds,receivedSession,receivedBy,...details}=row;
+  const {assignedUserIds,receivedSession,receivedBy,realm,...details}=row;
   const session=receivedSession||SESSION;
   return {...details,assignedUsers:assignedUserIds.map(id=>users.get(id)).filter(Boolean),
     receivedBy:{session,phone:receivedBy||(receivedSession?null:mainPhone),main:session===SESSION}};
@@ -367,10 +401,11 @@ app.get('/api/admin/offline-requirements/assignees',protectedRoute,adminAccess,a
       const id=requirementId(String(req.query.requirement));
       if(!id)return res.status(400).json({error:'Invalid requirement ID'});
       const row=await requirements.get(id);
-      if(!row)return res.status(404).json({error:'Requirement not found'});
+      if(!ownRequirement(req,row))return res.status(404).json({error:'Requirement not found'});
       session=receivedSessionOf(row);
     }
-    const {phone,users}=await eligibleAssignees(await requirementAssignees(),session);
+    if(!canOpen(req.auth.sub,session))return res.status(404).json({error:'Requirement not found'});
+    const {phone,users}=await eligibleAssignees(await requirementAssignees(realmOf(req.auth.sub)),session);
     if(!phone)return res.status(503).json({error:unconfirmed});
     res.json({session,phone,users:[...users.values()]});
   }
@@ -389,8 +424,8 @@ app.patch('/api/admin/offline-requirements/:id/assignees',protectedRoute,adminAc
   }
   try{
     const existing=await requirements.get(id);
-    if(!existing)return res.status(404).json({error:'Requirement not found'});
-    const users=await requirementAssignees();
+    if(!ownRequirement(req,existing))return res.status(404).json({error:'Requirement not found'});
+    const users=await requirementAssignees(realmOf(req.auth.sub));
     const eligible=await eligibleAssignees(users,receivedSessionOf(existing));
     if(!eligible.phone)return res.status(503).json({error:unconfirmed});
     if(!userIds.every(userId=>eligible.users.has(userId)))return res.status(422).json({error:'Select users who hold the campaign of the number that received this requirement'});
@@ -412,26 +447,29 @@ app.get('/api/admin/offline-requirements',protectedRoute,adminAccess,async(req,r
   try{
     const paging=pageRequest(req.query),q=searchTerm(req.query.q);
     if(paging===false || q===false)return badPage(res);
+    const realm=realmOf(req.auth.sub),scope=requirementScope(req);
     if(!paging){
-      const [rows,users,mainPhone]=await Promise.all([requirements.list(range),requirementAssignees(),mainNumber()]);
+      const [rows,users,mainPhone]=await Promise.all([requirements.list(range,scope),requirementAssignees(realm),mainNumber()]);
       return res.json({...range,requirements:rows.map(row=>requirementProfile(row,users,mainPhone))});
     }
-    const [{rows,total},users,mainPhone]=await Promise.all([requirements.page(range,{q,...paging}),requirementAssignees(),mainNumber()]);
+    const [{rows,total},users,mainPhone]=await Promise.all([requirements.page(range,{q,scope,...paging}),requirementAssignees(realm),mainNumber()]);
     res.json({...range,requirements:rows.map(row=>requirementProfile(row,users,mainPhone)),...pageMeta(paging,total)});
   }
   catch{res.status(503).json({error:'Offline requirements database unavailable'});}
 });
 // Admins add, edit and delete requirements by hand (the WhatsApp intake adds
 // them automatically). All four details are required.
-async function requirementInput(body,existing=null){
-  const {name,phone,query,dateReceived,receivedSession}=body ?? {};
-  if(typeof receivedSession!=='string' || !validInboxName(receivedSession))return {error:'Choose which of our WhatsApp numbers received this requirement.'};
+async function requirementInput(req,existing=null){
+  const {name,phone,query,dateReceived,receivedSession}=req.body ?? {};
+  // A number this admin holds; an edit may keep the number the requirement already has.
+  if(typeof receivedSession!=='string' || !validInboxName(receivedSession) ||
+    (!canOpen(req.auth.sub,receivedSession) && !(existing && receivedSessionOf(existing)===receivedSession)))return {error:'Choose which of our WhatsApp numbers received this requirement.'};
   if(typeof name!=='string' || !name.trim() || name.trim().length>128)return {error:'Enter the customer name (up to 128 characters).'};
   if(!Number.isSafeInteger(phone) || !/^[1-9]\d{6,14}$/.test(String(phone)))return {error:phoneRule};
   if(typeof query!=='string' || !query.trim() || query.length>4000)return {error:'Enter the requirement (up to 4000 characters).'};
   if(typeof dateReceived!=='string' || !requirementRange({from:dateReceived,to:dateReceived}))return {error:'Enter a valid date received.'};
   if(dateReceived>receivedDate(Date.now()))return {error:'The date received cannot be in the future.'};
-  const value={name:name.trim(),phone,query:query.trim(),dateReceived,receivedSession};
+  const value={name:name.trim(),phone,query:query.trim(),dateReceived,receivedSession,realm:realmOf(req.auth.sub)};
   const connected=(await directory().catch(()=>[])).find(item=>item.name===receivedSession && item.status==='WORKING');
   const ours=connected && campaignPhone(connected);
   if(ours)return {value:{...value,receivedBy:String(ours)}};
@@ -441,9 +479,9 @@ async function requirementInput(body,existing=null){
 const requirementId=raw=>/^\d{1,15}$/.test(raw) && Number(raw)>0 ? Number(raw) : null;
 app.post('/api/admin/offline-requirements',protectedRoute,adminAccess,async(req,res)=>{
   try{
-    const input=await requirementInput(req.body);
+    const input=await requirementInput(req);
     if(input.error)return res.status(400).json({error:input.error});
-    const [row,users,mainPhone]=await Promise.all([requirements.create(input.value),requirementAssignees(),mainNumber()]);
+    const [row,users,mainPhone]=await Promise.all([requirements.create(input.value),requirementAssignees(realmOf(req.auth.sub)),mainNumber()]);
     res.status(201).json({requirement:requirementProfile(row,users,mainPhone)});
   }catch{res.status(503).json({error:'Could not save the requirement'});}
 });
@@ -452,10 +490,10 @@ app.patch('/api/admin/offline-requirements/:id',protectedRoute,adminAccess,async
   if(!id)return res.status(400).json({error:'Invalid requirement ID'});
   try{
     const existing=await requirements.get(id);
-    if(!existing)return res.status(404).json({error:'Requirement not found'});
-    const input=await requirementInput(req.body,existing);
+    if(!ownRequirement(req,existing))return res.status(404).json({error:'Requirement not found'});
+    const input=await requirementInput(req,existing);
     if(input.error)return res.status(400).json({error:input.error});
-    const [row,users,mainPhone]=await Promise.all([requirements.update(id,input.value),requirementAssignees(),mainNumber()]);
+    const [row,users,mainPhone]=await Promise.all([requirements.update(id,input.value),requirementAssignees(realmOf(req.auth.sub)),mainNumber()]);
     if(!row)return res.status(404).json({error:'Requirement not found'});
     res.json({requirement:requirementProfile(row,users,mainPhone)});
   }catch{res.status(503).json({error:'Could not save the requirement'});}
@@ -464,12 +502,12 @@ app.delete('/api/admin/offline-requirements/:id',protectedRoute,adminAccess,asyn
   const id=requirementId(req.params.id);
   if(!id)return res.status(400).json({error:'Invalid requirement ID'});
   try{
-    if(!await requirements.remove(id))return res.status(404).json({error:'Requirement not found'});
+    if(!ownRequirement(req,await requirements.get(id)) || !await requirements.remove(id))return res.status(404).json({error:'Requirement not found'});
     res.sendStatus(204);
   }catch{res.status(503).json({error:'Could not delete the requirement'});}
 });
 function superUserOnly(req,res,next){
-  if(roleOf(req.auth.sub)!=='super_user') return res.status(403).json({error:'Super user access required'});
+  if(roleOf(req.auth.sub)!=='super_user') return res.status(403).json({error:'Super Admin access required'});
   next();
 }
 const accountFields={
@@ -495,7 +533,52 @@ function validFields(fields){
     Object.entries(fields).every(([key,value])=>Object.hasOwn(accountFields,key) && accountFields[key](value));
 }
 function userProfile(account){
-  return {...account,isSuperUser:account.username===USERNAME,sessionId:currentSession(account.username)?.listId??null};
+  return {...account,isSuperUser:account.username===USERNAME,isOutsider:account.realm!==HOME && account.realm===account.id,
+    sessionId:currentSession(account.username)?.listId??null};
+}
+// An account exists for the people of its own realm, and for the Super Admin.
+// The Super Admin's own account is shown to the Super Admin only.
+function visibleAccount(actor,account){
+  if(!account)return false;
+  if(roleOf(actor)==='super_user')return true;
+  return account.username!==USERNAME && account.realm===realmOf(actor);
+}
+// Changes to an account of another realm are answered as if it did not exist.
+const reachable=(actor,account)=>!!account && (roleOf(actor)==='super_user' || account.realm===realmOf(actor));
+// What the owner of a realm is told about its accounts: the WhatsApp numbers
+// allotted to each admin. The Super Admin is also told which Outsider an
+// account belongs to and, for an Outsider, their numbers and how many people
+// they created.
+async function realmDetails(all){
+  const owners=new Map(all.filter(account=>account.realm!==HOME && account.realm===account.id).map(account=>[account.id,account]));
+  const connected=new Map((await directory().catch(()=>[])).map(row=>[row.name,row]));
+  const numbers=list=>list.sort().map(session=>{
+    const row=connected.get(session);
+    return {session,status:row?.status??'MISSING',phone:row?campaignPhone(row):null};
+  });
+  return account=>{
+    const details={};
+    if(account.realm!==HOME){
+      const owner=owners.get(account.realm);
+      details.outsider=owner?{id:owner.id,username:owner.username,name:owner.name}:null;
+    }
+    if(account.realm!==HOME && account.realm===account.id){
+      details.numbers=numbers(realms.sessions(account.id));
+      details.realmUsers=all.filter(other=>other.realm===account.id && other.id!==account.id).length;
+    }else if(account.isAdmin && account.username!==USERNAME)
+      details.numbers=numbers(realms.adminSessions(account.id).filter(session=>realms.of(session)===account.realm));
+    return details;
+  };
+}
+// A WhatsApp number the Super Admin may allot to an Outsider: any connected to
+// Whatix except the main one, which carries the Super Admin's own organisation.
+async function allottable(session){
+  if(typeof session!=='string' || !validInboxName(session))return {status:400,error:'Choose a WhatsApp number for this Outsider.'};
+  if(session===SESSION)return {status:400,error:'The main WhatsApp number cannot be allotted to an Outsider.'};
+  let rows;
+  try{rows=await directory();}catch{return {status:503,error:'Could not check the WhatsApp numbers. Try again.'};}
+  if(!rows.some(row=>row.name===session))return {status:422,error:'That WhatsApp number is not on Whatix. Add it on the Add Number tab first.'};
+  return null;
 }
 app.get('/api/admin/username-availability',protectedRoute,adminAccess,async(req,res)=>{
   const username=req.query.username;
@@ -503,8 +586,18 @@ app.get('/api/admin/username-availability',protectedRoute,adminAccess,async(req,
   try{res.json({available:await accounts.usernameAvailable(username)});}
   catch{res.status(503).json({error:'Account database unavailable'});}
 });
+// category: 'user', 'admin' or 'outsider'; older callers send isAdmin instead.
+// - 'outsider' (Super Admin only) is registered together with the WhatsApp
+//   number allotted to them (session) and starts a realm of their own.
+// - 'admin' is for the owner of a realm: the Super Admin registers his admins,
+//   an Outsider their Sub-Admins. sessions (optional) are the numbers allotted
+//   to the new admin; without any, they open no number yet.
+// Everyone but an Outsider joins the realm of whoever registers them.
 app.post('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
-  const {username,password,name,phoneNumber,isAdmin=false,banLogin=false}=req.body || {};
+  const {username,password,name,phoneNumber,banLogin=false,category,session,sessions}=req.body || {};
+  if(category!==undefined && !['user','admin','outsider'].includes(category))return res.status(400).json({error:'Choose the account type: regular user, admin or outsider.'});
+  const outsider=category==='outsider';
+  const isAdmin=category===undefined?(req.body?.isAdmin??false):category!=='user';
   const missing=missingAccountFields(req.body || {});
   if(missing.length)return res.status(400).json({error:'Required: '+missing.join(', ')+'.'});
   if(typeof username==='string' && !accountFields.username(username))
@@ -513,12 +606,78 @@ app.post('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
   if(!validFields({username,password,name,phoneNumber,isAdmin,banLogin})){
     return res.status(400).json({error:'Invalid account details. Check name, username, password, numeric phone and checkbox values.'});
   }
-  if(isAdmin && roleOf(req.auth.sub)!=='super_user')return res.status(403).json({error:'Only the super user can grant admin access'});
+  if(outsider && roleOf(req.auth.sub)!=='super_user')return res.status(403).json({error:'Only the Super Admin can register an Outsider'});
+  if(isAdmin && !isOwner(req.auth.sub))return res.status(403).json({error:'Only the Super Admin can grant admin access'});
+  if(outsider){
+    const problem=await allottable(session);
+    if(problem)return res.status(problem.status).json({error:problem.error});
+  }
+  const allot=isAdmin && !outsider && sessions!==undefined;
+  if(allot && !validAdminNumbers(req.auth.sub,sessions))return res.status(400).json({error:'Choose WhatsApp numbers you hold for this admin.'});
   try{
-    const account=await accounts.add({username,password,name:name.trim(),phoneNumber,isAdmin,banLogin});
+    const account=await accounts.add({username,password,name:name.trim(),phoneNumber,isAdmin,banLogin,realm:outsider?'own':realmOf(req.auth.sub)},
+      outsider?(s,created)=>realms.allotIn(s,session,created.id):allot?(s,created)=>realms.authorizeIn(s,created.id,sessions):undefined);
+    if(outsider || allot){await realms.refresh();campaignStoreDb.touch();}
     if(!account)return res.status(409).json({error:'Username already in use'});
-    res.status(201).json({...account,role:account.isAdmin?'admin':'user'});
-  }catch{res.status(503).json({error:'Could not update the account database.'});}
+    res.status(201).json({...userProfile(account),role:account.isAdmin?'admin':'user'});
+  }catch(err){
+    if(outsider || allot)await realms.refresh().catch(()=>{});
+    res.status(err?.status||503).json({error:err?.status?err.message:'Could not update the account database.'});
+  }
+});
+// The WhatsApp numbers the Super Admin can allot, and who holds each one now.
+app.get('/api/admin/outsider-numbers',protectedRoute,superUserOnly,async(_req,res)=>{
+  try{
+    const [rows,all]=await Promise.all([directory(),accounts.list()]);
+    const owners=new Map(all.map(account=>[account.id,account]));
+    res.json({numbers:rows.filter(row=>row.name!==SESSION).map(row=>{
+      const owner=owners.get(realms.of(row.name));
+      return {name:row.name,status:row.status,phone:campaignPhone(row),outsider:owner?{id:owner.id,username:owner.username,name:owner.name}:null};
+    })});
+  }catch{res.status(502).json({error:'Could not load WhatsApp numbers'});}
+});
+// The numbers an owner may allot to one of their admins: a list of numbers the owner holds.
+const validAdminNumbers=(actor,sessions)=>Array.isArray(sessions) && sessions.length<=50 && new Set(sessions).size===sessions.length &&
+  sessions.every(session=>typeof session==='string' && validInboxName(session) && canOpen(actor,session));
+// What Whatix keeps for a number goes when the number leaves an Outsider's
+// realm: assignments, queued broadcasts, hidden chats, and the chat history
+// saved on browsers and phones (number-retirement.js).
+async function wipeNumbers(names){
+  for(const name of names){
+    try{await numberState.remove(name);}
+    catch{console.error('The data of a WhatsApp number that left a realm could not be fully erased');}
+  }
+}
+// Replace the WhatsApp numbers allotted to one account.
+// - An Outsider (Super Admin only): the numbers of their realm. A number taken
+//   away goes back to the Super Admin's organisation, and everything the realm
+//   had on it is erased.
+// - Any other admin (by the owner of their realm): the numbers they may open.
+app.put('/api/admin/users/:id/numbers',protectedRoute,adminAccess,async(req,res)=>{
+  const id=Number(req.params.id),sessions=req.body?.sessions;
+  if(!/^[1-9][0-9]*$/.test(req.params.id) || !Number.isSafeInteger(id))return res.status(400).json({error:'Invalid user ID'});
+  if(!Array.isArray(sessions) || sessions.length>50 || new Set(sessions).size!==sessions.length)return res.status(400).json({error:'Send the WhatsApp numbers as a list of sessions'});
+  if(!isOwner(req.auth.sub))return res.status(403).json({error:'Only the Super Admin can allot WhatsApp numbers to admins'});
+  try{
+    const account=await accounts.get(id);
+    if(!reachable(req.auth.sub,account))return res.status(404).json({error:'User not found'});
+    if(account.realm===account.id){
+      if(roleOf(req.auth.sub)!=='super_user')return res.status(403).json({error:'Super Admin access required'});
+      for(const session of sessions){
+        const problem=await allottable(session);
+        if(problem)return res.status(problem.status).json({error:problem.error});
+      }
+      await wipeNumbers(await realms.set(id,sessions));
+    }else{
+      if(!account.isAdmin || account.username===USERNAME)return res.status(422).json({error:'WhatsApp numbers are allotted to admins here. Use Assign WA Num for regular users.'});
+      if(!canManageAccount(req.auth.sub,account))return res.status(403).json({error:'You cannot change this profile'});
+      if(!sessions.every(session=>typeof session==='string' && validInboxName(session) && realms.of(session)===account.realm))
+        return res.status(400).json({error:'Choose WhatsApp numbers you hold for this admin.'});
+      await realms.setAdmin(id,sessions);
+    }
+    const details=await realmDetails(await accounts.list());
+    res.json({...userProfile(account),...details(account)});
+  }catch(err){res.status(err?.status||503).json({error:err?.status?err.message:'Could not update the account database.'});}
 });
 // Super user, then admins, then whoever is signed in, then by name.
 const directoryOrder=(a,b)=>(b.isSuperUser-a.isSuperUser)||(b.isAdmin-a.isAdmin)||((b.sessionId!=null)-(a.sessionId!=null))||
@@ -527,25 +686,38 @@ const directoryOrder=(a,b)=>(b.isSuperUser-a.isSuperUser)||(b.isAdmin-a.isAdmin)
 // that campaign), q (name, username or phone). Paged with ?page / ?pageSize.
 // Accounts number in the dozens and their order depends on live sign-ins, so
 // they are filtered and paged here rather than in SQL; only one page is sent.
+// Each caller gets the accounts of their own realm. scope=outsiders (Super Admin
+// only) lists every Outsider and the users they created instead, each Outsider
+// followed by their users.
 app.get('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
   const paging=pageRequest(req.query),q=searchTerm(req.query.q);
-  const {role,campaign,campaignPhone:phone}=req.query;
+  const {role,campaign,campaignPhone:phone,scope}=req.query;
   if(paging===false || q===false)return badPage(res);
-  if((role!==undefined && role!=='user') || (campaign!==undefined && (!validInboxName(campaign) || !/^[1-9]\d{0,14}$/.test(String(phone)))))
+  if((role!==undefined && role!=='user') || (scope!==undefined && scope!=='outsiders') || (campaign!==undefined && (!validInboxName(campaign) || !/^[1-9]\d{0,14}$/.test(String(phone)))))
     return res.status(400).json({error:'Invalid user filter'});
+  const outsiders=scope==='outsiders';
+  if(outsiders && roleOf(req.auth.sub)!=='super_user')return res.status(403).json({error:'Super Admin access required'});
   try{
-    let users=(await accounts.list()).map(userProfile);
+    const all=await accounts.list(),realm=realmOf(req.auth.sub);
+    let users=all.filter(account=>outsiders?account.realm!==HOME:account.realm===realm).map(userProfile);
     // The super user's account is shown to the super user only: nobody else finds it
     // in the directory, its counts or a search.
     if(roleOf(req.auth.sub)!=='super_user')users=users.filter(u=>!u.isSuperUser);
     if(role==='user')users=users.filter(u=>!u.isAdmin && !u.isSuperUser);
     const summary={total:users.length,online:users.filter(u=>u.sessionId!=null).length};
+    // The owner of a realm also sees which numbers each admin holds.
+    if(outsiders || isOwner(req.auth.sub)){
+      const details=await realmDetails(all);
+      users=users.map(u=>({...u,...details(u)}));
+    }
+    if(outsiders)summary.outsiders=users.filter(u=>u.isOutsider).length;
     if(campaign!==undefined){
       const holders=new Set(await campaignStoreDb.userIdsFor(campaign,String(phone)));
       users=users.filter(u=>holders.has(u.id));
     }
-    if(q)users=users.filter(u=>[u.name,u.username,u.phoneNumber].some(v=>String(v??'').toLowerCase().includes(q)));
-    users.sort(directoryOrder);
+    if(q)users=users.filter(u=>[u.name,u.username,u.phoneNumber,u.outsider?.name,u.outsider?.username,...(u.numbers??[]).map(n=>n.phone)]
+      .some(v=>String(v??'').toLowerCase().includes(q)));
+    users.sort(outsiders?(a,b)=>String(a.outsider?.name??'').localeCompare(String(b.outsider?.name??''))||(a.realm-b.realm)||(b.isOutsider-a.isOutsider)||directoryOrder(a,b):directoryOrder);
     if(!paging)return res.json({users,summary});
     res.json({users:users.slice(paging.offset,paging.offset+paging.pageSize),summary,...pageMeta(paging,users.length)});
   }catch{res.status(503).json({error:'Account database unavailable'});}
@@ -564,9 +736,10 @@ app.route('/api/admin/users/:id')
   .get(async(req,res)=>{
     try{
       const account=await accounts.get(req.accountId);
-      // Hidden from everyone but the super user, like in the directory.
-      if(!account || (account.username===USERNAME && roleOf(req.auth.sub)!=='super_user'))return res.status(404).json({error:'User not found'});
-      res.json(userProfile(account));
+      // Hidden like in the directory: another realm's accounts, and the super user's own.
+      if(!visibleAccount(req.auth.sub,account))return res.status(404).json({error:'User not found'});
+      if(!isOwner(req.auth.sub))return res.json(userProfile(account));
+      res.json({...userProfile(account),...(await realmDetails(await accounts.list()))(account)});
     }catch{res.status(503).json({error:'Account database unavailable'});}
   })
   .patch(async(req,res)=>{
@@ -580,19 +753,26 @@ app.route('/api/admin/users/:id')
     try{
       // Older accounts may have no phone yet: an update must add one.
       const current=await accounts.get(req.accountId);
+      if(!reachable(req.auth.sub,current))return res.status(404).json({error:'User not found'});
+      if(current.realm===current.id && req.body.isAdmin===false)return res.status(400).json({error:'An Outsider is always the admin of their own users.'});
       if(current && canManageAccount(req.auth.sub,current) && current.phoneNumber==null && !Object.hasOwn(req.body,'phoneNumber'))
         return res.status(400).json({error:'This user has no phone number yet. Add one (with country code) to save changes.'});
+      // Usernames and admin status are changed by the owner of the realm only.
       const allowed=account=>{return canManageAccount(req.auth.sub,account) &&
-        (roleOf(req.auth.sub)==='super_user' || (!Object.hasOwn(req.body,'username') && !Object.hasOwn(req.body,'isAdmin')));};
+        (isOwner(req.auth.sub) || (!Object.hasOwn(req.body,'username') && !Object.hasOwn(req.body,'isAdmin')));};
       const result=await accounts.update(req.accountId,req.body,allowed,revokeAccount);
       if(result.status===200){
+        // No longer an admin: the numbers allotted to them as one are taken back.
+        if(req.body.isAdmin===false && realms.adminSessions(req.accountId).length)await realms.setAdmin(req.accountId,[]).catch(()=>realms.refresh());
         // A display-name change shows in that user's header without signing in again.
         const live=sessions.get(result.user.username);
         if(live && typeof result.user.name==='string' && result.user.name.trim()){
           live.name=result.user.name.trim();
           teamChatServer.rename(result.user.id,live.name);
         }
-        return res.json(userProfile(result.user));
+        // The same profile a GET returns: the owner of the realm also gets the numbers.
+        if(!isOwner(req.auth.sub))return res.json(userProfile(result.user));
+        return res.json({...userProfile(result.user),...(await realmDetails(await accounts.list()))(result.user)});
       }
       const errors={403:'You cannot change this profile or the selected fields',404:'User not found',409:'Username already in use'};
       res.status(result.status).json({error:errors[result.status]});
@@ -600,21 +780,39 @@ app.route('/api/admin/users/:id')
   })
   .delete(async(req,res)=>{
     try{
-      const status=await accounts.remove(req.accountId,account=>canManageAccount(req.auth.sub,account),revokeAccount);
-      if(status===204){teamChatServer.forget(req.accountId);return res.sendStatus(204);}
+      const target=await accounts.get(req.accountId);
+      if(!reachable(req.auth.sub,target))return res.status(404).json({error:'User not found'});
+      // Deleting an Outsider erases their whole realm for good: every user and
+      // Sub-Admin they created, their requirements, and everything kept for
+      // their numbers, which return to the Super Admin.
+      const held=target.realm===target.id?realms.sessions(target.id):[];
+      const status=await accounts.remove(req.accountId,account=>canManageAccount(req.auth.sub,account),
+        account=>{revokeAccount(account);teamChatServer.forget(account.id);});
+      if(status===204){
+        await realms.refresh();campaignStoreDb.touch();
+        if(target.realm===target.id){
+          await requirements.removeRealm(target.id).catch(()=>console.error('The requirements of a deleted Outsider could not be erased'));
+          await wipeNumbers(held);
+        }
+        return res.sendStatus(204);
+      }
       res.status(status).json({error:status===403?'You cannot delete this profile':'User not found'});
     }catch{res.status(503).json({error:'Could not update the account database.'});}
   });
 function canManageAccount(actor,target){
   const role=roleOf(actor);
+  // The Super Admin manages every account, and an Outsider everyone in their own
+  // realm. Any other admin (a Sub-Admin too) manages only the regular users of
+  // their realm.
+  const sameRealm=(target.realm??HOME)===realmOf(actor);
   return actor!==target.username && target.username!==USERNAME &&
-    (role==='super_user' || (role==='admin' && !target.isAdmin));
+    (role==='super_user' || (role==='admin' && sameRealm && (!target.isAdmin || isOwner(actor))));
 }
 app.post('/api/admin/users/:id/ban',protectedRoute,adminAccess,async(req,res)=>{
   const {banLogin}=req.body || {};
   if(typeof banLogin!=='boolean')return res.status(400).json({error:'banLogin must be a boolean'});
   try{
-    const status=await accounts.ban(Number(req.params.id),banLogin,account=>canManageAccount(req.auth.sub,account)?204:403,account=>{if(banLogin)revokeAccount(account);});
+    const status=await accounts.ban(Number(req.params.id),banLogin,account=>!reachable(req.auth.sub,account)?404:canManageAccount(req.auth.sub,account)?204:403,account=>{if(banLogin)revokeAccount(account);});
     res.sendStatus(status);
   }catch{res.status(503).json({error:'Account database unavailable'});}
 });
@@ -662,12 +860,14 @@ function validAssignment(body,partial){
 async function assigneeError(username){
   const account=(await accounts.list()).find(a=>a.username===username);
   if(!account)return 'No account with that username';
-  if(account.isAdmin || account.username===USERNAME)return 'Numbers can only be assigned to regular users';
+  if(account.isAdmin || account.username===USERNAME || account.realm!==HOME)return 'Numbers can only be assigned to regular users';
   return null;
 }
 const assignmentUnavailable='Assignment database unavailable.';
 app.get('/api/assigned-numbers',protectedRoute,async(req,res)=>{
   const regular=roleOf(req.auth.sub)==='user';
+  // The older per-user numbers belong to the main number, which is not an Outsider's.
+  if(realmOf(req.auth.sub)!==HOME)return res.json({assignments:[]});
   if(regular){req.url='/api/campaign-contacts';return (await inboxRouter(SESSION))(req,res,()=>res.sendStatus(404));}
   const {username}=req.query;
   if(!regular && username!==undefined && !accountFields.username(username))return res.status(400).json({error:'Invalid username'});
@@ -683,6 +883,8 @@ app.get('/api/assigned-numbers',protectedRoute,async(req,res)=>{
   }
   catch{res.status(503).json({error:assignmentUnavailable});}
 });
+app.use('/api/admin/assigned-numbers',protectedRoute,adminAccess,(req,res,next)=>
+  realmOf(req.auth.sub)===HOME?next():res.status(403).json({error:'This list belongs to the main WhatsApp number.'}));
 app.post('/api/admin/assigned-numbers',protectedRoute,adminAccess,async(req,res)=>{
   if(!validAssignment(req.body,false))return res.status(400).json({error:'Send a numeric phoneNumber (up to 15 digits) and a username'});
   try{
@@ -731,12 +933,15 @@ app.get('/api/health',(_req,res)=>res.json({ok:true}));
 const wahaHeaders=()=>({'X-Api-Key':process.env.WAHA_API_KEY});
 const inboxRegistry=records(db,'connected-inboxes');
 const routers=new Map();
-const directory=mountNumberManagement(app,{protectedRoute,adminAccess,base:WAHA,headers:wahaHeaders,defaultSession:SESSION,
+const directory=mountNumberManagement(app,{protectedRoute,adminAccess,superUserOnly,base:WAHA,headers:wahaHeaders,defaultSession:SESSION,
+  // Admins are shown the numbers of their own realm only.
+  visible:(req,row)=>canOpen(req.auth.sub,row.name),
   // A number deleted on the Add Number tab is not restarted with the backend,
   // and everything kept for it is erased (number-retirement.js).
   onSessionDeleted:async name=>{
     try{
       await inboxRegistry.drop(name);
+      await realms.forget(name);
       await numberState.remove(name);
       const router=await routers.get(name)?.catch(()=>null);
       routers.delete(name);router?.shutdown();phones.invalidate(name);
@@ -758,7 +963,7 @@ app.get('/api/history-accounts',protectedRoute,async(req,res)=>{
     const role=roleOf(req.auth.sub),accounts=[],pending=[];
     const held=role==='user'?new Set((await campaignStoreDb.forUser(req.userId)).map(grant=>grant.session)):null;
     for(const row of await directory()){
-      if(held && !held.has(row.name))continue;
+      if(!canOpen(req.auth.sub,row.name) || (held && !held.has(row.name)))continue;
       if(row.status!=='WORKING'){pending.push(row.name);continue;}
       try{
         if(!routers.has(row.name))await inboxRegistry.put(row.name,'true');
@@ -832,7 +1037,8 @@ app.put('/api/contact-aliases/:phone',protectedRoute,async(req,res)=>{
 });
 app.get('/api/my-campaigns',protectedRoute,async(req,res)=>{
   try{
-    const rows=await directory();
+    // Everyone is limited to the numbers of their own realm.
+    const rows=(await directory()).filter(row=>canOpen(req.auth.sub,row.name));
     if(roleOf(req.auth.sub)!=='user')return res.json({sessions:rows.map(row=>({...row,phone:campaignPhone(row)})),defaultSession:SESSION});
     // Regular users see the campaign numbers assigned to them (to tell them
     // apart when switching), and nothing about other sessions.
@@ -875,12 +1081,14 @@ const teamChatServer=teamChat({server,allowedOrigin:isAllowedOrigin,otherUpgrade
     // Team chat and the WAHA dashboard socket wait until a required password change is done.
     if(!session || session.mustChangePassword)return null;
     return {
-      user:{id:session.userId,username:session.username,name:session.name||session.username,role:roleOf(session.username)},
+      user:{id:session.userId,username:session.username,name:session.name||session.username,role:roleOf(session.username),realm:session.realm??HOME,
+        outsider:!!session.realm && session.realm===session.userId},
       register(close){session.streams.add(close);return ()=>session.streams.delete(close);}
     };
   },
   directory:async()=>(await accounts.list()).filter(account=>!account.banLogin)
-    .map(account=>({id:account.id,username:account.username,name:account.name||account.username,role:chatRole(account)}))
+    .map(account=>({id:account.id,username:account.username,name:account.name||account.username,role:chatRole(account),realm:account.realm,
+      outsider:account.realm!==HOME && account.realm===account.id}))
 });
 const phoneFor=chatId=>senderPhone(chatId,WAHA,SESSION,wahaHeaders);
 // Automatic replies go straight to WAHA, not through the proxy, so they never
@@ -941,8 +1149,15 @@ async function createInboxRouter(SESSION){
       /^\/chats\/[0-9]+(?:@|%40)(?:lid|c\.us|s\.whatsapp\.net)\/messages(?:\/[A-Za-z0-9_@.%:-]+)?$/.test(suffix);
   }
   const access=campaignAccess({session:SESSION,base:WAHA,headers:wahaHeaders,store:campaignStoreDb,requirements,primary,secret:ACCESS_SECRET,sent,phones});
-  app.use('/api',protectedRoute,(req,res,next)=>roleOf(req.auth.sub)==='user'?access.gate(req,res,next):next());
+  // A number is open to its own realm only (realms.js): an Outsider's number to the
+  // Outsider and their users, every other number to the Super Admin's organisation.
+  app.use('/api',protectedRoute,(req,res,next)=>{
+    if(!canOpen(req.auth.sub,SESSION))return res.status(403).json({error:'This WhatsApp number is not available to you'});
+    return roleOf(req.auth.sub)==='user'?access.gate(req,res,next):next();
+  });
   app.use('/api',campaignRoutes({store:campaignStoreDb,session:SESSION,primary,identity:access.identity,adminAccess,readLabels:access.readLabels,
+    // Only users of this number's realm can be given it.
+    canHold:async userId=>(await accounts.get(userId))?.realm===realms.of(SESSION),
     // The assigned user is told which customer, on which number, and by whom.
     onAssigned:({username,phoneNumber,campaignPhone,actor})=>notices.add(username,{session:SESSION,campaignPhone,phoneNumber,by:assigner(actor)}),
     // A user given this WhatsApp number (Assign WA Num) is told as well.
@@ -1039,7 +1254,7 @@ async function createInboxRouter(SESSION){
   const broadcasts=await broadcastQueue(records(db,'broadcasts:'+sessionKey),{
     send:async(job,number,body)=>{
       const owner=await accounts.get(job.owner);
-      if(!owner || owner.banLogin || (!owner.isAdmin && !await access.allowed(await access.load(job.owner),number)))return {ok:false,error:'Recipient is no longer assigned'};
+      if(!owner || owner.banLogin || !opens(owner,SESSION) || (!owner.isAdmin && !await access.allowed(await access.load(job.owner),number)))return {ok:false,error:'Recipient is no longer assigned'};
       return broadcastSender(WAHA,SESSION,wahaHeaders,sent)(job,number,body);
     },
     canSend:async id=>{const account=await accounts.get(id);return !!account && !account.banLogin;}
@@ -1291,6 +1506,8 @@ async function createInboxRouter(SESSION){
     const unsubscribeNotices=notices.subscribe(req.auth.sub,tell);
     const heartbeat=setInterval(()=>{if(!res.destroyed)res.write(': heartbeat\n\n');},20000);
     const onEvent=async event=>{
+      // The number was allotted to another realm while this stream was open.
+      if(!canOpen(req.auth.sub,SESSION)){finish();return;}
       if(event?.session===SESSION && event.event==='session.status'){
         if(!res.destroyed)res.write('event: inbox-status\ndata: {}\n\n');
         return;
@@ -1368,6 +1585,19 @@ async function createInboxRouter(SESSION){
   return app;
 }
 const defaultSession=SESSION;
+// Admins used to see every number of their realm. From the first start with
+// allotted numbers, each existing admin keeps the numbers that exist at that
+// moment, so nobody is locked out by the upgrade; every later number has to be
+// allotted to them. Retried until WAHA answers with the list of numbers.
+const realmSetup=records(db,'realm-setup');
+async function seedAdminNumbers(){
+  if(await realmSetup.get('admin-numbers'))return;
+  try{
+    await realms.seedAdmins((await directory({fresh:true})).map(row=>row.name));
+    await realmSetup.put('admin-numbers',new Date().toISOString());
+  }catch{setTimeout(()=>seedAdminNumbers().catch(()=>{}),30000).unref();}
+}
+await seedAdminNumbers().catch(()=>{});
 app.use(await inboxRouter(SESSION));
 // Restart durable broadcast workers even if no admin has reopened the inbox yet.
 for(const name of await inboxRegistry.keys())if(validInboxName(name) && name!==SESSION)await inboxRouter(name);

@@ -29,7 +29,10 @@ export function passwordCipher(key){
 }
 function profile(row){
   return row?{id:row.ID,name:row.NAME,username:row.USER_NAME,banLogin:!!row.BAN_LOGIN,dateCreated:row.DATE_CREATED,
-    userIp:row.USER_IP,phoneNumber:row.PHONE_NUMBER,isAdmin:!!row.IS_ADMIN,mustChangePassword:!!row.MUST_CHANGE_PASSWORD}:null;
+    userIp:row.USER_IP,phoneNumber:row.PHONE_NUMBER,isAdmin:!!row.IS_ADMIN,mustChangePassword:!!row.MUST_CHANGE_PASSWORD,
+    // 0: the Super Admin's own organisation. Otherwise the ID of the Outsider who owns this
+    // account's realm; an Outsider's own account carries its own ID (realms.js).
+    realm:row.REALM??0}:null;
 }
 export function accountStore(db,admin,cipher){
   const get=(s,id)=>s.get('SELECT * FROM users WHERE ID=?',[id]);
@@ -47,16 +50,21 @@ export function accountStore(db,admin,cipher){
     usernameAvailable:u=>db.use(async s=>!reserved(u)&&!await exists(s,u)),
     list:()=>db.use(async s=>(await s.all('SELECT * FROM users ORDER BY ID')).map(profile)),
     get:id=>db.use(async s=>profile(await get(s,id))),
-    async add(input){
+    // realm: the realm the account joins (0 by default), or 'own' for an Outsider, who
+    // starts a realm of their own. within(s,account) runs in the same transaction, so what
+    // must exist together with the account (an Outsider's number) is saved or not at all.
+    async add(input,within){
       const hash=await hashPassword(input.password);
       return db.transaction(async s=>{
-      const {name,username,phoneNumber,isAdmin,banLogin}=input;
+      const {name,username,phoneNumber,isAdmin,banLogin,realm=0}=input;
       if(reserved(username)||await exists(s,username))return null;
       // The admin chose this password, so the user replaces it at their first sign-in.
       const {id}=await s.run("INSERT INTO users(NAME,USER_NAME,PASSWORD,BAN_LOGIN,DATE_CREATED,PHONE_NUMBER,IS_ADMIN,MUST_CHANGE_PASSWORD) VALUES(?,?,'',?,?,?,?,1)",
         [name,username,+banLogin,new Date().toISOString(),phoneNumber,+isAdmin]);
-      await s.run('UPDATE users SET PASSWORD=? WHERE ID=?',[cipher.seal(hash,id,username),id]);
-      return profile(await get(s,id));
+      await s.run('UPDATE users SET PASSWORD=?,REALM=? WHERE ID=?',[cipher.seal(hash,id,username),realm==='own'?id:realm,id]);
+      const account=profile(await get(s,id));
+      await within?.(s,account);
+      return account;
     });},
     async update(id,changes,allowed,revoke){
       let revoked;
@@ -65,6 +73,8 @@ export function accountStore(db,admin,cipher){
         const row=await get(s,id),prev=profile(row);
         if(!row)return {status:404};
         if(prev.username===admin||!allowed(prev))return {status:403};
+        // An Outsider is the admin of their own realm for as long as the account exists.
+        if(prev.realm===prev.id && changes.isAdmin===false)return {status:403};
         const username=changes.username??prev.username,renamed=username!==prev.username;
         if(renamed&&(reserved(username)||await exists(s,username)))return {status:409};
         let password=row.PASSWORD;
@@ -81,15 +91,21 @@ export function accountStore(db,admin,cipher){
       if(revoked)revoke(revoked);
       return result;
     },
+    // Removing an Outsider removes their whole realm: every user they created goes
+    // with them. revoke is told of each removed account.
     async remove(id,allowed,revoke){
-      let removed;
+      const removed=[];
       const status=await db.transaction(async s=>{
         const user=profile(await get(s,id));
         if(!user)return 404;
         if(user.username===admin||!allowed(user))return 403;
-        await s.run('DELETE FROM users WHERE ID=?',[id]);removed=user;return 204;
+        if(user.realm===id){
+          removed.push(...(await s.all('SELECT * FROM users WHERE REALM=? AND ID<>?',[id,id])).map(profile));
+          await s.run('DELETE FROM users WHERE REALM=? AND ID<>?',[id,id]);
+        }
+        await s.run('DELETE FROM users WHERE ID=?',[id]);removed.push(user);return 204;
       });
-      if(removed)revoke(removed);
+      for(const user of removed)revoke(user);
       return status;
     },
     async login(username,password,ip,verified){

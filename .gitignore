@@ -19,3 +19,6 @@ dist/
 /account-settings.json
 /Hostinger-KVM4-Deployment-Guide.pdf
 /Whatix-Production-Runbook.pdf
+audit/
+*.pdf
+*.md

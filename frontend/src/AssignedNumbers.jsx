@@ -166,7 +166,7 @@ export default function AssignedNumbers({id,labelledBy,onForbidden}){
   {note&&<div className="admin-msg" role="status">{note}</div>}
   {users&&!users.length&&<div className="admin-msg" role="status">There are no regular users yet. Register one before assigning numbers.</div>}
   {campaign&&users?.length>0&&grantees&&!assignable.length&&<div className="admin-msg" role="status">No user has +{campaign.phone} yet. Assign this campaign to a user on the Assign WA Num tab first.</div>}
-  {campaigns&&!campaigns.length?<div className="admin-empty"><h2>No connected numbers</h2><p>Connect a WhatsApp number on the Add Number tab, then assign it on the Assign WA Num tab.</p></div>
+  {campaigns&&!campaigns.length?<div className="admin-empty"><h2>No connected numbers</h2><p>The Super Admin connects WhatsApp numbers on the Add Number tab. Once one is connected, assign it on the Assign WA Num tab.</p></div>
   :rows===null?<div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>
   :!rows.length?<div className="admin-empty"><span className="cp-empty-icon"><Icon name="contacts" size={28}/></span>{query?<><h2>No customers match</h2><p>No assigned customer number contains “{query}”.</p></>:<><h2>No assigned numbers</h2><p>{filter?`${who(filter)} has no customers in this campaign yet.`:'Assign customers of this campaign number to a user to get started.'}</p></>}</div>
   :<><div className={'admin-table-wrap'+(fetching?' grid-loading':'')} aria-busy={fetching}><table className="admin-table cp-table">

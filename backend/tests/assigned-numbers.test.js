@@ -49,7 +49,7 @@ test('assigned numbers: admin management and per-user visibility', {timeout:2000
   const json=async response=>({status:response.status,body:response.status===204?null:await response.json()});
 
   const superUser=await login('tester');
-  assert.equal((await call(superUser,'POST','/admin/users',{username:'carol',password,name:'Carol',phoneNumber:923001110051,isAdmin:true})).status,201);
+  assert.equal((await call(superUser,'POST','/admin/users',{username:'carol',password,name:'Carol',phoneNumber:923001110051,isAdmin:true,sessions:['assign-test']})).status,201);
   await completePasswordSetup(base,'carol',password);
   const admin=await login('carol');
   const alice=await login('alice');

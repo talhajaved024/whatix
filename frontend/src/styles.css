@@ -517,6 +517,27 @@ main[hidden]{display:none !important}
 .um-status.on{color:#12573e;font-weight:600}.um-status.on::before{background:#2fbf7a;box-shadow:0 0 0 0 #2fbf7a80;animation:app-pulse 2.4s ease-out infinite}
 .um-mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.5px;color:#3c5a4e}
 .um-banned>*{background:#fff6f4cc !important}
+/* Outsiders: an admin with their own users and WhatsApp numbers (Super Admin's views). */
+.um-badge.outsider{color:#fff;background:linear-gradient(135deg,#4477b8,#2f5a99)}
+.um-who small.um-realm{font-size:11.5px}
+.um-realm-head:not(.um-banned)>*{background:#eef5ffb3}
+.um-scope{display:inline-flex;flex:none;gap:2px;padding:3px;border:1px solid #cdd8cfcc;border-radius:999px;background:#ffffffb8}
+.um-scope button{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 13px;font:inherit;font-size:13px;font-weight:600;color:#3d5a4f;border:0;border-radius:999px;background:transparent;cursor:pointer;white-space:nowrap}
+.um-scope button:hover{background:#e3f3ea}
+.um-scope button[aria-selected=true]{color:#fff;background:#167456}
+.um-scope button:focus-visible{outline:2px solid #167456;outline-offset:2px}
+.um-link{padding:0;font:inherit;color:#167456;text-decoration:underline;border:0;background:none;cursor:pointer}
+.um-numbers{display:grid;gap:8px;margin-top:14px;padding:16px 20px;border-radius:16px;background:#ffffffa8;border:1px solid #ffffffcc}
+.um-numbers h2{margin:0;font-size:15px;color:#183a34}.um-numbers p{margin:0;font-size:13px;color:#6a7f75}
+.um-number-checks{display:flex;flex-wrap:wrap;gap:8px}
+.um-number-checks label{display:inline-flex;align-items:center;gap:7px;padding:7px 12px;font-size:13px;font-weight:600;color:#2f4a40;border:1px solid #cdd8cf;border-radius:10px;background:#ffffffd9;cursor:pointer}
+.um-number-checks label.on{color:#0f5a43;border-color:#167456;background:#e3f6ea}
+.um-number-checks label:focus-within{box-shadow:0 0 0 3px #a8e9bd80}
+.um-number-checks input{width:15px;height:15px;margin:0;padding:0;accent-color:#167456}
+.um-number-checks small{font-weight:400;color:#6a7f75}
+.um-number-note{margin:0;font-size:13px;font-weight:400;color:#6a7f75}
+.um-numbers-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}.um-numbers-row .dd{flex:1 1 260px;max-width:420px}
+@media(prefers-reduced-motion:no-preference){.um-scope button{transition:background .15s,color .15s}}
 .um-switch{position:relative;display:inline-flex;align-items:center;gap:8px;cursor:pointer}
 .um-switch input{position:absolute;opacity:0;width:38px;height:22px;margin:0;cursor:pointer}
 .um-switch span{width:38px;height:22px;border-radius:999px;background:#cdd8cf;transition:background .2s;position:relative;flex:none}

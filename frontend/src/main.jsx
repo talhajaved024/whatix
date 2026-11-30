@@ -43,7 +43,11 @@ const TABS=[['chat','Chat','chat'],['users','Users','users'],['register','Regist
  ['assigned','Assign Contacts','contacts'],[OFFLINE,'Whatix AI','clipboard'],['numbers','Add Number','phone']];
 // On a phone these get their own bottom-bar button; the rest open from "More".
 const PHONE_TABS=['chat','users','campaigns','assigned'];
-function Tabs({tab,onChange}){
+// Add Number (pairing, logging out and deleting WhatsApp numbers) is the Super
+// Admin's alone; the server refuses it to everyone else.
+const SUPER_TABS=['numbers'];
+const ADMIN_TABS=TABS.filter(([id])=>!SUPER_TABS.includes(id));
+function Tabs({tabs:TABS,tab,onChange}){
  // Roving tabindex + arrow keys, per the ARIA tabs pattern.
  const keys=e=>{const i=TABS.findIndex(([id])=>id===tab),d=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;if(!d)return;
   e.preventDefault();const next=TABS[(i+d+TABS.length)%TABS.length][0];onChange(next);document.getElementById('tab-'+next)?.focus();};
@@ -53,18 +57,21 @@ function Tabs({tab,onChange}){
   {TABS.map(([id,label,icon])=><button key={id} id={'tab-'+id} type="button" role="tab" title={label} aria-selected={tab===id} aria-controls={'panel-'+id} tabIndex={tab===id?0:-1} onClick={()=>onChange(id)}><Icon name={icon} size={15}/><span>{label}</span></button>)}
  </nav>;
 }
-function Workspace({user,admin,nav,tab,panel,onLogout,onShowChat}){
+function Workspace({user,admin,superUser,nav,tab,panel,onLogout,onShowChat}){
  // The open inbox; switching changes it in place (no page reload).
  const session=useInboxSession();
  const availability=useInboxAvailability(user.username,session);
  const teamChat=useTeamChat();
- const dashboard=admin && tab==='numbers';
+ const dashboard=superUser && tab==='numbers';
  const [sending,setSending]=useState(false);
- // A regular user works only inside campaigns assigned to them. Open the first
- // one when this inbox is not theirs.
- const mine=useMyCampaigns(!admin);
+ // Only the Super Admin holds every number of his own. Everyone else works in the
+ // numbers given to them: a regular user in those assigned, an admin or Outsider in
+ // those the Super Admin allotted, a Sub-Admin in those their Outsider allotted.
+ // Open the first one when this inbox is not theirs.
+ const limited=!superUser;
+ const mine=useMyCampaigns(limited);
  const assigned=mine?.sessions;
- const elsewhere=!admin && assigned && !assigned.some(row=>row.name===session);
+ const elsewhere=limited && assigned && !assigned.some(row=>row.name===session);
  // Opening the app returns to the campaign this user last chose: once per tab,
  // and only when the app opens. Later switches never move this tab again.
  const [last,setLast]=useState(()=>admin?null:campaignToResume(user.username));
@@ -90,7 +97,9 @@ function Workspace({user,admin,nav,tab,panel,onLogout,onShowChat}){
  const showApp=!elsewhere && !resume && (ready || (opened && availability===undefined));
  const switching=resume || (elsewhere && assigned.length>0);
  const waiting=switching ? {icon:'campaign',title:'Opening your WhatsApp number…',busy:true}
-  : elsewhere ? {icon:'campaign',title:'No WhatsApp number yet',text:'An admin hasn’t assigned you a WhatsApp number. Your customers’ chats will appear here as soon as one is assigned. This page updates on its own.'}
+  : elsewhere ? {icon:'campaign',title:'No WhatsApp number yet',text:admin
+     ?(user.realm>0 && !user.realmOwner?'Your admin':'The Super Admin')+' hasn’t allotted you a WhatsApp number. Your chats will appear here as soon as one is allotted. This page updates on its own.'
+     :'An admin hasn’t assigned you a WhatsApp number. Your customers’ chats will appear here as soon as one is assigned. This page updates on its own.'}
   : availability ? {icon:'phone',title:'WhatsApp number unavailable',text:'Checking for reconnection…'+(admin?' ('+session+')':''),busy:true}
   : {icon:'phone',title:'Checking WhatsApp inbox…',busy:true};
  return <>
@@ -123,6 +132,10 @@ function AuthGate(){
  },[]);
  const superUser=user?.role==='super_user';
  const admin=superUser||user?.role==='admin';
+ // An Outsider owns a realm: their own users, Sub-Admins and WhatsApp numbers, apart from
+ // everyone else's. The owner of a realm (the Super Admin for his own) registers its admins.
+ const realmOwner=!!user?.realmOwner;
+ const tabs=superUser?TABS:ADMIN_TABS;
  // Warm the admin screens while the browser is idle, one at a time.
  useEffect(()=>{
   if(!admin)return;
@@ -133,15 +146,18 @@ function AuthGate(){
  },[admin]);
  const selectTab=useCallback(next=>{
   if(next===OFFLINE && !admin)next='chat';
-  // Whatix AI requirements belong to the main inbox: switch there in place first.
-  if(next===OFFLINE && secondary)openInbox(null);
+  if(SUPER_TABS.includes(next) && !superUser)next='chat';
+  // Whatix AI requirements start from the main inbox for the Super Admin, who always
+  // holds it. Everyone else stays in a number of their own (opening a customer below
+  // switches to the number that received the requirement).
+  if(next===OFFLINE && secondary && superUser)openInbox(null);
   const url=new URL(window.location.href);
   if(next===OFFLINE || url.hash==='#'+OFFLINE){
    url.hash=next===OFFLINE?OFFLINE:'';
    window.history.replaceState(window.history.state,'',url);
   }
   setTab(next);
- },[admin]);
+ },[admin,superUser]);
  useEffect(()=>{
   if(state!=='authenticated')return;
   const readLocation=()=>selectTab(location.hash==='#'+OFFLINE?OFFLINE:'chat');
@@ -163,14 +179,14 @@ function AuthGate(){
   {logoutError && <div className="app-alert" role="alert">{logoutError}</div>}
   <Boundary name="password setup"><PasswordSetup name={user.name||user.username} onSignOut={signOut}/></Boundary></>;
  let panel=null;
- if(admin&&tab==='users')panel=<Boundary key="users" name="user management"><Suspense fallback={<PanelLoading/>}><Users id="panel-users" labelledBy="tab-users" superUser={superUser} signedInUsername={user.username} onForbidden={toChat}/></Suspense></Boundary>;
- if(admin&&tab==='register')panel=<Boundary key="register" name="registration"><Suspense fallback={<PanelLoading/>}><Register id="panel-register" labelledBy="tab-register" superUser={superUser} onForbidden={toChat}/></Suspense></Boundary>;
+ if(admin&&tab==='users')panel=<Boundary key="users" name="user management"><Suspense fallback={<PanelLoading/>}><Users id="panel-users" labelledBy="tab-users" superUser={superUser} realmOwner={realmOwner} signedInUsername={user.username} onForbidden={toChat}/></Suspense></Boundary>;
+ if(admin&&tab==='register')panel=<Boundary key="register" name="registration"><Suspense fallback={<PanelLoading/>}><Register id="panel-register" labelledBy="tab-register" superUser={superUser} realmOwner={realmOwner} onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='campaigns')panel=<Boundary key="campaigns" name="campaign assignment"><Suspense fallback={<PanelLoading/>}><AssignCampaigns id="panel-campaigns" labelledBy="tab-campaigns" onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='assigned')panel=<Boundary key="assigned" name="assigned numbers"><Suspense fallback={<PanelLoading/>}><AssignedNumbers id="panel-assigned" labelledBy="tab-assigned" onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab===OFFLINE)panel=(openChat,sending)=><Boundary key={OFFLINE} name="offline requirements">
   <Suspense fallback={<PanelLoading/>}><OfflineRequirements onForbidden={toChat} sending={sending} onOpenChat={(number,receivedBy)=>{
-   // Received by another of our numbers: that customer's chat lives in its inbox.
-   if(receivedBy && !receivedBy.main){openChatIn(receivedBy.session,number);toChat();return;}
+   // Received by another number than the one open: that customer's chat lives in its inbox.
+   if(receivedBy && (!receivedBy.main || secondary)){openChatIn(receivedBy.main?null:receivedBy.session,number);toChat();return;}
    openChat(number);
    toChat();
    document.getElementById('tab-chat')?.focus();
@@ -179,8 +195,8 @@ function AuthGate(){
  return <><Boundary name="idle warning" quiet><IdleGuard/></Boundary>{logoutError && <div className="app-alert" role="alert">{logoutError}</div>}
   {switchedTo && <div className="app-alert app-notice" role="status"><span>This browser is now signed in as <strong>{switchedTo}</strong>, because that account signed in in another tab. One browser holds one Whatix account at a time. Use a separate browser profile or a private window for a second account.</span>
    <button type="button" aria-label="Dismiss" onClick={()=>setSwitchedTo('')}><Icon name="close" size={16}/></button></div>}
-  <Boundary name="chat workspace"><Workspace key={user.username} user={user} admin={admin} tab={tab}
-    onLogout={signOut} onShowChat={toChat} nav={admin?<Tabs tab={tab} onChange={selectTab}/>:null} panel={panel}/></Boundary>
-  {admin&&<Boundary name="phone navigation" quiet><MobileTabs tabs={TABS} primary={PHONE_TABS} tab={tab} onChange={selectTab}/></Boundary>}</>;
+  <Boundary name="chat workspace"><Workspace key={user.username} user={user} admin={admin} superUser={superUser} tab={tab}
+    onLogout={signOut} onShowChat={toChat} nav={admin?<Tabs tabs={tabs} tab={tab} onChange={selectTab}/>:null} panel={panel}/></Boundary>
+  {admin&&<Boundary name="phone navigation" quiet><MobileTabs tabs={tabs} primary={PHONE_TABS} tab={tab} onChange={selectTab}/></Boundary>}</>;
 }
 createRoot(document.getElementById('root')).render(<AuthGate/>);

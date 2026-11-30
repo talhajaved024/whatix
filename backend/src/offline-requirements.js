@@ -24,20 +24,31 @@ export function requirementStore(db){
     return s.all('SELECT '+fields+',c.customer_context AS history,c.version,c.sender_keys AS keys FROM '+table+
       ' r JOIN intake_context c ON r.ID=c.ID WHERE EXISTS(SELECT 1 FROM json_each(c.sender_keys) WHERE value IN (SELECT value FROM json_each(?))) ORDER BY r.ID',[JSON.stringify(keys)]);
   }
-  const select='SELECT '+fields+',r.DATE_RECIEVED AS dateReceived,r.RECEIVED_SESSION AS receivedSession,r.RECEIVED_BY AS receivedBy,r.assigned_user AS assignedUserIds FROM '+table+' r';
+  const select='SELECT '+fields+',r.DATE_RECIEVED AS dateReceived,r.RECEIVED_SESSION AS receivedSession,r.RECEIVED_BY AS receivedBy,r.REALM AS realm,r.assigned_user AS assignedUserIds FROM '+table+' r';
   // numbersFor runs on every request and live event of a regular user, so its
   // answers are cached (audit PERF-03). Every write below clears the cache, and
   // an answer read while a write was in flight is not kept.
   let version=0;
   const assigned=new Map(); // userId|session|main -> phones
   const write=fn=>async(...args)=>{try{return await fn(...args);}finally{version++;assigned.clear();}};
+  // scope limits a listing (realms.js). {realm}: every requirement of that
+  // realm, for its owner. {realm, sessions, main}: for an admin, only those
+  // received by the numbers allotted to them (main: rows without a session,
+  // which belong to the main number, as well). No scope: every requirement.
+  const scoped=scope=>!scope?['',[]]:!scope.sessions?[' AND r.REALM=?',[scope.realm]]
+    :[' AND r.REALM=? AND (r.RECEIVED_SESSION IN (SELECT value FROM json_each(?)) OR (r.RECEIVED_SESSION IS NULL AND ?=1))',
+      [scope.realm,JSON.stringify(scope.sessions),scope.main?1:0]];
   return {
     projects:keys=>db.use(async s=>(await matches(s,keys)).map(({id,query,version})=>({id,query,version}))),
-    list:({from,to})=>db.use(async s=>(await s.all(select+' WHERE DATE_RECIEVED BETWEEN ? AND ? ORDER BY DATE_RECIEVED DESC,r.ID DESC',[from,to])).map(entry)),
+    list:({from,to},scope)=>db.use(async s=>{
+      const [limit,extra]=scoped(scope);
+      return (await s.all(select+' WHERE DATE_RECIEVED BETWEEN ? AND ?'+limit+' ORDER BY DATE_RECIEVED DESC,r.ID DESC',[from,to,...extra])).map(entry);
+    }),
     // One page of a date range, newest first, optionally searched by name, phone or query text.
-    page:({from,to},{q='',offset,pageSize})=>db.use(async s=>{
-      const where=' WHERE DATE_RECIEVED BETWEEN ? AND ?'+(q?' AND (instr(lower(r.NAME),?)>0 OR instr(CAST(r.PHONE AS TEXT),?)>0 OR instr(lower(r.QUERY),?)>0 OR instr(COALESCE(r.RECEIVED_BY,\'\'),?)>0)':'');
-      const params=q?[from,to,q,q.replace(/^\+/,''),q,q.replace(/^\+/,'')]:[from,to];
+    page:({from,to},{q='',offset,pageSize,scope})=>db.use(async s=>{
+      const [limit,extra]=scoped(scope);
+      const where=' WHERE DATE_RECIEVED BETWEEN ? AND ?'+limit+(q?' AND (instr(lower(r.NAME),?)>0 OR instr(CAST(r.PHONE AS TEXT),?)>0 OR instr(lower(r.QUERY),?)>0 OR instr(COALESCE(r.RECEIVED_BY,\'\'),?)>0)':'');
+      const params=q?[from,to,...extra,q,q.replace(/^\+/,''),q,q.replace(/^\+/,'')]:[from,to,...extra];
       const {total}=await s.get('SELECT COUNT(*) AS total FROM '+table+' r'+where,params);
       const rows=await s.all(select+where+' ORDER BY DATE_RECIEVED DESC,r.ID DESC LIMIT ? OFFSET ?',[...params,pageSize,offset]);
       return {rows:rows.map(entry),total};
@@ -63,9 +74,9 @@ export function requirementStore(db){
       return {status:200,requirement:{...row,assignedUserIds:ids}};
     })),
     // Admin-entered requirement (no WhatsApp intake conversation behind it).
-    create:write(({name,phone,query,dateReceived,receivedSession=null,receivedBy=null})=>db.transaction(async s=>{
-      const {id}=await s.run('INSERT INTO '+table+'(NAME,PHONE,QUERY,DATE_RECIEVED,RECEIVED_SESSION,RECEIVED_BY) VALUES(?,?,?,?,?,?)',
-        [name,phone,query,dateReceived,receivedSession,receivedBy]);
+    create:write(({name,phone,query,dateReceived,receivedSession=null,receivedBy=null,realm=0})=>db.transaction(async s=>{
+      const {id}=await s.run('INSERT INTO '+table+'(NAME,PHONE,QUERY,DATE_RECIEVED,RECEIVED_SESSION,RECEIVED_BY,REALM) VALUES(?,?,?,?,?,?,?)',
+        [name,phone,query,dateReceived,receivedSession,receivedBy,realm]);
       return entry(await s.get(select+' WHERE r.ID=?',[id]));
     })),
     // Admin edit of the details. When the requirement came from a WhatsApp
@@ -81,6 +92,8 @@ export function requirementStore(db){
       return entry(await s.get(select+' WHERE r.ID=?',[id]));
     })),
     remove:write(id=>db.use(async s=>(await s.run('DELETE FROM '+table+' WHERE ID=?',[id])).changes>0)),
+    // An Outsider was deleted: every requirement of their realm goes with them.
+    removeRealm:write(realm=>db.use(async s=>(await s.run('DELETE FROM '+table+' WHERE REALM=? AND ?>0',[realm,realm])).changes)),
     lookup:write((keys,verifiedPhone)=>db.transaction(async s=>{
       const old=(await matches(s,keys)).at(-1);
       if(old||!verifiedPhone)return record(old);

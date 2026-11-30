@@ -44,6 +44,11 @@ const remember=data=>{
   if(typeof data?.username==='string')user={username:data.username,
   name:typeof data.name==='string' && data.name.trim()?data.name.trim().slice(0,80):data.username,
   role:['super_user','admin'].includes(data.role)?data.role:'user',
+  // 0: the Super Admin's own organisation. Otherwise the Outsider this account belongs to
+  // (an Outsider is an admin whose users and WhatsApp numbers are separate from everyone else's).
+  realm:Number.isSafeInteger(data.realm) && data.realm>0?data.realm:0,
+  // An Outsider: the owner of that realm. Other admins in it are their Sub-Admins.
+  realmOwner:data.realmOwner===true,
   // An admin set this account's password: the app stays behind PasswordSetup until the user picks their own.
   mustChangePassword:data.mustChangePassword===true};};
 // Why the session ended, for the sign-in page: {text, kind}. kind 'success' (a password change) is good news

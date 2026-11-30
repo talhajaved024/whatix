@@ -1,6 +1,6 @@
 # WAHA backend application context
 
-Updated 28 November 2026.
+Updated 30 November 2026.
 
 This Node.js service connects a browser frontend to WhatsApp through WAHA (WhatsApp HTTP API). WAHA can hold several sessions, each paired to one of the business's WhatsApp numbers. The **main number** is the session named by `WAHA_SESSION`; every other connected session is a further inbox the frontend can switch to. The backend authenticates a configured super user, delegated admins and regular chat users, forwards selected requests with a server-held WAHA API key, and converts live WAHA events into a browser-readable stream. WAHA owns the WhatsApp sessions, messages, labels and files. The backend stores accounts, number assignments, requirements and large outbound broadcasts in SQLite, and runs a single background broadcast worker per process.
 
@@ -49,6 +49,8 @@ For a VPS cutover, stop the old Whatix backend before taking the final copy of `
 | 5 | `labels_limited` on grants: 0 means the user sees every label on that number, 1 limits them to `campaign_grant_labels`. |
 | 6 | `RECEIVED_SESSION` and `RECEIVED_BY` on `"offline requirements"`: which of our numbers received the requirement (session name and its phone at the time), with an index. |
 | 7 | `MUST_CHANGE_PASSWORD` on `users` (0 or 1, default 0): the account must choose its own password at the next sign-in. Existing accounts keep 0. |
+| 9 | Numbers allotted to admins: `admin_numbers (user_id, session, allotted_at)`. `REALM` on `"offline requirements"`: the realm a requirement belongs to (existing rows get the realm of the number that received them). |
+| 8 | Realms: `REALM` on `users` (0 for the super user's own organisation, otherwise the ID of the Outsider who owns the realm) and the table `realm_numbers (session, realm, allotted_at)`. Existing accounts and numbers stay in realm 0. See [Outsiders and realms](#outsiders-and-realms). |
 
 Before upgrading an existing file, the backend writes a consistent copy beside it with `VACUUM INTO`, named `whatix.db.pre-v<N>-<time>.bak`. A database newer than this code refuses to start. On the VPS, `deploy/backup.sh` (run nightly at 02:30 by `whatix-backup.timer`) takes an integrity-checked online copy of the database, compresses it, can encrypt it with `age` and copy it off the server, and prunes old copies (14 days by default). It can also back up the WAHA session volume so paired numbers survive a rebuild. Settings go in `/etc/whatix-backup.env`.
 
@@ -71,11 +73,64 @@ Any signed-in user can change their own password with `POST /api/auth/password` 
 
 Migration decrypts the legacy scrypt verifiers with the workbook’s private sidecar key and re-encrypts them for SQLite. Existing passwords and account IDs are preserved. Fresh installations bootstrap the super user with `ADMIN_PASSWORD`. Use the profile API to rename accounts and the ban API to revoke sessions.
 
+## Outsiders and realms
+
+Added 30 November 2026. The super user (shown in the UI as **Super Admin**) can register an **Outsider**: an admin who gets a WhatsApp number of their own and creates their own users and **Sub-Admins**. An Outsider and their people form a **realm**. Nothing crosses between a realm and the super user's own organisation (the **home** realm, 0), in either direction. `src/realms.js` holds the rules and the number allotments; `tests/realms.test.js` covers them against the real server.
+
+**Model.**
+- **Accounts:** `users.REALM` is 0 for the home realm, otherwise the ID of the Outsider who owns the realm. An Outsider's own row carries its own ID, so `REALM = ID` identifies an Outsider. The realm is set when the account is created and never changes.
+- **Numbers:** `realm_numbers` maps a WAHA session to the Outsider it is allotted to. A session without a row belongs to home. The main number (`WAHA_SESSION`) can never be allotted. The rows are held in memory and re-read after every write.
+- **Roles are unchanged.** An Outsider and a Sub-Admin have the role `admin`; their users are `user`. Login, refresh and `/api/auth/me` add `realm` (0 or the Outsider's ID) and `realmOwner` (true for an Outsider). So a Sub-Admin is `role:"admin"`, `realm>0`, `realmOwner:false`. The session keeps these for its lifetime.
+- **Owner of a realm:** the super user for home, the Outsider for theirs (`isOwner` in `src/server.js`). The owner holds every number of the realm, registers its admins and manages every account in it.
+- **Numbers allotted to admins:** `admin_numbers` lists the numbers each other admin may open: the super user's admins and an Outsider's Sub-Admins. **An admin opens no number until the owner allots one**, and a number added later never reaches them on its own. The rows are held in memory with the realm numbers.
+
+**Who opens which number.** One rule, `opens(account, session)` in `src/server.js` (`canOpen` for the signed-in caller):
+1. The number's realm must equal the account's realm. The super user counts as home, so **the super user does not open an Outsider's number either**.
+2. The owner of the realm passes.
+3. Any other admin passes only for a number in their `admin_numbers`.
+4. Regular users pass here and are then limited by their grants, as before.
+
+Everything below follows from that rule: an admin's number lists, inbox routes, Assign WA Num, Assign Contacts and requirements cover only the numbers allotted to them.
+
+**Upgrading.** Before this, admins saw every number. On the first start with schema 9 the backend gives each existing admin the numbers of their realm that exist at that moment (`seedAdminNumbers`, recorded under `realm-setup` in `app_records`, retried every 30 s until WAHA answers), so nobody is locked out. To start strict instead, clear an admin's numbers in their profile.
+
+| Area | Rule |
+| --- | --- |
+| Chats and every `/api/inboxes/:name/…` route | 403 "This WhatsApp number is not available to you" outside the number's realm, before any other check. An Outsider and their users therefore get 403 on the main number's unprefixed API. Open SSE streams end at the next event after a number changes realm. |
+| Number lists | `GET /api/my-campaigns`, `GET /api/admin/whatsapp-numbers` and `/api/history-accounts` list the caller's realm only. |
+| Users | `GET /api/admin/users` lists the caller's realm. Accounts of another realm answer 404 to GET, PATCH, DELETE and ban. New accounts join the realm of whoever registers them. The owner registers admins (an Outsider's are Sub-Admins), changes usernames and admin status, and manages every account of the realm. Any other admin, a Sub-Admin included, registers and manages regular users only. For the owner, each admin's profile and grid row carry `numbers:[{session,status,phone}]`. |
+| Assign WA Num / Assign Contacts | A number can be granted only to users of its own realm (422 otherwise). |
+| Whatix AI requirements | A requirement belongs to the realm it was entered in (`REALM`), whatever later happens to the number. The owner sees all of the realm's; any other admin only those received by a number allotted to them (rows without a session count as the main number's). Others answer 404. |
+| Team chat | Same realm only, with one link across: the super user and an Outsider can message each other. The super user cannot message an Outsider's users or Sub-Admins. |
+| Broadcast worker | A queued recipient is skipped ("Recipient is no longer assigned") once the job's owner is no longer in the number's realm. |
+| Add Number dashboard | Super user only, and it shows every WAHA session, allotted or not. |
+| Older per-user numbers, AI intake, holding replies | Main-number features, so home only. An Outsider never counts as covering a main-number chat. |
+
+**Managing Outsiders (super user only).**
+
+| Endpoint | Contract |
+| --- | --- |
+| `POST /api/admin/users` | Body adds `category`: `user`, `admin` or `outsider` (older callers may still send `isAdmin`). `outsider` (super user only) requires `session`, a WAHA session that is on Whatix, is not the main number and is not allotted to another Outsider. The account and its number are saved in one transaction: 400 for a missing or main session, 422 for an unknown one, 409 if another Outsider holds it (nothing is created). `admin` is for the owner of a realm (403 for other admins): the super user registers an admin, an Outsider a Sub-Admin. Optional `sessions:[…]` allots numbers the owner holds to the new admin in the same transaction (400 for any other number). |
+| `GET /api/admin/outsider-numbers` | `{numbers:[{name,status,phone,outsider}]}`: every session except the main one, with `outsider:{id,username,name}` when allotted, else null. |
+| `PUT /api/admin/users/:id/numbers` | Body `{sessions:[…]}` (up to 50) replaces the account's numbers and returns the profile with `numbers`. Owners only (403 otherwise). **For an Outsider** (super user only): the numbers of their realm. A number taken away returns to home and everything the realm kept on it is erased (grants, admins' allotments, queued broadcasts, hidden chats, saved chat history on devices); a number given removes any other realm's grants and allotments on it. **For any other admin** (by the owner of their realm): the numbers they may open, each of which must belong to that realm (400 otherwise). 422 for a regular user. |
+| `GET /api/admin/users?scope=outsiders` | Every Outsider followed by the users they created, paged and searchable like the main grid (the search also matches the Outsider's name and number). Each row adds `outsider:{id,username,name}`; an Outsider's row adds `numbers:[{session,status,phone}]` and `realmUsers`. `summary` adds `outsiders`. Without `scope`, the super user's grid lists the home realm only. |
+| `PATCH /api/admin/users/:id` | `isAdmin:false` on an Outsider returns 400: an Outsider is always the admin of their own users. Taking admin status from any other admin also takes back the numbers allotted to them. |
+| `DELETE /api/admin/users/:id` | **Deleting an Outsider erases the whole realm for good:** every user and Sub-Admin they created (one transaction, all signed out), the realm's requirements, and everything kept for its numbers (as for a number taken away, above). The numbers return to the super user, and to nobody else until he allots them. Nothing can be restored; the Outsider has to be registered again. |
+
+Profiles carry `realm` and `isOutsider`. `GET /api/admin/users/:id` adds the same extra fields for the super user.
+
+**Things to know.**
+- **Moving a number between realms** removes the grants (and their assigned customers) and admin allotments of everyone outside the new realm. Requirements stay with the realm that entered them.
+- **A number that returns to the super user** is his alone until he allots it to an admin.
+- **Deleting a number** on the Add Number tab also removes its allotments.
+- **The WhatsApp chats themselves live in WhatsApp.** Erasing a realm removes what Whatix kept; whoever is later allotted the number sees that number's chats again.
+- **Editing `users.REALM`, `realm_numbers` or `admin_numbers` directly** needs a backend restart, as for grants.
+
 ## WhatsApp numbers and who can use them
 
 **Connected numbers.** Every WAHA session is one of the business's WhatsApp numbers. `src/numbers.js` reads them from WAHA (`/api/sessions?all=true`) as `{name,status,me}`. `src/session-phones.js` caches which phone each session is paired to, briefly and shared by all requests, and drops the cached answer when WAHA reports a session status change.
 - `GET /api/admin/whatsapp-numbers` (admin roles) lists every session with `defaultSession`.
-- **Add Number tab:** `/api/admin/waha-ui/` proxies WAHA's own dashboard (admin roles only) so admins can pair a new number by QR code or pairing code without the WAHA key reaching the browser. Its API calls go through `/api/admin/waha-worker` and are authorized by the Whatix login. Only the calls pairing needs are let through, plus **deleting a number** (`DELETE …/api/sessions/:name`): the main number (`WAHA_SESSION`) is refused with 403, and a deleted number is dropped from the inboxes the backend restarts. WAHA answers a delete with 200 and an empty body; the gateway passes that on unchanged (it used to try to parse it and report a misleading 502 "Could not reach WAHA" after WAHA had already deleted the session). Anything else gets 403 "This dashboard is for connecting numbers."
+- **Add Number tab (super user only, shown in the UI as Super Admin):** `/api/admin/waha-ui/` proxies WAHA's own dashboard so the super user can pair a new number by QR code or pairing code without the WAHA key reaching the browser. Its API calls go through `/api/admin/waha-worker` (and the `X-Api-Key: whatix-dashboard` paths) and are authorized by the Whatix login. Admins and regular users get 403 on the pages, the API and the `…/waha-worker/ws` WebSocket; admins keep `GET /api/admin/whatsapp-numbers`. Only the calls pairing needs are let through, plus **deleting a number** (`DELETE …/api/sessions/:name`): the main number (`WAHA_SESSION`) is refused with 403, and a deleted number is dropped from the inboxes the backend restarts. WAHA answers a delete with 200 and an empty body; the gateway passes that on unchanged (it used to try to parse it and report a misleading 502 "Could not reach WAHA" after WAHA had already deleted the session). Anything else gets 403 "This dashboard is for connecting numbers."
 - `GET /api/my-campaigns` (any signed-in user): admins get every number with its phone; a regular user gets only the numbers granted to them, as `{name,status,phone}`, plus `defaultSession`.
 
 **One API per number.** `/api/inboxes/:name/api/…` serves the same chat API as the main number, for session `:name`. The main number is also reachable without the prefix. A session that is not `WORKING` returns 409. Each inbox has its own sent-message records, waiting notifications, send limits and SSE stream. Holding and AI replies only ever run on the main number.
@@ -460,13 +515,15 @@ Still open from the audit, all low: PERF-05 (Excel parsing on the event loop), P
 
 ## Verification and coverage
 
+**30 November 2026.** `npm test` passed all 74 tests. New: `tests/realms.test.js` runs the real server against a mock WAHA with three numbers and checks: an admin opening no number until one is allotted, and only those allotted; registering an Outsider (validation, the number taken by another Outsider, the Super Admin-only rules); that the Outsider, their user, their Sub-Admins, home admins and the super user each reach only their own numbers, users and requirements; what a Sub-Admin may and may not manage; that grants cannot cross realms; moving the Outsider to another number; and deleting the Outsider, after which the database holds no account, requirement, grant or allotment of the realm. A second test covers the team-chat rule. Existing tests that need an admin with numbers now register it with `sessions`. `tests/single-session.test.js` also checks that an admin is refused the Add Number dashboard.
+
 The latest `npm test` run on 28 November 2026 passed all 53 tests, including `tests/upstream-hub.test.js` (one socket for many streams, ready for late joiners, back-off) and `tests/requirements-cache.test.js` (every write shows in the next `numbersFor` answer). Test files added since 24 November:
 - `tests/campaigns.test.js`: the grant store (grants, labels, customers, moving a customer to one user, constraints and cascades), upgrading a version 1 database, and the shared session-phone cache
 - `tests/paging.test.js`: server-side paging of users, campaign customers and requirements, including the second number's "Received by" value
 - `tests/requirements-admin.test.js`: adding, editing and deleting requirements by hand, with the receiving number
 - `tests/security-hardening.test.js`: media links reaching only public addresses; send-body allowlists, limits, refresh grace and replay, password change and the stream cap
 
-`tests/single-session.test.js` now also covers sign-in takeover (`signed_in_elsewhere`) and the first-sign-in password rule: a new account and an admin-reset account are flagged, blocked from other routes (`password_change_required`) while `/auth/me` still works, must pick a different password, and are unblocked after the change. Tests that only need a working account created through the admin API call `completePasswordSetup` from `tests/test-database.js`. The directory leak check now looks for password fields and sealed or scrypt verifiers rather than the word "password", which the boolean flag contains. It also covers deleting a number from the Add Number gateway (401/403 for others, the main number refused before anything reaches WAHA, WAHA's empty 200 passed through) and re-pairing: with a stream open, WAHA's `session.status` event clears the shared phone answer before the browser hears `inbox-status`, so the immediate re-check returns the new account key with no clock advance; the test fails if that clearing is removed.
+`tests/single-session.test.js` now also covers sign-in takeover (`signed_in_elsewhere`) and the first-sign-in password rule: a new account and an admin-reset account are flagged, blocked from other routes (`password_change_required`) while `/auth/me` still works, must pick a different password, and are unblocked after the change. Tests that only need a working account created through the admin API call `completePasswordSetup` from `tests/test-database.js`. The directory leak check now looks for password fields and sealed or scrypt verifiers rather than the word "password", which the boolean flag contains. It also covers an admin being refused the Add Number dashboard pages and API (403) while still listing numbers, and deleting a number from the Add Number gateway (401/403 for others, the main number refused before anything reaches WAHA, WAHA's empty 200 passed through) and re-pairing: with a stream open, WAHA's `session.status` event clears the shared phone answer before the browser hears `inbox-status`, so the immediate re-check returns the new account key with no clock advance; the test fails if that clearing is removed.
 
 Earlier files, as recorded on 24 November:
 - `tests/team-chat.test.js` and `tests/team-chat-reset.test.js`, described under team chat

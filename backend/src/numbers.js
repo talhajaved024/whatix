@@ -10,8 +10,12 @@ function publicSession(row){
   return {name:row.name,status:row.status,me:row.me && {id:row.me.id,pushName:row.me.pushName}};
 }
 
-export function mountNumberManagement(app,{protectedRoute,adminAccess,base,headers,defaultSession,onSessionDeleted}){
-  const guard=[protectedRoute,adminAccess];
+export function mountNumberManagement(app,{protectedRoute,adminAccess,superUserOnly,base,headers,defaultSession,onSessionDeleted,visible=()=>true}){
+  // The list of numbers is for both admin roles (Assign WA Num, the inbox picker).
+  // The Add Number dashboard, which pairs, logs out and deletes numbers, is the
+  // Super Admin's alone.
+  const listGuard=[protectedRoute,adminAccess];
+  const guard=[protectedRoute,superUserOnly];
   const upstream=(path,options={})=>fetch(base+path,{headers:headers(),redirect:'error',signal:AbortSignal.timeout(20000),...options});
   // Every open tab's number picker asks for this list, so it is shared for a
   // few seconds and concurrent requests wait on one WAHA call. The pairing
@@ -30,8 +34,8 @@ export function mountNumberManagement(app,{protectedRoute,adminAccess,base,heade
     finally{if(pending===request)pending=null;}
   }
   directory.invalidate=()=>{known=null;pending=null;};
-  app.get('/api/admin/whatsapp-numbers',...guard,async(req,res)=>{
-    try{res.json({defaultSession,sessions:await directory()});}
+  app.get('/api/admin/whatsapp-numbers',...listGuard,async(req,res)=>{
+    try{res.json({defaultSession,sessions:(await directory()).filter(row=>visible(req,row))});}
     catch{res.status(502).json({error:'Could not load WhatsApp numbers'});}
   });
 
@@ -151,7 +155,7 @@ export function dashboardUpgrade(base,headers){
     if(req.url.split('?')[0]!==workerPath+'/ws')return false;
     if(!allowedOrigin(req.headers.origin)){reject(socket,403,'Forbidden');return true;}
     const auth=authenticate({cookies:parseCookies(req.headers.cookie)});
-    if(!auth || auth.user.role==='user'){reject(socket,403,'Forbidden');return true;}
+    if(!auth || auth.user.role!=='super_user'){reject(socket,403,'Forbidden');return true;}
     server.handleUpgrade(req,socket,head,client=>{
       const url=new URL('/ws',base.replace(/^http/,'ws'));
       url.searchParams.set('session','*');

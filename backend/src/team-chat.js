@@ -44,6 +44,12 @@ export const privileged=role=>role==='admin' || role==='super_user';
 // users the super user currently has a conversation with.
 export function canMessage(from,to,opened=new Set()){
   if(!from || !to || from.id===to.id)return false;
+  // Realms are separate (realms.js): across them, only the super user and an
+  // Outsider (the owner of a realm, not their Sub-Admins) talk to each other.
+  if((from.realm??0)!==(to.realm??0)){
+    const link=(a,b)=>a.role==='super_user' && !!b.outsider;
+    if(!link(from,to) && !link(to,from))return false;
+  }
   if(privileged(from.role))return true;
   if(to.role==='admin')return true;
   return to.role==='super_user' && opened.has(from.id);

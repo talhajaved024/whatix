@@ -436,7 +436,7 @@ test('session ownership, explicit idle renewal and automatic logout', {timeout:1
   assert.equal(aliceAgain.status,200);
   assert.equal((await me(alice)).status,401);
   alice=cookie(aliceAgain);
-  const register=(Cookie,username)=>fetch(base+'/admin/users',{method:'POST',headers:{Cookie,'Content-Type':'application/json'},body:JSON.stringify({username,password,name:'Test Operator',phoneNumber:923001234567,isAdmin:true})});
+  const register=(Cookie,username)=>fetch(base+'/admin/users',{method:'POST',headers:{Cookie,'Content-Type':'application/json'},body:JSON.stringify({username,password,name:'Test Operator',phoneNumber:923001234567,isAdmin:true,sessions:['photo-test','second']})});
   assert.equal((await register('', 'new-user')).status,401);
   assert.equal((await register(alice,'new-user')).status,403);
   assert.equal((await register(first,'tester')).status,409);
@@ -486,6 +486,11 @@ test('session ownership, explicit idle renewal and automatic logout', {timeout:1
   const directoryList=async()=> (await (await fetch(base+'/admin/users',{headers:{Cookie:first}})).json()).users;
   const adminCookie=cookie(added);
   assert.equal((await get(base+'/admin/whatsapp-numbers',adminCookie)).status,200);
+  // The Add Number dashboard is the Super Admin's alone: an admin gets neither its pages nor its API.
+  assert.equal((await get(base+'/admin/waha-ui/',adminCookie)).status,403);
+  assert.equal((await get(base+'/admin/waha-worker/api/sessions',adminCookie)).status,403);
+  assert.equal((await fetch(base+'/sessions/photo-test/restart',{method:'POST',headers:{Cookie:adminCookie,'X-Api-Key':'whatix-dashboard'}})).status,403);
+  assert.equal((await fetch(base+'/admin/waha-worker/api/sessions/photo-test',{method:'DELETE',headers:{Cookie:adminCookie}})).status,403);
   assert.equal((await get(inbox+'/second/chats/overview',adminCookie)).status,200);
   assert.equal((await labelPost('',{name:'Customers',color:4},adminCookie)).status,201);
   assert.equal((await (await me(adminCookie)).json()).role,'admin');

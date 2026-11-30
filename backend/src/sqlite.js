@@ -95,7 +95,35 @@ CREATE INDEX IF NOT EXISTS requirements_received_session ON "offline requirement
 export const passwordChangeSchema=`
 ALTER TABLE users ADD COLUMN MUST_CHANGE_PASSWORD INTEGER NOT NULL DEFAULT 0 CHECK(MUST_CHANGE_PASSWORD IN (0,1));
 `;
-export const SCHEMA_VERSION=7;
+// Schema version 8: realms. The Super Admin can register an Outsider: an admin
+// with a separate set of users and WhatsApp numbers. users.REALM is 0 for the
+// Super Admin's own organisation, otherwise the ID of the Outsider account that
+// owns the realm (an Outsider's own row carries its own ID). realm_numbers
+// lists the WAHA sessions allotted to a realm; a session without a row belongs
+// to realm 0. Deleting the Outsider releases their numbers.
+export const realmSchema=`
+ALTER TABLE users ADD COLUMN REALM INTEGER NOT NULL DEFAULT 0 CHECK(REALM>=0);
+CREATE INDEX users_realm ON users(REALM);
+CREATE TABLE realm_numbers(session TEXT PRIMARY KEY CHECK(length(session) BETWEEN 1 AND 100 AND session NOT GLOB '*[^A-Za-z0-9_-]*'),
+ realm INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,allotted_at TEXT) WITHOUT ROWID;
+CREATE INDEX realm_numbers_realm ON realm_numbers(realm);
+`;
+// Schema version 9: an admin opens only the WhatsApp numbers allotted to them
+// (admin_numbers), by the Super Admin for his admins and by an Outsider for
+// their Sub-Admins. The Super Admin and an Outsider need no rows: they hold
+// every number of their own realm. Each requirement now records the realm it
+// belongs to, so it stays with that realm whatever happens to the number.
+export const adminNumberSchema=`
+CREATE TABLE admin_numbers(user_id INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,
+ session TEXT NOT NULL CHECK(length(session) BETWEEN 1 AND 100 AND session NOT GLOB '*[^A-Za-z0-9_-]*'),
+ allotted_at TEXT,PRIMARY KEY(user_id,session)) WITHOUT ROWID;
+CREATE INDEX admin_numbers_session ON admin_numbers(session);
+ALTER TABLE "offline requirements" ADD COLUMN REALM INTEGER NOT NULL DEFAULT 0 CHECK(REALM>=0);
+UPDATE "offline requirements" SET REALM=(SELECT realm FROM realm_numbers WHERE session=RECEIVED_SESSION)
+ WHERE RECEIVED_SESSION IN (SELECT session FROM realm_numbers);
+CREATE INDEX requirements_realm ON "offline requirements"(REALM);
+`;
+export const SCHEMA_VERSION=9;
 
 export function records(db,namespace){
   return {
