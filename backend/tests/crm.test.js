@@ -1,0 +1,140 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
+import test from 'node:test';
+import { completePasswordSetup } from './test-database.js';
+
+// Client progress (Dashboard, Kanban) and reminders (Calendar): each user their
+// own, admins their realm's, and nothing across realms.
+test('client stages and reminders stay with their user and realm', {timeout:60000}, async t => {
+  const numbers={'realm-main':'15550001111',second:'15550002222'};
+  const row=name=>({name,status:'WORKING',me:{id:numbers[name]+'@c.us'}});
+  const waha=createServer((req,res)=>{
+    const path=req.url.split('?')[0];
+    if(req.url==='/api/sessions?all=true')return res.end(JSON.stringify(Object.keys(numbers).map(row)));
+    const session=/^\/api\/sessions\/([\w-]+)$/.exec(path)?.[1];
+    if(session && numbers[session])return res.end(JSON.stringify(row(session)));
+    if(/^\/api\/[\w-]+\/labels$/.test(path))return res.end('[]');
+    res.writeHead(404);res.end('{}');
+  });
+  waha.listen(0,'127.0.0.1');await once(waha,'listening');
+  t.after(()=>waha.close());
+  const directory=await mkdtemp(join(tmpdir(),'wa-crm-'));
+  const password=randomUUID(),dbPath=join(directory,'whatix.db');
+  const child=spawn(process.execPath,['src/server.js'],{env:{...process.env,PORT:'0',NODE_ENV:'test',AWAY_REPLIES_ENABLED:'false',BUSY_REPLIES_ENABLED:'false',
+    ADMIN_USERNAME:'tester',ADMIN_PASSWORD:password,USER_WORKBOOK_PATH:join(directory,'users.xlsx'),WHATIX_DB_PATH:dbPath,
+    APP_USERS_JSON:'[]',JWT_ACCESS_SECRET:randomUUID(),JWT_REFRESH_SECRET:randomUUID(),
+    WAHA_API_KEY:'fixture',WAHA_URL:'http://127.0.0.1:'+waha.address().port,WAHA_SESSION:'realm-main'},stdio:['ignore','pipe','inherit']});
+  t.after(async()=>{
+    if(child.exitCode===null && child.signalCode===null){const exited=once(child,'exit');child.kill();await exited;}
+    await rm(directory,{recursive:true,force:true});
+  });
+  const [line]=await once(createInterface({input:child.stdout}),'line');
+  const base='http://127.0.0.1:'+line.match(/listening on (\d+)/)[1]+'/api';
+  async function signIn(username){
+    const response=await fetch(base+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({credentials:Buffer.from(JSON.stringify({username,password})).toString('base64')})});
+    assert.equal(response.status,200,'sign-in as '+username);
+    return {Cookie:response.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')};
+  }
+  const call=async(who,method,path,body,phone)=>{
+    const response=await fetch(base+path,{method,headers:{Cookie:who.Cookie,'Content-Type':'application/json',...(phone?{'X-Campaign-Phone':phone}:{})},body:body===undefined?undefined:JSON.stringify(body)});
+    const text=await response.text();
+    let json=null;try{json=JSON.parse(text);}catch{ /* no body */ }
+    return {status:response.status,body:json};
+  };
+  const account=(username,extra)=>({username,password,name:username.toUpperCase(),phoneNumber:923001110000+username.length*7+username.charCodeAt(0),...extra});
+
+  const boss=await signIn('tester');
+  const make=async(who,name,extra)=>{
+    const made=await call(who,'POST','/admin/users',account(name,extra));
+    assert.equal(made.status,201,'register '+name);
+    await completePasswordSetup(base,name,password);
+    return made.body;
+  };
+  const ali=await make(boss,'ali'),bea=await make(boss,'bea');
+  await make(boss,'hadmin',{category:'admin',sessions:['realm-main']});
+  await make(boss,'out1',{category:'outsider',sessions:['second']});
+  const outsider=await signIn('out1');
+  const oscar=await make(outsider,'oscar');
+  const main='15550001111',theirs='15550002222';
+  for(const user of [ali,bea])assert.equal((await call(boss,'PUT','/campaign-grants/'+user.id,{labels:null},main)).status,204);
+  assert.equal((await call(outsider,'PUT','/inboxes/second/api/campaign-grants/'+oscar.id,{labels:null},theirs)).status,204);
+  const assign=async(who,path,phoneNumber,username,phone)=>{
+    const made=await call(who,'POST',path+'/campaign-contacts',{phoneNumber,username},phone);
+    assert.equal(made.status,201);
+    return made.body;
+  };
+  const a1=await assign(boss,'',923000000001,'ali',main),a2=await assign(boss,'',923000000002,'ali',main),b1=await assign(boss,'',923000000003,'bea',main);
+  const o1=await assign(outsider,'/inboxes/second/api',923000000009,'oscar',theirs);
+  const aliS=await signIn('ali'),beaS=await signIn('bea'),adminS=await signIn('hadmin'),oscarS=await signIn('oscar');
+  const ids=async(who,query='')=>(await call(who,'GET','/crm/clients'+query)).body.clients.map(c=>c.id).sort();
+
+  // Who sees which clients.
+  assert.deepEqual(await ids(aliS),[a1.id,a2.id]);
+  assert.deepEqual(await ids(aliS,'?user='+bea.id),[a1.id,a2.id]);              // a regular user's filter is ignored
+  assert.deepEqual(await ids(boss),[a1.id,a2.id,b1.id]);
+  assert.deepEqual(await ids(adminS,'?user='+bea.id),[b1.id]);
+  assert.equal((await call(adminS,'GET','/crm/clients?user='+oscar.id)).status,400);
+  assert.deepEqual(await ids(outsider),[o1.id]);
+  assert.deepEqual((await call(boss,'GET','/crm/clients')).body.users.map(u=>u.username).sort(),['ali','bea']);
+  assert.equal((await call(aliS,'GET','/crm/clients')).body.users,undefined);
+
+  // Moving a client between stages.
+  assert.equal((await call(aliS,'PATCH','/crm/clients/'+a1.id,{stage:'interested'})).body.stage,'interested');
+  assert.equal((await call(aliS,'PATCH','/crm/clients/'+a1.id,{stage:'done'})).status,400);
+  assert.equal((await call(aliS,'PATCH','/crm/clients/'+b1.id,{stage:'closed'})).status,404);     // not theirs
+  assert.equal((await call(adminS,'PATCH','/crm/clients/'+b1.id,{stage:'closed'})).status,200);
+  assert.equal((await call(boss,'PATCH','/crm/clients/'+o1.id,{stage:'waste'})).status,404);      // another realm
+  assert.equal((await call(outsider,'PATCH','/crm/clients/'+a1.id,{stage:'waste'})).status,404);
+  assert.equal((await call(oscarS,'PATCH','/crm/clients/'+o1.id,{stage:'waste'})).status,200);
+  const summary=(await call(boss,'GET','/crm/summary')).body;
+  assert.deepEqual(summary.totals,{total:3,new:1,interested:1,closed:1,waste:0});
+  assert.deepEqual(summary.byUser.map(u=>[u.username,u.total,u.interested,u.closed]),[['ali',2,1,0],['bea',1,0,1]]);
+  assert.deepEqual(summary.byNumber.map(n=>[n.session,n.phone,n.total]),[['realm-main',main,3]]);
+  assert.deepEqual((await call(aliS,'GET','/crm/summary')).body.totals,{total:2,new:1,interested:1,closed:0,waste:0});
+  assert.deepEqual((await call(outsider,'GET','/crm/summary')).body.totals,{total:1,new:0,interested:0,closed:0,waste:1});
+  // A client moved to another user keeps its stage.
+  const moved=(await call(boss,'PUT','/campaign-contacts/reassign',{phoneNumber:923000000001,username:'bea'},main)).body;
+  assert.equal((await call(beaS,'GET','/crm/clients')).body.clients.find(c=>c.id===moved.id).stage,'interested');
+
+  // Reminders: a user's own; admins read their realm's.
+  const now=new Date(),today=now.toISOString().slice(0,10),clock=now.toISOString().slice(11,16);
+  const day=offset=>new Date(now.getTime()+offset*86400000).toISOString().slice(0,10);
+  assert.equal((await call(aliS,'POST','/crm/reminders',{dueDate:today})).status,400);            // nothing written on it
+  assert.equal((await call(aliS,'POST','/crm/reminders',{note:'x',dueDate:'2026-02-30'})).status,400);
+  const call1=(await call(aliS,'POST','/crm/reminders',{phoneNumber:923000000002,clientDetails:'Wants 2 units',action:'call',note:'Call back',dueDate:today})).body;
+  assert.deepEqual([call1.session,call1.mine,call1.done,call1.action],['realm-main',true,false,'call']);
+  const later=(await call(aliS,'POST','/crm/reminders',{note:'Send catalogue',action:'message',dueDate:day(3)})).body;
+  const theirsNote=(await call(oscarS,'POST','/crm/reminders',{note:'Realm note',dueDate:today})).body;
+  const month=(who,extra='')=>call(who,'GET','/crm/reminders?from='+day(-5)+'&to='+day(10)+extra);
+  assert.deepEqual((await month(aliS)).body.reminders.map(r=>r.id),[call1.id,later.id]);
+  assert.deepEqual((await month(beaS)).body.reminders,[]);
+  assert.deepEqual((await month(boss)).body.reminders.map(r=>[r.id,r.username,r.mine]),[[call1.id,'ali',false],[later.id,'ali',false]]);
+  assert.deepEqual((await month(outsider)).body.reminders.map(r=>r.id),[theirsNote.id]);
+  assert.deepEqual((await month(adminS,'&user='+bea.id)).body.reminders,[]);
+  assert.equal((await call(boss,'PATCH','/crm/reminders/'+call1.id,{note:'Changed'})).status,404);  // only its owner edits it
+  assert.equal((await call(beaS,'DELETE','/crm/reminders/'+call1.id)).status,404);
+  // The bell: due today and not yet looked at.
+  const due=who=>call(who,'GET','/crm/reminders/due?at='+today+'T'+clock);
+  assert.deepEqual((await due(aliS)).body.reminders.map(r=>r.id),[call1.id]);
+  assert.deepEqual((await due(boss)).body.reminders,[]);
+  assert.equal((await call(aliS,'GET','/crm/reminders/due?at=2020-01-01T10:00')).status,400);
+  assert.equal((await call(aliS,'POST','/crm/reminders/'+call1.id+'/seen')).status,204);
+  assert.deepEqual((await due(aliS)).body.reminders,[]);
+  // Moved to today, it is announced again; done, it is not.
+  assert.equal((await call(aliS,'PATCH','/crm/reminders/'+later.id,{dueDate:today})).body.dueDate,today);
+  assert.deepEqual((await due(aliS)).body.reminders.map(r=>r.id),[later.id]);
+  assert.equal((await call(aliS,'PATCH','/crm/reminders/'+later.id,{done:true})).body.done,true);
+  assert.deepEqual((await due(aliS)).body.reminders,[]);
+  assert.equal((await call(aliS,'DELETE','/crm/reminders/'+later.id)).status,204);
+  // Deleting the account removes its reminders.
+  assert.equal((await call(boss,'DELETE','/admin/users/'+ali.id)).status,204);
+  assert.deepEqual((await month(boss)).body.reminders,[]);
+});

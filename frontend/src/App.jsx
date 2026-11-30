@@ -30,6 +30,7 @@ import { businessLabels, labelAudience, labelColor, labelRecipients } from "./bu
 import Dropdown from "./components/Dropdown.jsx";
 import AssignedList from "./components/AssignedList.jsx";
 import WaitingAlerts, {noticeSubject} from "./components/WaitingAlerts.jsx";
+import {openReminder, useDueReminders} from "./crm.js";
 const ManageLabels = lazyComponent(() => import("./components/ManageLabels.jsx"));
 import { lazyComponent } from "./lazy.js";
 import { applyHistoryChange, chatDeletionTimes, cleanSavedHistory, loadHistory, save, saveViewed } from "./history.js";
@@ -580,6 +581,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     return mergeHistory(local,remote.messages).filter(item=>apply(item));
   },[history,remote.messages,historyChanges,chatTimes,contacts]);
   const deletion=useMessageDeletion(merged,view,!!panel);
+  // Calendar reminders that have come due, for the bell.
+  const reminders=useDueReminders();
   const [deleteTarget,setDeleteTarget]=useState(null);
   const personalTimes=useMemo(()=>chatDeletionTimes({chats:personalChats},contacts),[personalChats,contacts]);
   const threads = useMemo(() => {
@@ -931,6 +934,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     <header className="mast"><div className="brand"><img className="logo" src="/whatix.svg" alt=""/>Whatix!</div>{nav}<div className="mast-end">{role !== "user" && <SessionPill name={sessionName} number={sessionLine}/>}<WaitingAlerts alerts={waiting} onDismiss={id => setWaiting(previous => previous.filter(item => item.id !== id))}
       onOpen={alert => { onShowChat?.(); openChat(alert.openKey); markAttended(alert.chatId).catch(() => {}); }}
       assignmentAlerts={bellAssignments} onDismissAssignment={dismissAssignment}
+      reminderAlerts={reminders.alerts} onDismissReminder={reminders.dismiss} onOpenReminder={reminder => { reminders.dismiss(reminder.id); openReminder(reminder); }}
       onOpenAssignment={notice => {
         dismissAssignment(notice.id);
         // A WhatsApp number given to this user: open that number's inbox.

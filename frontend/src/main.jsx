@@ -8,7 +8,8 @@ import MobileTabs from './MobileTabs.jsx';
 import Icon from './components/Icon.jsx';
 import AccountMenu from './components/AccountMenu.jsx';
 import {AddNumber,InboxSwitcher} from './AddNumber.jsx';
-import {campaignToResume,forgetResume,openChatIn,openInbox,secondary,useInboxSession} from './inbox.js';
+import {SESSION,campaignToResume,forgetResume,openChatIn,openInbox,secondary,useInboxSession} from './inbox.js';
+import {OPEN_REMINDER} from './crm.js';
 import App from './App.jsx';
 import Login from './Login.jsx';
 import IdleGuard from './IdleGuard.jsx';
@@ -22,6 +23,10 @@ const Register=lazyComponent(()=>import('./Register.jsx'));
 const AssignedNumbers=lazyComponent(()=>import('./AssignedNumbers.jsx'));
 const AssignCampaigns=lazyComponent(()=>import('./AssignCampaigns.jsx'));
 const OfflineRequirements=lazyComponent(()=>import('./OfflineRequirements.jsx'));
+// Client progress and reminders, for everyone (crm.js).
+const Dashboard=lazyComponent(()=>import('./Dashboard.jsx'));
+const Kanban=lazyComponent(()=>import('./Kanban.jsx'));
+const Calendar=lazyComponent(()=>import('./Calendar.jsx'));
 const adminScreens=[Users,Register,AssignedNumbers,AssignCampaigns,OfflineRequirements];
 function PanelLoading(){
  return <section className="admin-panel"><div className="admin-empty" role="status"><span className="admin-spin" aria-hidden="true"/>Loading…</div></section>;
@@ -39,10 +44,13 @@ class Boundary extends Component{
 }
 const OFFLINE='offline-requirements';
 // [id, label, icon]
-const TABS=[['chat','Chat','chat'],['users','Users','users'],['register','Register user','userPlus'],['campaigns','Assign WA Num','campaign'],
+const TABS=[['chat','Chat','chat'],['dashboard','Dashboard','chart'],['kanban','Kanban','board'],['calendar','Calendar','calendar'],['users','Users','users'],['register','Register user','userPlus'],['campaigns','Assign WA Num','campaign'],
  ['assigned','Assign Contacts','contacts'],[OFFLINE,'Whatix AI','clipboard'],['numbers','Add Number','phone']];
 // On a phone these get their own bottom-bar button; the rest open from "More".
 const PHONE_TABS=['chat','users','campaigns','assigned'];
+// Regular users: the chat and their own clients and reminders.
+const USER_TAB_IDS=['chat','dashboard','kanban','calendar'];
+const USER_TABS=TABS.filter(([id])=>USER_TAB_IDS.includes(id));
 // Add Number (pairing, logging out and deleting WhatsApp numbers) is the Super
 // Admin's alone; the server refuses it to everyone else.
 const SUPER_TABS=['numbers'];
@@ -135,7 +143,7 @@ function AuthGate(){
  // An Outsider owns a realm: their own users, Sub-Admins and WhatsApp numbers, apart from
  // everyone else's. The owner of a realm (the Super Admin for his own) registers its admins.
  const realmOwner=!!user?.realmOwner;
- const tabs=superUser?TABS:ADMIN_TABS;
+ const tabs=superUser?TABS:admin?ADMIN_TABS:USER_TABS;
  // Warm the admin screens while the browser is idle, one at a time.
  useEffect(()=>{
   if(!admin)return;
@@ -144,8 +152,10 @@ function AuthGate(){
   cancel=whenIdle(next,8000);
   return ()=>cancel();
  },[admin]);
+ // A reminder opened from the notification bell: the Calendar tab opens on it.
+ const [reminderFocus,setReminderFocus]=useState(null);
  const selectTab=useCallback(next=>{
-  if(next===OFFLINE && !admin)next='chat';
+  if(!admin && !USER_TAB_IDS.includes(next))next='chat';
   if(SUPER_TABS.includes(next) && !superUser)next='chat';
   // Whatix AI requirements start from the main inbox for the Super Admin, who always
   // holds it. Everyone else stays in a number of their own (opening a customer below
@@ -166,6 +176,17 @@ function AuthGate(){
   return ()=>window.removeEventListener('hashchange',readLocation);
  },[user?.username,state,selectTab]);
  const toChat=useCallback(()=>selectTab('chat'),[selectTab]);
+ useEffect(()=>{
+  const show=event=>{setReminderFocus({...event.detail});selectTab('calendar');};
+  window.addEventListener(OPEN_REMINDER,show);
+  return ()=>window.removeEventListener(OPEN_REMINDER,show);
+ },[selectTab]);
+ // A client's chat lives in the WhatsApp number it is assigned on: open it there.
+ const clientChat=openChat=>client=>{
+  const number=String(client.phoneNumber);
+  if(client.session===SESSION && openChat)openChat(number);else openChatIn(client.session,number);
+  toChat();
+ };
  if(state==='loading')return <div className="auth-loading" role="status">Checking session…</div>;
  if(state==='guest')return <Boundary name="sign-in page"><Login/></Boundary>;
  async function signOut(){
@@ -179,6 +200,9 @@ function AuthGate(){
   {logoutError && <div className="app-alert" role="alert">{logoutError}</div>}
   <Boundary name="password setup"><PasswordSetup name={user.name||user.username} onSignOut={signOut}/></Boundary></>;
  let panel=null;
+ if(tab==='dashboard')panel=<Boundary key="dashboard" name="dashboard"><Suspense fallback={<PanelLoading/>}><Dashboard id="panel-dashboard" labelledBy="tab-dashboard" admin={admin}/></Suspense></Boundary>;
+ if(tab==='kanban')panel=openChat=><Boundary key="kanban" name="kanban board"><Suspense fallback={<PanelLoading/>}><Kanban id="panel-kanban" labelledBy="tab-kanban" admin={admin} onOpenChat={clientChat(openChat)}/></Suspense></Boundary>;
+ if(tab==='calendar')panel=openChat=><Boundary key="calendar" name="calendar"><Suspense fallback={<PanelLoading/>}><Calendar id="panel-calendar" labelledBy="tab-calendar" admin={admin} focus={reminderFocus} onOpenChat={clientChat(openChat)}/></Suspense></Boundary>;
  if(admin&&tab==='users')panel=<Boundary key="users" name="user management"><Suspense fallback={<PanelLoading/>}><Users id="panel-users" labelledBy="tab-users" superUser={superUser} realmOwner={realmOwner} signedInUsername={user.username} onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='register')panel=<Boundary key="register" name="registration"><Suspense fallback={<PanelLoading/>}><Register id="panel-register" labelledBy="tab-register" superUser={superUser} realmOwner={realmOwner} onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='campaigns')panel=<Boundary key="campaigns" name="campaign assignment"><Suspense fallback={<PanelLoading/>}><AssignCampaigns id="panel-campaigns" labelledBy="tab-campaigns" onForbidden={toChat}/></Suspense></Boundary>;
@@ -196,7 +220,7 @@ function AuthGate(){
   {switchedTo && <div className="app-alert app-notice" role="status"><span>This browser is now signed in as <strong>{switchedTo}</strong>, because that account signed in in another tab. One browser holds one Whatix account at a time. Use a separate browser profile or a private window for a second account.</span>
    <button type="button" aria-label="Dismiss" onClick={()=>setSwitchedTo('')}><Icon name="close" size={16}/></button></div>}
   <Boundary name="chat workspace"><Workspace key={user.username} user={user} admin={admin} superUser={superUser} tab={tab}
-    onLogout={signOut} onShowChat={toChat} nav={admin?<Tabs tabs={tabs} tab={tab} onChange={selectTab}/>:null} panel={panel}/></Boundary>
-  {admin&&<Boundary name="phone navigation" quiet><MobileTabs tabs={tabs} primary={PHONE_TABS} tab={tab} onChange={selectTab}/></Boundary>}</>;
+    onLogout={signOut} onShowChat={toChat} nav={<Tabs tabs={tabs} tab={tab} onChange={selectTab}/>} panel={panel}/></Boundary>
+  <Boundary name="phone navigation" quiet><MobileTabs tabs={tabs} primary={admin?PHONE_TABS:USER_TAB_IDS} tab={tab} onChange={selectTab}/></Boundary></>;
 }
 createRoot(document.getElementById('root')).render(<AuthGate/>);

@@ -24,6 +24,7 @@ import { waitingAlerts } from './waiting-alerts.js';
 import { teamChat } from './team-chat.js';
 import { openWhatix } from './whatix.js';
 import { realmStore, HOME } from './realms.js';
+import { crmRoutes, crmStore } from './crm.js';
 import { accountStore } from './accounts.js';
 import { records, replyMarkers } from './sqlite.js';
 import { assignmentStore } from './assigned-numbers.js';
@@ -70,6 +71,7 @@ if(production)accounts.passwordMatches(USERNAME,'admin').then(weak=>{
 }).catch(()=>{});
 const assigned=assignmentStore(db);
 const campaignStoreDb=campaignStore(db);
+const crm=crmStore(db);
 const realms=await realmStore(db,{onMoved:()=>campaignStoreDb.touch()});
 // May this account open this WhatsApp number at all (realms.js)?
 // - Only inside its own realm. The Super Admin belongs to HOME here, so an
@@ -988,6 +990,7 @@ numberState=await numberRetirement({store:records(db,'number-state'),campaigns:c
   async forget(name){
     await (await routers.get(name)?.catch(()=>null))?.forget();
     await db.use(s=>s.run('DELETE FROM app_records WHERE namespace IN (?,?,?)',sessionNamespaces(name)));
+    await crm.forgetNumber(name);
   }});
 // Devices keep chat history per account ID (inbox-availability). This lists the
 // IDs still valid for this user; a device deletes what it holds under any other
@@ -1071,6 +1074,15 @@ app.put('/api/contact-aliases/:phone',protectedRoute,async(req,res)=>{
   try{res.json({aliases:await aliases.set(req.auth.sub,req.params.phone,req.body?.name)});}
   catch(err){res.status(err.status||503).json({error:err.status?err.message:'Could not save the name'});}
 });
+// Dashboard, Kanban and Calendar (crm.js). A regular user works with their own
+// clients and reminders. An admin sees those of the people of their realm that
+// the Users tab shows them, on the WhatsApp numbers they may open.
+app.use('/api/crm',protectedRoute,crmRoutes({store:crm,async viewer(req){
+  const actor=req.auth.sub,admin=roleOf(actor)!=='user',realm=realmOf(actor);
+  const people=!admin?[]:(await accounts.list()).filter(account=>account.realm===realm && visibleAccount(actor,account))
+    .map(({id,name,username,isAdmin})=>({id,name,username,isAdmin}));
+  return {id:req.userId,admin,realm,people,opens:session=>canOpen(actor,session)};
+}}));
 app.get('/api/my-campaigns',protectedRoute,async(req,res)=>{
   try{
     // Everyone is limited to the numbers of their own realm.

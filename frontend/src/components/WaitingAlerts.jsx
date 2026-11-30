@@ -48,7 +48,13 @@ function describe(notice, plain = false) {
 const plainText = notice => notice.assignedBy.name + (notice.type === "number.assigned" ? " assigned WhatsApp number +" + notice.campaignPhone + " to you."
   : notice.type === "requirement.assigned" ? " assigned you a requirement: " + (notice.name || "Customer") + ", +" + notice.phoneNumber + "."
   : " assigned +" + notice.phoneNumber + " to you.");
-export default function WaitingAlerts({ alerts, onOpen, onDismiss, chatAlerts = [], onOpenChat, onDismissChat, assignmentAlerts = [], onOpenAssignment, onDismissAssignment }) {
+// Reminders: this user's own calendar reminders whose date has come. Opening
+// one opens the Calendar tab on that note; either way it stops being announced.
+const reminderActions = {call:"Call", message:"Message", other:"Reminder"};
+const reminderText = reminder => "Reminder: " + (reminderActions[reminder.action] || "Reminder") + (reminder.phoneNumber ? " +" + reminder.phoneNumber : "") +
+  (reminder.note || reminder.clientDetails ? " · " + (reminder.note || reminder.clientDetails).slice(0, 80) : "");
+const reminderWhen = reminder => new Date(reminder.dueDate + "T" + (reminder.dueTime || "00:00")).toLocaleDateString([], {day:"numeric", month:"short"}) + (reminder.dueTime ? ", " + reminder.dueTime : "");
+export default function WaitingAlerts({ alerts, onOpen, onDismiss, reminderAlerts = [], onOpenReminder, onDismissReminder, chatAlerts = [], onOpenChat, onDismissChat, assignmentAlerts = [], onOpenAssignment, onDismissAssignment }) {
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const box = useRef(null);
@@ -57,7 +63,7 @@ export default function WaitingAlerts({ alerts, onOpen, onDismiss, chatAlerts = 
   const [expanded, setExpanded] = useState(() => new Set());
   const toggle = key => setExpanded(previous => { const next = new Set(previous); next.has(key) ? next.delete(key) : next.add(key); return next; });
   // A group counts once: 30 customers assigned together are one thing to look at.
-  const count = alerts.length + chatAlerts.length + groups.length;
+  const count = alerts.length + chatAlerts.length + groups.length + reminderAlerts.length;
   useEffect(() => {
     if (!open) return;
     setNow(Date.now());
@@ -76,7 +82,7 @@ export default function WaitingAlerts({ alerts, onOpen, onDismiss, chatAlerts = 
   const latestChat = chatAlerts[0];
   const latestAssignment = assignmentAlerts[0];
   // The newest of the three kinds is what a screen reader hears.
-  const announcement = latestAssignment && latestAssignment.at >= Math.max(latest?.since || 0, latestChat?.since || 0)
+  const announcement = reminderAlerts.length ? reminderText(reminderAlerts[0]) : latestAssignment && latestAssignment.at >= Math.max(latest?.since || 0, latestChat?.since || 0)
     ? (groups[0].length > 1 ? latestAssignment.assignedBy.name + " assigned " + groups[0].length + " customers to you." : plainText(latestAssignment))
     : latestChat ? latestChat.name + " sent you a message." : latest ? (latest.phoneNumber || latest.chatId) + " is waiting for your reply." : "";
   return <div className="waiting-alerts" ref={box}>
@@ -90,6 +96,16 @@ export default function WaitingAlerts({ alerts, onOpen, onDismiss, chatAlerts = 
     {open && <div className="waiting-panel" role="dialog" aria-label="Notifications">
       <div className="waiting-head">Notifications</div>
       {count ? <ul>
+        {reminderAlerts.map(reminder => <li key={"reminder-" + reminder.id} className="waiting-reminder">
+          <button type="button" className="waiting-item" onClick={() => { setOpen(false); onOpenReminder?.(reminder); }}>
+            <span><strong>{reminderActions[reminder.action] || "Reminder"}{reminder.phoneNumber ? " +" + reminder.phoneNumber : ""}</strong>
+              {(reminder.note || reminder.clientDetails) && <> · {(reminder.note || reminder.clientDetails).slice(0, 80)}</>}</span>
+            <time dateTime={reminder.dueDate}>Reminder · {reminderWhen(reminder)}</time>
+          </button>
+          <button type="button" className="waiting-dismiss" aria-label={"Dismiss: " + reminderText(reminder)} onClick={() => onDismissReminder?.(reminder.id)}>
+            <Icon name="close" />
+          </button>
+        </li>)}
         {chatAlerts.map(alert => <li key={alert.id} className="waiting-chat">
           <button type="button" className="waiting-item" onClick={() => { setOpen(false); onOpenChat?.(alert); }}>
             <span><strong>{alert.name}</strong> sent you a message.{alert.count > 1 && <em className="waiting-chat-count">{alert.count}</em>}</span>

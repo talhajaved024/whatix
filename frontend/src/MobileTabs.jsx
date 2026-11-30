@@ -31,10 +31,10 @@ export default function MobileTabs({tabs,primary,tab,onChange}){
   <nav className="mobile-tabs" aria-label="Workspace sections">
    {main.map(([id,label,icon])=><button key={id} type="button" aria-current={tab===id&&!more?'page':undefined} aria-label={label} onClick={()=>go(id)}>
     <span className="mt-icon"><Icon name={icon} size={23}/></span></button>)}
-   <button ref={toggle} type="button" className={inMore&&!more?'mt-in-more':undefined} aria-current={inMore&&!more?'page':undefined}
+   {extra.length>0&&<button ref={toggle} type="button" className={inMore&&!more?'mt-in-more':undefined} aria-current={inMore&&!more?'page':undefined}
     aria-expanded={more} aria-controls="mt-more" aria-label={inMore?'More sections, '+extra.find(([id])=>id===tab)[1]+' open':'More sections'}
     onClick={()=>setMore(m=>!m)}>
-    <span className="mt-icon"><Icon name={more?'close':'grid'} size={23}/></span></button>
+    <span className="mt-icon"><Icon name={more?'close':'grid'} size={23}/></span></button>}
   </nav>
  </div>;
 }

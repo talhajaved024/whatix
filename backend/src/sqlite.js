@@ -123,7 +123,24 @@ UPDATE "offline requirements" SET REALM=(SELECT realm FROM realm_numbers WHERE s
  WHERE RECEIVED_SESSION IN (SELECT session FROM realm_numbers);
 CREATE INDEX requirements_realm ON "offline requirements"(REALM);
 `;
-export const SCHEMA_VERSION=9;
+// Schema version 10: client progress and reminders (crm.js). Each assigned
+// customer carries a stage (new, interested, closed, waste) and when it last
+// changed. reminders holds each user's own sticky notes for a date; a reminder
+// about one of the user's clients records that client's WhatsApp number
+// (session), so it is erased with the number.
+export const crmSchema=`
+ALTER TABLE campaign_contacts ADD COLUMN stage TEXT NOT NULL DEFAULT 'new' CHECK(stage IN ('new','interested','closed','waste'));
+ALTER TABLE campaign_contacts ADD COLUMN stage_at TEXT;
+CREATE TABLE reminders(ID INTEGER PRIMARY KEY AUTOINCREMENT,
+ user_id INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,
+ session TEXT,phone_number INTEGER,client_details TEXT NOT NULL DEFAULT '',
+ action TEXT NOT NULL CHECK(action IN ('call','message','other')),note TEXT NOT NULL DEFAULT '',
+ due_date TEXT NOT NULL,due_time TEXT,done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0,1)),
+ seen INTEGER NOT NULL DEFAULT 0 CHECK(seen IN (0,1)),created_at TEXT NOT NULL);
+CREATE INDEX reminders_user_due ON reminders(user_id,due_date);
+CREATE INDEX reminders_session ON reminders(session);
+`;
+export const SCHEMA_VERSION=10;
 
 export function records(db,namespace){
   return {

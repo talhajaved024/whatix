@@ -1011,3 +1011,12 @@ body{overflow-x:clip}
 /* DM Sans is wider than the earlier condensed font. Between 1080 and 1239px the seven
    centred tabs would run into the logo, so they drop their icons there (names stay). */
 @media(min-width:1080px) and (max-width:1239px){.mast>.mast-tabs button svg{display:none}.mast>.mast-tabs button{padding:7px 11px}}
+/* Many tabs (admins have ten): the side columns keep room for the logo and the bell, and the tab row takes what is left and scrolls sideways when it must. Compact labels let all ten fit a laptop. */
+@media(min-width:1080px){
+  .mast{grid-template-columns:minmax(170px,1fr) minmax(0,auto) minmax(170px,1fr)}
+  .mast>.mast-tabs{scrollbar-width:none}.mast>.mast-tabs::-webkit-scrollbar{display:none}
+  .mast>.mast-tabs:has(button:nth-child(8)) button{padding:7px 10px;font-size:13.5px}
+}
+@media(min-width:1080px) and (max-width:1699px){.mast>.mast-tabs:has(button:nth-child(8)) button svg{display:none}}
+/* A due calendar reminder in the bell. */
+.waiting-reminder .waiting-item strong{color:#7a5a00}
