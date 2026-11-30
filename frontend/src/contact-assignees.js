@@ -32,12 +32,13 @@ export function useContactAssignees(enabled){
       if(!holders.ok)throw await failure(holders,'Users could not be loaded');
       const {users}=await holders.json();
       if(id!==request.current)return;
-      const byNumber=new Map();
+      const byNumber=new Map(),ids=new Map();
       for(const row of Array.isArray(assignments)?assignments:[]){
         const key=String(row.phoneNumber);
         byNumber.set(key,[...(byNumber.get(key)??[]),row.username]);
+        ids.set(key+'|'+row.username,row.id);
       }
-      setState({session:name,phone:String(phone),byNumber,
+      setState({session:name,phone:String(phone),byNumber,ids,
         users:(Array.isArray(users)?users:[]).map(({id,name,username})=>({id,name:name||username,username}))});
     }catch{
       // Keep showing what was loaded; a number that went away shows nothing.
@@ -74,9 +75,32 @@ export function useContactAssignees(enabled){
       if(previous?.session!==state.session)return previous;
       const byNumber=new Map(previous.byNumber);
       byNumber.set(String(number),[result.username]);
-      return {...previous,byNumber};
+      const ids=new Map(previous.ids);
+      ids.set(String(number)+'|'+result.username,result.id);
+      return {...previous,byNumber,ids};
     });
     return result;
+  },[state,load]);
+
+  // Take one customer away from `username`: nobody else gains it.
+  const unassign=useCallback(async(number,username)=>{
+    if(!state || state.session!==SESSION)throw new Error('This number changed. Try again.');
+    const id=state.ids.get(String(number)+'|'+username);
+    if(id==null){load();throw new Error('This assignment changed. Try again.');}
+    const response=await authorizedFetch('/api/campaign-contacts/'+encodeURIComponent(id),{method:'DELETE',headers:{'X-Campaign-Phone':state.phone}});
+    // 404: someone already removed it, which is what was asked for.
+    if(!response.ok && response.status!==404){
+      const error=await failure(response,'The customer could not be unassigned');
+      if(response.status===409 || response.status===422)load();
+      throw error;
+    }
+    announceAssignments();
+    setState(previous=>{
+      if(previous?.session!==state.session)return previous;
+      const byNumber=new Map(previous.byNumber),left=(byNumber.get(String(number))??[]).filter(name=>name!==username);
+      if(left.length)byNumber.set(String(number),left);else byNumber.delete(String(number));
+      return {...previous,byNumber};
+    });
   },[state,load]);
 
   const current=enabled && state?.session===session ? state : null;
@@ -84,6 +108,7 @@ export function useContactAssignees(enabled){
     ready:!!current,
     users:current?.users??[],
     assigneesOf:number=>current?.byNumber.get(String(number))??[],
-    reassign
+    reassign,
+    unassign
   };
 }

@@ -981,7 +981,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
                 <small>{latest?.display==='revoked'?deletionPlaceholder:latest?.display==='checking'?'Checking message…':latest ? latest.text || (latest.filename || (latest.kind==="video" ? "Video" : "Photo")) : "Open conversation"}</small></span>
             </button>
             {assignable && <div className="row-assignee"><AssigneeMenu number={id} customer={"+"+id} assigned={assignees.assigneesOf(id)}
-              users={assignees.users} disabled={sending} onPick={assignees.reassign}/></div>}
+              users={assignees.users} disabled={sending} onPick={assignees.reassign} onRemove={assignees.unassign}/></div>}
             {!!eligible?.length&&!sending&&<MessageMenu key={latest.id} preview receipts={eligible} onDelete={receipts=>setDeleteTarget({receipts,broadcast})}/>}
             </div>;
           })}

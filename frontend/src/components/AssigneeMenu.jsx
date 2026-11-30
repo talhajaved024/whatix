@@ -7,9 +7,10 @@ import Icon from './Icon.jsx';
 // shows who handles that customer in the open WhatsApp number (initials), or
 // a "not assigned" icon. It opens a list of the users who hold this number;
 // picking one assigns the customer to that user, or moves it to them if
-// someone else had it (the others lose it). The list renders into <body> so
+// someone else had it (the others lose it). Picking a user who already has
+// the customer takes it away from them again. The list renders into <body> so
 // the scrolling chat list never clips it.
-export default function AssigneeMenu({number,customer,assigned,users,onPick,disabled=false}){
+export default function AssigneeMenu({number,customer,assigned,users,onPick,onRemove,disabled=false}){
   const chip=useRef(null),list=useRef(null);
   const [open,setOpen]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState('');
   const [place,setPlace]=useState(null);
@@ -53,10 +54,11 @@ export default function AssigneeMenu({number,customer,assigned,users,onPick,disa
   useEffect(()=>{if(shown)(list.current?.querySelector('[aria-checked=true]:not(:disabled)')??list.current?.querySelector('button:not(:disabled)'))?.focus();},[shown]);
   async function pick(username){
     if(busy)return;
-    if(assigned.length===1 && assigned[0]===username){close();return;}
+    // A click on someone who already has the customer unassigns them.
+    const remove=assigned.includes(username);
     setBusy(username);setError('');
-    try{await onPick(number,username);setBusy('');close();}
-    catch(err){setBusy('');setError(err.message||'The customer could not be moved.');}
+    try{await (remove?onRemove:onPick)(number,username);setBusy('');close();}
+    catch(err){setBusy('');setError(err.message||(remove?'The customer could not be unassigned.':'The customer could not be moved.'));}
   }
   function keys(event){
     if(event.key==='Escape'){event.preventDefault();close();return;}
@@ -81,16 +83,17 @@ export default function AssigneeMenu({number,customer,assigned,users,onPick,disa
       <div ref={list} className="assignee-menu" role="menu" aria-label={'Who handles '+customer} onKeyDown={keys}
         style={{left:place.left,width:place.width,top:place.top,bottom:place.bottom,maxHeight:place.maxHeight}}>
         <div className="assignee-head"><strong>{unassigned?'Assign to a user':'Assigned user'}</strong>
-          <small>{customer} · {unassigned?'not assigned yet. Pick who handles this customer':'picking someone moves this customer to them only'}</small></div>
+          <small>{customer} · {unassigned?'not assigned yet. Pick who handles this customer':'pick someone else to move this customer, or the ticked user to unassign'}</small></div>
         <div className="assignee-options">
           {options.map(user=>{
             const on=assigned.includes(user.username);
             return <button key={user.username} type="button" role="menuitemradio" aria-checked={on}
-              className={'assignee-option'+(on?' on':'')} disabled={!!busy || user.gone}
+              className={'assignee-option'+(on?' on':'')} disabled={!!busy || (user.gone && !on)}
+              title={on?'Click to unassign '+user.name:undefined}
               onClick={()=>pick(user.username)}>
               <Initials name={user.name} size={28}/>
               <span className="assignee-who"><strong>{user.name}</strong><small>@{user.username}{user.gone?' · no longer holds this number':''}</small></span>
-              {busy===user.username ? <span className="assignee-state">{unassigned?'Assigning…':'Moving…'}</span>
+              {busy===user.username ? <span className="assignee-state">{on?'Removing…':unassigned?'Assigning…':'Moving…'}</span>
                 : on ? <Icon name="check" size={16}/> : null}
             </button>;
           })}
