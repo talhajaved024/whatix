@@ -786,6 +786,9 @@ button.reaction-person:hover{background:#f0f2f5}
   body input:not([type=checkbox]):not([type=radio]):not([type=range]),body select,body textarea{font-size:16px}
 
   .admin-panel{gap:12px;padding:16px 12px calc(88px + env(safe-area-inset-bottom))}
+  /* On a phone the panel itself scrolls. Its sections must keep their own height: a section that
+     scrolls sideways (a board, a wide table) would otherwise be squeezed to nothing and the tab looks blank. */
+  .admin-panel>*{flex-shrink:0}
   .admin-head{align-items:stretch;gap:10px}.admin-head h1{font-size:20px}
   .um-head-actions{flex-wrap:wrap}.um-head-actions>button{flex:1}
   .an-filter{flex:1 1 100%}.an-filter select{width:100%}

@@ -180,3 +180,5 @@
 .tk-drawer{max-width:100%}
 .tk-status-pick button{white-space:nowrap}
 @media(max-width:680px){.tk-status-pick button{gap:5px;font-size:12.5px}}
+/* The board scrolls sideways on narrow screens; as a section of the panel it keeps its full height. */
+.tk-board,.tk-list,.tk-overview{flex:none}
