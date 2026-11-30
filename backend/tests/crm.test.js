@@ -160,7 +160,45 @@ test('client stages and reminders stay with their user and realm', {timeout:6000
   assert.equal((await call(aliS,'PATCH','/crm/reminders/'+later.id,{done:true})).body.done,true);
   assert.deepEqual((await due(aliS)).body.reminders,[]);
   assert.equal((await call(aliS,'DELETE','/crm/reminders/'+later.id)).status,204);
+  // Progress outlives the assignment. Taking the number away from a user hides
+  // their clients; giving it back with the same clients restores each stage and
+  // campaign code, and their reminders were never touched.
+  assert.equal((await call(beaS,'PATCH','/crm/clients/'+moved.id,{campaignId:winter.id})).body.campaignCode,'WINTER');
+  const beaNote=(await call(beaS,'POST','/crm/reminders',{phoneNumber:923000000001,note:'Follow up',dueDate:day(2)})).body;
+  assert.equal(beaNote.session,'realm-main');
+  assert.equal((await call(boss,'DELETE','/campaign-grants/'+bea.id,undefined,main)).status,204);
+  assert.deepEqual(await ids(beaS),[]);
+  assert.deepEqual((await call(boss,'GET','/crm/summary?user='+bea.id)).body.totals,{total:0,new:0,interested:0,closed:0,waste:0});
+  assert.deepEqual((await month(beaS)).body.reminders.map(r=>r.id),[beaNote.id]);
+  assert.equal((await call(boss,'PUT','/campaign-grants/'+bea.id,{labels:null},main)).status,204);
+  await assign(boss,'',923000000001,'bea',main);await assign(boss,'',923000000003,'bea',main);
+  const fresh=await assign(boss,'',923000000077,'bea',main);
+  const back=(await call(beaS,'GET','/crm/clients')).body.clients;
+  const seen=number=>{const c=back.find(c=>c.phoneNumber===number);return [c.stage,c.campaignCode];};
+  assert.deepEqual([seen(923000000001),seen(923000000003),seen(923000000077)],[['interested','WINTER'],['closed','WINTER'],['new',null]]);
+  assert.deepEqual((await month(beaS)).body.reminders.map(r=>r.id),[beaNote.id]);
+  // Unassigning one client and assigning it to someone else: the progress follows.
+  assert.equal((await call(boss,'DELETE','/campaign-contacts/'+back.find(c=>c.phoneNumber===923000000003).id,undefined,main)).status,204);
+  await assign(boss,'',923000000003,'ali',main);
+  assert.deepEqual((await call(aliS,'GET','/crm/clients')).body.clients.filter(c=>c.phoneNumber===923000000003).map(c=>[c.stage,c.campaignCode]),[['closed','WINTER']]);
+  // Swapping two clients between users in Assign Contacts: each keeps its own progress.
+  const held=async who=>(await call(who,'GET','/crm/clients')).body.clients;
+  const mineOf=async(who,number)=>(await held(who)).find(c=>c.phoneNumber===number);
+  const x=await mineOf(beaS,923000000001),y=await mineOf(aliS,923000000003);
+  assert.equal((await call(boss,'PATCH','/campaign-contacts/'+x.id,{username:'ali'},main)).status,200);
+  assert.equal((await call(boss,'PATCH','/campaign-contacts/'+y.id,{username:'bea'},main)).status,200);
+  const swapped=async(who,number)=>{const c=await mineOf(who,number);return [c.stage,c.campaignCode];};
+  assert.deepEqual([await swapped(aliS,923000000001),await swapped(beaS,923000000003)],[['interested','WINTER'],['closed','WINTER']]);
+  // An assignment edited to another customer does not hand that customer the old one's progress.
+  const other=(await call(boss,'PATCH','/campaign-contacts/'+y.id,{phoneNumber:923000000088},main)).body;
+  assert.deepEqual(await swapped(beaS,923000000088),['new',null]);
+  assert.equal((await call(boss,'PATCH','/campaign-contacts/'+other.id,{phoneNumber:923000000003},main)).status,200);
+  assert.deepEqual(await swapped(beaS,923000000003),['closed','WINTER']);
+  // An untouched client leaves nothing behind.
+  assert.equal((await call(boss,'DELETE','/campaign-contacts/'+fresh.id,undefined,main)).status,204);
+  assert.equal((await assign(boss,'',923000000077,'ali',main)).username,'ali');
+  assert.equal((await call(aliS,'GET','/crm/clients')).body.clients.find(c=>c.phoneNumber===923000000077).stage,'new');
   // Deleting the account removes its reminders.
   assert.equal((await call(boss,'DELETE','/admin/users/'+ali.id)).status,204);
-  assert.deepEqual((await month(boss)).body.reminders,[]);
+  assert.deepEqual((await month(boss)).body.reminders.map(r=>r.username),['bea']);
 });

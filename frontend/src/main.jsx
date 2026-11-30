@@ -10,6 +10,7 @@ import AccountMenu from './components/AccountMenu.jsx';
 import {AddNumber,InboxSwitcher} from './AddNumber.jsx';
 import {SESSION,campaignToResume,forgetResume,openChatIn,openInbox,secondary,useInboxSession} from './inbox.js';
 import {OPEN_REMINDER} from './crm.js';
+import {OPEN_TASK} from './tasks.js';
 import App from './App.jsx';
 import Login from './Login.jsx';
 import IdleGuard from './IdleGuard.jsx';
@@ -28,6 +29,8 @@ const Dashboard=lazyComponent(()=>import('./Dashboard.jsx'));
 const Kanban=lazyComponent(()=>import('./Kanban.jsx'));
 const Calendar=lazyComponent(()=>import('./Calendar.jsx'));
 const Campaigns=lazyComponent(()=>import('./Campaigns.jsx'));
+// Tasks an admin gives to regular users (tasks.js).
+const Tasks=lazyComponent(()=>import('./Tasks.jsx'));
 const adminScreens=[Users,Register,AssignedNumbers,AssignCampaigns,OfflineRequirements];
 function PanelLoading(){
  return <section className="admin-panel"><div className="admin-empty" role="status"><span className="admin-spin" aria-hidden="true"/>Loading…</div></section>;
@@ -45,12 +48,12 @@ class Boundary extends Component{
 }
 const OFFLINE='offline-requirements';
 // [id, label, icon]
-const TABS=[['chat','Chat','chat'],['dashboard','Dashboard','chart'],['crm','CRM','board'],['users','Users','users'],['register','Register user','userPlus'],['campaigns','Assign WA Num','campaign'],
+const TABS=[['chat','Chat','chat'],['dashboard','Dashboard','chart'],['crm','CRM','board'],['tasks','Tasks','tasks'],['users','Users','users'],['register','Register user','userPlus'],['campaigns','Assign WA Num','campaign'],
  ['assigned','Assign Contacts','contacts'],[OFFLINE,'Whatix AI','clipboard'],['numbers','Add Number','phone']];
 // On a phone these get their own bottom-bar button; the rest open from "More".
 const PHONE_TABS=['chat','users','campaigns','assigned'];
-// Regular users: the chat and their own clients and reminders.
-const USER_TAB_IDS=['chat','dashboard','crm'];
+// Regular users: the chat, their own clients and reminders, and their tasks.
+const USER_TAB_IDS=['chat','dashboard','crm','tasks'];
 // The CRM tab holds the board and the calendar as sub-tabs, and for admins and
 // the Super Admin a third one, Add Campaign, where they enter campaign codes.
 const CRM_VIEWS=[['board','Board','board'],['calendar','Calendar','calendar'],['campaigns','Add Campaign','tag']];
@@ -160,6 +163,8 @@ function AuthGate(){
  // A reminder opened from the notification bell: the Calendar tab opens on it.
  const [reminderFocus,setReminderFocus]=useState(null);
  const [crmView,setCrmView]=useState('board');
+ // A task opened from the notification bell: the Tasks tab opens on it.
+ const [taskFocus,setTaskFocus]=useState(null);
  const selectTab=useCallback(next=>{
   if(!admin && !USER_TAB_IDS.includes(next))next='chat';
   if(SUPER_TABS.includes(next) && !superUser)next='chat';
@@ -184,8 +189,9 @@ function AuthGate(){
  const toChat=useCallback(()=>selectTab('chat'),[selectTab]);
  useEffect(()=>{
   const show=event=>{setReminderFocus({...event.detail});setCrmView('calendar');selectTab('crm');};
-  window.addEventListener(OPEN_REMINDER,show);
-  return ()=>window.removeEventListener(OPEN_REMINDER,show);
+  const showTask=event=>{setTaskFocus({...event.detail});selectTab('tasks');};
+  window.addEventListener(OPEN_REMINDER,show);window.addEventListener(OPEN_TASK,showTask);
+  return ()=>{window.removeEventListener(OPEN_REMINDER,show);window.removeEventListener(OPEN_TASK,showTask);};
  },[selectTab]);
  // A client's chat lives in the WhatsApp number it is assigned on: open it there.
  const clientChat=openChat=>client=>{
@@ -216,6 +222,7 @@ function AuthGate(){
    ?<Kanban id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} onOpenChat={clientChat(openChat)}/>
    :<Calendar id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} focus={reminderFocus} onOpenChat={clientChat(openChat)}/>}
  </Suspense></Boundary>;
+ if(tab==='tasks')panel=<Boundary key="tasks" name="tasks"><Suspense fallback={<PanelLoading/>}><Tasks id="panel-tasks" labelledBy="tab-tasks" admin={admin} focus={taskFocus}/></Suspense></Boundary>;
  if(admin&&tab==='users')panel=<Boundary key="users" name="user management"><Suspense fallback={<PanelLoading/>}><Users id="panel-users" labelledBy="tab-users" superUser={superUser} realmOwner={realmOwner} signedInUsername={user.username} onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='register')panel=<Boundary key="register" name="registration"><Suspense fallback={<PanelLoading/>}><Register id="panel-register" labelledBy="tab-register" superUser={superUser} realmOwner={realmOwner} onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='campaigns')panel=<Boundary key="campaigns" name="campaign assignment"><Suspense fallback={<PanelLoading/>}><AssignCampaigns id="panel-campaigns" labelledBy="tab-campaigns" onForbidden={toChat}/></Suspense></Boundary>;

@@ -104,7 +104,8 @@ export function campaignStore(db){
       const previous=(await s.all(`SELECT u.USER_NAME AS username FROM campaign_contacts c JOIN campaign_grants g ON g.ID=c.grant_id
         JOIN users u ON u.ID=g.user_id WHERE g.session=? AND g.campaign_phone=? AND c.phone_number=? AND c.grant_id<>? ORDER BY u.USER_NAME`,
         [name,phone,phoneNumber,grant])).map(row=>row.username);
-      // The client's progress (crm.js) moves with the client.
+      // The client's progress (crm.js) moves with the client. (Without a holder now,
+      // the progress kept from its last assignment is taken back by the insert.)
       const progress=await s.get(`SELECT stage,stage_at,crm_campaign_id FROM campaign_contacts WHERE phone_number=? AND grant_id<>?
         AND grant_id IN (SELECT ID FROM campaign_grants WHERE session=? AND campaign_phone=?) ORDER BY stage_at DESC LIMIT 1`,[phoneNumber,grant,name,phone]);
       await s.run(`DELETE FROM campaign_contacts WHERE phone_number=? AND grant_id<>?
@@ -119,8 +120,16 @@ export function campaignStore(db){
     }),
     // The number left this session (number-retirement.js): every grant on it goes,
     // with its labels and customers. keep: the phone paired now, whose grants stay.
-    retire:(name,keep=null)=>db.use(async s=>changed((await s.run('DELETE FROM campaign_grants WHERE session=?'+(keep?' AND campaign_phone<>?':''),keep?[name,keep]:[name])).changes)),
-    // Removing a grant also removes its labels and assigned customers.
+    // The client progress kept for that number (crm_progress) goes too, after the
+    // grants, whose removal files it.
+    retire:(name,keep=null)=>db.transaction(async s=>{
+      const where=' WHERE session=?'+(keep?' AND campaign_phone<>?':''),params=keep?[name,keep]:[name];
+      const {changes}=await s.run('DELETE FROM campaign_grants'+where,params);
+      await s.run('DELETE FROM crm_progress'+where,params);
+      return changed(changes);
+    }),
+    // Removing a grant also removes its labels and assigned customers. Their
+    // progress (stage, campaign code) is kept for the next assignment (crm_progress).
     revoke:(name,phone,userId)=>db.use(async s=>changed((await s.run('DELETE FROM campaign_grants WHERE session=? AND campaign_phone=? AND user_id=?',[name,phone,userId])).changes)),
     contact:(name,phone,method,id,body,actor=null)=>db.transaction(async s=>{
       if(body.username!==undefined && typeof body.username!=='string')throw fail(400,'Choose a user');
@@ -137,15 +146,25 @@ export function campaignStore(db){
       const old=/^[1-9]\d{0,15}$/.test(id) && await s.get(`SELECT c.ID,c.grant_id,c.phone_number,u.USER_NAME FROM campaign_contacts c
         JOIN campaign_grants g ON g.ID=c.grant_id JOIN users u ON u.ID=g.user_id WHERE c.ID=? AND g.session=? AND g.campaign_phone=?`,[Number(id),name,phone]);
       if(!old)throw fail(404,'Assignment no longer exists');
+      // The client's progress is kept for its next assignment on this number (crm_progress).
       if(method==='DELETE'){await s.run('DELETE FROM campaign_contacts WHERE ID=?',[old.ID]);changed();return;}
       const grant=body.username===undefined?old.grant_id:await regularGrant(s,name,phone,body.username);
       const number=body.phoneNumber??old.phone_number;
       // Any change is a fresh assignment by this admin.
       const at=now();
-      try{await s.run('UPDATE campaign_contacts SET grant_id=?,phone_number=?,assigned_at=?,assigned_by=? WHERE ID=?',[grant,number,at,actor,old.ID]);}
-      catch(error){if(unique(error))throw fail(409,'Customer is already assigned to this user');throw error;}
+      // Given to another user, the row moves, and the client's progress (crm.js) with it.
+      // Changed to another customer, it is a different client: the old one's progress is
+      // filed and the new one's taken back (crm_progress), so the row is replaced (same ID).
+      const row=old.ID;
+      try{
+        if(number===old.phone_number)await s.run('UPDATE campaign_contacts SET grant_id=?,assigned_at=?,assigned_by=? WHERE ID=?',[grant,at,actor,old.ID]);
+        else{
+          await s.run('DELETE FROM campaign_contacts WHERE ID=?',[old.ID]);
+          await s.run('INSERT INTO campaign_contacts(ID,grant_id,phone_number,assigned_at,assigned_by) VALUES(?,?,?,?,?)',[old.ID,grant,number,at,actor]);
+        }
+      }catch(error){if(unique(error))throw fail(409,'Customer is already assigned to this user');throw error;}
       changed();
-      return {id:old.ID,phoneNumber:number,username:body.username??old.USER_NAME,assignedAt:at};
+      return {id:row,phoneNumber:number,username:body.username??old.USER_NAME,assignedAt:at};
     })
   };
 }

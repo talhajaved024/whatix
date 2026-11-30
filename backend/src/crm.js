@@ -9,8 +9,12 @@ import {Router} from 'express';
 // the people in their realm (viewer.people), on the numbers they may open.
 // - A campaign code is a label admins add for their realm (the Add Campaign
 //   tab). A client can be filed under one code, and the dashboard filtered by it.
+// - Progress outlives the assignment: when a client is unassigned or the user
+//   loses the number, its stage and code are kept (crm_progress) and return
+//   when that client is assigned on that number again. Reminders stay too.
+//   Everything goes only when the number itself leaves Whatix.
 // Tables: campaign_contacts.stage/stage_at/crm_campaign_id, reminders,
-// crm_campaigns (sqlite.js, versions 10 and 11).
+// crm_campaigns, crm_progress (sqlite.js, versions 10 to 12).
 export const STAGES=['new','interested','closed','waste'];
 const ACTIONS=['call','message','other'];
 const fail=(status,message)=>Object.assign(Error(message),{status});
@@ -70,7 +74,10 @@ export function crmStore(db){
       [r.session,r.phoneNumber,r.clientDetails,r.action,r.note,r.dueDate,r.dueTime,+r.done,+r.seen,id])),
     removeReminder:id=>db.use(s=>s.run('DELETE FROM reminders WHERE ID=?',[id])),
     // A WhatsApp number left Whatix: the reminders written about its clients go with it.
-    forgetNumber:session=>db.use(s=>s.run('DELETE FROM reminders WHERE session=?',[session]))
+    forgetNumber:session=>db.use(async s=>{
+      await s.run('DELETE FROM reminders WHERE session=?',[session]);
+      await s.run('DELETE FROM crm_progress WHERE session=?',[session]);
+    })
   };
 }
 

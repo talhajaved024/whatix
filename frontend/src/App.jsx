@@ -31,6 +31,7 @@ import Dropdown from "./components/Dropdown.jsx";
 import AssignedList from "./components/AssignedList.jsx";
 import WaitingAlerts, {noticeSubject} from "./components/WaitingAlerts.jsx";
 import {openReminder, useDueReminders} from "./crm.js";
+import {openTask, useNewTasks} from "./tasks.js";
 const ManageLabels = lazyComponent(() => import("./components/ManageLabels.jsx"));
 import { lazyComponent } from "./lazy.js";
 import { applyHistoryChange, chatDeletionTimes, cleanSavedHistory, loadHistory, save, saveViewed } from "./history.js";
@@ -583,6 +584,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const deletion=useMessageDeletion(merged,view,!!panel);
   // Calendar reminders that have come due, for the bell.
   const reminders=useDueReminders();
+  // Tasks an admin gave this user that they have not opened yet, for the bell.
+  const newTasks=useNewTasks();
   const [deleteTarget,setDeleteTarget]=useState(null);
   const personalTimes=useMemo(()=>chatDeletionTimes({chats:personalChats},contacts),[personalChats,contacts]);
   const threads = useMemo(() => {
@@ -934,6 +937,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     <header className="mast"><div className="brand"><img className="logo" src="/whatix.svg" alt=""/>Whatix!</div>{nav}<div className="mast-end">{role !== "user" && <SessionPill name={sessionName} number={sessionLine}/>}<WaitingAlerts alerts={waiting} onDismiss={id => setWaiting(previous => previous.filter(item => item.id !== id))}
       onOpen={alert => { onShowChat?.(); openChat(alert.openKey); markAttended(alert.chatId).catch(() => {}); }}
       assignmentAlerts={bellAssignments} onDismissAssignment={dismissAssignment}
+      taskAlerts={newTasks.alerts} onDismissTask={newTasks.dismiss} onOpenTask={task => { newTasks.dismiss(task.id); openTask(task); }}
       reminderAlerts={reminders.alerts} onDismissReminder={reminders.dismiss} onOpenReminder={reminder => { reminders.dismiss(reminder.id); openReminder(reminder); }}
       onOpenAssignment={notice => {
         dismissAssignment(notice.id);

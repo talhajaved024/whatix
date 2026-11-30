@@ -48,11 +48,14 @@ export async function realmStore(db,{onMoved}={}){
     if(!await s.get('SELECT 1 FROM users WHERE ID=? AND REALM=ID AND IS_ADMIN=1',[realm]))throw fail(422,'WhatsApp numbers can only be allotted to an Outsider.');
     if(!held)await s.run('INSERT INTO realm_numbers(session,realm,allotted_at) VALUES(?,?,?)',[session,realm,now()]);
     await clearOthers(s,session,realm);
+    // Newly theirs: the client progress the previous realm left on it does not follow.
+    if(!held)await s.run('DELETE FROM crm_progress WHERE session=?',[session]);
   }
   // Inside a transaction: the number goes back to HOME, and the realm's people lose it.
   async function releaseIn(s,session){
     await s.run('DELETE FROM realm_numbers WHERE session=?',[session]);
     await clearOthers(s,session,HOME);
+    await s.run('DELETE FROM crm_progress WHERE session=?',[session]);
   }
   // Inside a transaction: the numbers one admin may open become exactly `sessions`.
   // Each must belong to the admin's own realm.

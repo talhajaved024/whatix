@@ -33,6 +33,9 @@ const icons = {
   chart: "M4 20V4 M4 20h16 M8 16v-5 M12 16V8 M16 16v-3",
   board: "M3 4h18v16H3z M9 4v16 M15 4v16 M5.5 8h1 M11.5 8h1 M11.5 12h1 M17.5 8h1",
   calendar: "M4 6h16v15H4z M4 10h16 M8 3v5 M16 3v5 M8 14h2 M14 14h2 M8 17.5h2",
+  tasks: "M4 6.5l1.5 1.5L8 5 M4 12.5l1.5 1.5L8 11 M4 18.5l1.5 1.5L8 17 M11 6.5h9 M11 12.5h9 M11 18.5h9",
+  flag: "M6 21V4 M6 5h11l-2.2 3.5L17 12H6",
+  list: "M4 6h1 M4 12h1 M4 18h1 M9 6h11 M9 12h11 M9 18h11",
 };
 export default function Icon({name,size=21}) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={icons[name]} /></svg>;

@@ -253,3 +253,5 @@
 .crm-code{display:inline-block;padding:3px 10px;border-radius:8px;font-weight:700;letter-spacing:.3px;color:#174d3d;background:#d3f0de}
 .crm-by{color:#6a7f75}
 @media(max-width:680px){.crm-campaign-form{grid-template-columns:1fr}}
+/* The chat composer styles every bare <form>; a dialog form is plain. */
+.crm-dialog>form{border:0;padding:0;background:none}

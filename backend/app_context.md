@@ -50,6 +50,10 @@ For a VPS cutover, stop the old Whatix backend before taking the final copy of `
 | 6 | `RECEIVED_SESSION` and `RECEIVED_BY` on `"offline requirements"`: which of our numbers received the requirement (session name and its phone at the time), with an index. |
 | 7 | `MUST_CHANGE_PASSWORD` on `users` (0 or 1, default 0): the account must choose its own password at the next sign-in. Existing accounts keep 0. |
 | 9 | Numbers allotted to admins: `admin_numbers (user_id, session, allotted_at)`. `REALM` on `"offline requirements"`: the realm a requirement belongs to (existing rows get the realm of the number that received them). |
+| 11 | Campaign codes: the `crm_campaigns (ID, realm, code, description, created_by, created_at)` table, unique per realm, and `crm_campaign_id` on `campaign_contacts`. A reassigned client keeps its code; deleting an Outsider removes their realm's codes. |
+| 12 | Client progress outlives the assignment: the `crm_progress (session, campaign_phone, phone_number, stage, stage_at, crm_campaign_id, saved_at)` table and three triggers. `crm_keep_contact` and `crm_keep_grant` file a client's stage and code when its assignment or the user's grant is deleted; `crm_restore_contact` gives them to the next assignment of that customer on that number and removes the filed row. |
+| 13 | Tasks: `tasks (ID, realm, title, description, status, priority, due_date, assignee_id, created_by, created_at, updated_at, done_at, checklist, seen)` and `task_comments (ID, task_id, user_id, body, created_at)`. `checklist` is a JSON list of `{id,text,done}`. A task is deleted with its assignee's account. |
+| 10 | Client progress and reminders: `stage` and `stage_at` on `campaign_contacts`; the `reminders` table (see "Client progress and reminders"). |
 | 8 | Realms: `REALM` on `users` (0 for the super user's own organisation, otherwise the ID of the Outsider who owns the realm) and the table `realm_numbers (session, realm, allotted_at)`. Existing accounts and numbers stay in realm 0. See [Outsiders and realms](#outsiders-and-realms). |
 
 Before upgrading an existing file, the backend writes a consistent copy beside it with `VACUUM INTO`, named `whatix.db.pre-v<N>-<time>.bak`. A database newer than this code refuses to start. On the VPS, `deploy/backup.sh` (run nightly at 02:30 by `whatix-backup.timer`) takes an integrity-checked online copy of the database, compresses it, can encrypt it with `age` and copy it off the server, and prunes old copies (14 days by default). It can also back up the WAHA session volume so paired numbers survive a rebuild. Settings go in `/etc/whatix-backup.env`.
@@ -98,7 +102,7 @@ Everything below follows from that rule: an admin's number lists, inbox routes, 
 | --- | --- |
 | Chats and every `/api/inboxes/:name/…` route | 403 "This WhatsApp number is not available to you" outside the number's realm, before any other check. An Outsider and their users therefore get 403 on the main number's unprefixed API. Open SSE streams end at the next event after a number changes realm. |
 | Number lists | `GET /api/my-campaigns`, `GET /api/admin/whatsapp-numbers` and `/api/history-accounts` list the caller's realm only. |
-| Users | `GET /api/admin/users` lists the caller's realm. Accounts of another realm answer 404 to GET, PATCH, DELETE and ban. New accounts join the realm of whoever registers them. The owner registers admins (an Outsider's are Sub-Admins), changes usernames and admin status, and manages every account of the realm. Any other admin, a Sub-Admin included, registers and manages regular users only. For the owner, each admin's profile and grid row carry `numbers:[{session,status,phone}]`. |
+| Users | `GET /api/admin/users` lists the caller's realm. Accounts of another realm answer 404 to GET, PATCH, DELETE and ban. New accounts join the realm of whoever registers them. The owner registers admins (an Outsider's are Sub-Admins), changes usernames and admin status, and manages every account of the realm. The Super Admin manages each Outsider (update, ban, delete, numbers), but not the Sub-Admins and users an Outsider created: he sees them in the Outsiders list and their profiles, and every change to them (update, ban, end session, delete, numbers) is refused with 403 (`canManageAccount`). Banning or deleting the Outsider still suspends or erases the whole realm. Any other admin, a Sub-Admin included, registers and manages regular users only. For the owner, each admin's profile and grid row carry `numbers:[{session,status,phone}]`. |
 | Assign WA Num / Assign Contacts | A number can be granted only to users of its own realm (422 otherwise). |
 | Whatix AI requirements | A requirement belongs to the realm it was entered in (`REALM`), whatever later happens to the number. The owner sees all of the realm's; any other admin only those received by a number allotted to them (rows without a session count as the main number's). Others answer 404. |
 | Team chat | Same realm only, with one link across: the super user and an Outsider can message each other. The super user cannot message an Outsider's users or Sub-Admins. |
@@ -567,3 +571,47 @@ A subsequent live check traced label and history HTTP 502 responses to an outdat
 ## Maintaining this document
 
 Update the affected sections alongside changes to backend behavior, permissions, configuration, storage, API contracts, and test coverage. Distinguish mock tests from live checks and keep credentials and message contents out of examples.
+
+## Client progress and reminders (Dashboard, Kanban, Calendar)
+
+`backend/src/crm.js`, mounted at `/api/crm` (global routes, not per inbox). Schema version 10 (`crmSchema`).
+
+- A **client** is an assigned customer, a `campaign_contacts` row. It carries `stage` (`new`, `interested`, `closed`, `waste`; `new` by default) and `stage_at`. A client moved to another user from the chat list (`reassign`) keeps its stage. **Progress outlives the assignment.** When a client is unassigned (Assign Contacts, the chat's assignee menu) or the user loses the number (grant revoked, account deleted), the stage and campaign code are filed in `crm_progress` under the session, its phone and the customer, by database triggers, so every path is covered. A client never moved from New and under no code files nothing. While filed, the progress is invisible: it is on nobody's board and in no dashboard count. The next assignment of that customer on that number, to the same user or another, takes it back (a code only when it belongs to the new holder's realm). A client given to another user (the chat's assignee menu, or editing the user in Assign Contacts, as when two users' clients are swapped) carries its stage and code. Editing an assignment to a different customer replaces the row, so the old customer's progress is filed and not handed to the new one. Reminders are not touched by any of this: they stay with the user who wrote them. All of it is erased only when the number itself leaves Whatix or is paired to another phone (`campaigns.retire`, `crm.forgetNumber`), or changes realm (`realms.js`).
+- A **reminder** (`reminders` table) is one user's own sticky note for a date: `phone_number` (optional client), `client_details`, `action` (`call`, `message`, `other`), `note`, `due_date` (`YYYY-MM-DD`), `due_time` (`HH:MM`, optional), `done`, `seen`. When the client number is one of the user's own clients, `session` records that client's WhatsApp number, and the reminder is erased when that number leaves Whatix (`crm.forgetNumber`, called from the number-retirement `forget`). Reminders go with their account (`ON DELETE CASCADE`), so deleting an Outsider removes the realm's reminders too.
+- **Who sees what** (`viewer` in `server.js`): a regular user works with their own clients and reminders; `?user=` is ignored for them. An admin (Super Admin, Admin, Outsider, Sub-Admin) sees the people of their own realm that the Users tab shows them (so a Sub-Admin never sees the Outsider's, and no admin sees the Super Admin's), limited to clients on WhatsApp numbers they may open. `?user=ID` narrows to one person; an ID outside that set is 400. Nothing crosses realms: another realm's client or reminder answers 404.
+
+| Endpoint | Contract |
+|---|---|
+| `GET /api/crm/clients[?user=ID][&campaign=ID\|none]` | `{clients:[{id,phoneNumber,stage,stageAt,assignedAt,session,campaignPhone,userId,username,name,campaignId,campaignCode}],users?}`. `campaign` keeps the clients filed under that code (`none`: under no code). `users` (admins only) are the regular users for the filter. |
+| `GET /api/crm/summary[?user=ID][&campaign=ID\|none]` | `{totals:{total,new,interested,closed,waste},byUser:[{userId,username,name,...counts}],byNumber:[{session,phone,...counts}],users?}`, largest first. |
+| `PATCH /api/crm/clients/:id` | Body `{stage}` and/or `{campaignId}` (a campaign code of the caller's realm, or null for none). The client's own user, or an admin who may see it. Returns `{id,stage,stageAt,campaignId,campaignCode}`; 400 for an unknown stage, 422 for a code that does not exist in this realm, 404 when the client is not theirs. |
+| `GET /api/crm/campaigns` | `{campaigns:[{id,code,description,createdAt,createdBy,clients}]}`: the campaign codes of the caller's realm, for everyone in it. |
+| `POST /api/crm/campaigns` | Admins only. Body `{code,description?}`; the code is up to 40 letters, digits, spaces or `. _ - / #`, unique in the realm whatever the case (409). Returns the new code (201). |
+| `DELETE /api/crm/campaigns/:id` | Admins only. Removes the code; its clients stay and are under no campaign (`ON DELETE SET NULL`). 404 for another realm's code. |
+| `GET /api/crm/reminders?from=&to=[&user=ID]` | Reminders due in the range (at most 100 days), each with `mine`; `users` for admins (everyone they may see, admins included). |
+| `POST /api/crm/reminders`, `PATCH /api/crm/reminders/:id`, `DELETE /api/crm/reminders/:id` | The owner only (an admin reads other people's but cannot change them; 404). A reminder needs a `dueDate` and at least one of client number, client details or note. Changing the date or time, or reopening a done reminder, clears `seen` so it is announced again. |
+| `GET /api/crm/reminders/due?at=YYYY-MM-DDTHH:MM` | The caller's own reminders that have come due on their own clock (`at` must be within 36 hours of the server's) and are neither done nor seen: what the notification bell shows. |
+| `POST /api/crm/reminders/:id/seen` | Marks it looked at (opened or dismissed in the bell). It stays on the calendar. |
+
+Tests: `backend/tests/crm.test.js`.
+
+## Tasks
+
+`backend/src/tasks.js`, mounted at `/api/tasks` (global routes, not per inbox). Schema version 13 (`taskSchema`). It uses the same `viewer` as the client records (`recordViewer` in `src/server.js`).
+
+- An **admin** (the Super Admin, an admin, an Outsider, a Sub-Admin) creates, edits and deletes tasks for the **regular users** of their own realm, and sees the tasks of the regular users they may see. A **regular user** sees only the tasks assigned to them.
+- A task has a title, description, status (`todo`, `in_progress`, `done`), priority (`urgent`, `high`, `normal`, `low`), optional due date (`YYYY-MM-DD`), an assignee, a checklist and comments. `done_at` is set while the status is `done`.
+- `seen` is whether the assignee has looked at the task. It is cleared when the task is given to someone else. Unseen tasks that are not done show in the assignee's notification bell.
+
+| Request | Who | Notes |
+|---|---|---|
+| `GET /api/tasks[?user=ID]` | everyone | `{tasks, users}`; `users` (the regular users of the realm) and `?user` are for admins. Each task carries `assignee {id, username, name}`, `createdBy`, `checklist`, `comments` (a count) and `seen`. |
+| `POST /api/tasks` | admins | `{title, assigneeId, description?, priority?, dueDate?, status?, checklist?:[{text, done?}]}`. 422 when the assignee is not a regular user of the realm. |
+| `GET /api/tasks/:id` | whoever sees it | The task with `thread:[{id, body, createdAt, author, mine}]`. 404 otherwise. |
+| `PATCH /api/tasks/:id` | whoever sees it | An admin sends any field. The assignee may send only `status` and `check:{id, done}` (one checklist item); anything else is 403. |
+| `DELETE /api/tasks/:id` | admins | Removes the task with its comments. |
+| `POST /api/tasks/:id/comments` | whoever sees it | `{body}` up to 2000 characters. |
+| `GET /api/tasks/unseen` | everyone | The bell: this user's tasks not looked at yet (empty for admins). |
+| `POST /api/tasks/seen` | everyone | `{id}` marks one of this user's tasks as looked at; without `id`, all of them. |
+
+Tests: `tests/tasks.test.js`.

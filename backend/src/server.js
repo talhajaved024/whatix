@@ -25,6 +25,7 @@ import { teamChat } from './team-chat.js';
 import { openWhatix } from './whatix.js';
 import { realmStore, HOME } from './realms.js';
 import { crmRoutes, crmStore } from './crm.js';
+import { taskRoutes, taskStore } from './tasks.js';
 import { accountStore } from './accounts.js';
 import { records, replyMarkers } from './sqlite.js';
 import { assignmentStore } from './assigned-numbers.js';
@@ -840,12 +841,16 @@ app.route('/api/admin/users/:id')
   });
 function canManageAccount(actor,target){
   const role=roleOf(actor);
-  // The Super Admin manages every account, and an Outsider everyone in their own
-  // realm. Any other admin (a Sub-Admin too) manages only the regular users of
-  // their realm.
-  const sameRealm=(target.realm??HOME)===realmOf(actor);
+  // The Super Admin manages everyone in his own organisation and each Outsider,
+  // but not the people an Outsider created: those are the Outsider's alone to
+  // update, ban or delete (banning or deleting the Outsider still takes the
+  // whole realm with them). An Outsider manages everyone in their own realm.
+  // Any other admin (a Sub-Admin too) manages only the regular users of their
+  // realm. target: an account, or a live session (which carries userId).
+  const realm=target.realm??HOME,sameRealm=realm===realmOf(actor);
+  const headsRealm=realm!==HOME && realm===(target.id??target.userId);
   return actor!==target.username && target.username!==USERNAME &&
-    (role==='super_user' || (role==='admin' && sameRealm && (!target.isAdmin || isOwner(actor))));
+    (role==='super_user'?realm===HOME || headsRealm:role==='admin' && sameRealm && (!target.isAdmin || isOwner(actor)));
 }
 app.post('/api/admin/users/:id/ban',protectedRoute,adminAccess,async(req,res)=>{
   const {banLogin}=req.body || {};
@@ -1078,12 +1083,16 @@ app.put('/api/contact-aliases/:phone',protectedRoute,async(req,res)=>{
 // Dashboard, Kanban and Calendar (crm.js). A regular user works with their own
 // clients and reminders. An admin sees those of the people of their realm that
 // the Users tab shows them, on the WhatsApp numbers they may open.
-app.use('/api/crm',protectedRoute,crmRoutes({store:crm,async viewer(req){
+// Who is asking, for the client records (crm.js) and the tasks (tasks.js):
+// people is, for an admin, the accounts of their realm they may see.
+async function recordViewer(req){
   const actor=req.auth.sub,admin=roleOf(actor)!=='user',realm=realmOf(actor);
   const people=!admin?[]:(await accounts.list()).filter(account=>account.realm===realm && visibleAccount(actor,account))
     .map(({id,name,username,isAdmin})=>({id,name,username,isAdmin}));
   return {id:req.userId,admin,realm,people,opens:session=>canOpen(actor,session)};
-}}));
+}
+app.use('/api/crm',protectedRoute,crmRoutes({store:crm,viewer:recordViewer}));
+app.use('/api/tasks',protectedRoute,taskRoutes({store:taskStore(db),viewer:recordViewer}));
 app.get('/api/my-campaigns',protectedRoute,async(req,res)=>{
   try{
     // Everyone is limited to the numbers of their own realm.

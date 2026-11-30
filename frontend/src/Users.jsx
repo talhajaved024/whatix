@@ -141,9 +141,10 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
    <thead><tr><th scope="col">User</th><th scope="col">Status</th><th scope="col">Phone</th><th scope="col">Created</th><th scope="col">Last IP</th><th scope="col">Ban login</th><th scope="col"><span className="idle-sr">Actions</span></th></tr></thead>
    <tbody>{users.flatMap(g=>[g,...(outsiders&&!(folded.has(g.id)&&!query)?g.members??[]:[]).map(m=>({...m,parent:g}))]).map(u=>{
     const child=!!u.parent,group=outsiders&&u.isOutsider,open=group&&!(folded.has(u.id)&&!query),people=u.members?.length??0;
-    const on=u.sessionId!=null,showControls=!u.isSuperUser&&u.username!==signedInUsername,managed=owner||!u.isAdmin;
+    // The people an Outsider created are that Outsider's to manage: the Super Admin only views them.
+    const on=u.sessionId!=null,showControls=!u.isSuperUser&&u.username!==signedInUsername,theirs=superUser&&u.realm>0&&!u.isOutsider,managed=!theirs&&(owner||!u.isAdmin);
     // An admin inside an Outsider's realm is that Outsider's Sub-Admin.
-    const subAdmin=u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&u.realm>0,chief=u.realm>0?'their admin':'the Super Admin';
+    const subAdmin=u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&u.realm>0,chief=theirs?'their Outsider':u.realm>0?'their admin':'the Super Admin';
     return <tr key={u.id} className={[(u.banLogin||u.realmBanned)&&'um-banned',group&&'um-realm-head',child&&'um-child'].filter(Boolean).join(' ')||undefined}>
     <th scope="row"><div className="admin-user">
      {group&&<button type="button" className="um-fold" aria-expanded={open} disabled={!people||!!query} onClick={()=>fold(u.id)}
@@ -160,14 +161,14 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
     <td data-label="Phone" className="um-mono">{show(u.phoneNumber)}</td>
     <td data-label="Created">{date(u.dateCreated)}</td>
     <td data-label="Last IP" className="um-mono">{show(u.userIp)}</td>
-    <td data-label="Ban login">{showControls?<label className="um-switch" title={managed?undefined:'Only '+chief+' can change an admin’s login access.'}><input type="checkbox" checked={!!u.banLogin} disabled={!managed||saving.has(u.id)} onChange={e=>toggleBan(u,e.target.checked)}
+    <td data-label="Ban login">{showControls?<label className="um-switch" title={managed?undefined:'Only '+chief+' can change '+(theirs?'this user':'an admin')+'’s login access.'}><input type="checkbox" checked={!!u.banLogin} disabled={!managed||saving.has(u.id)} onChange={e=>toggleBan(u,e.target.checked)}
       aria-label={`Ban login for ${u.username}`}/><span aria-hidden="true"/>{saving.has(u.id)&&<small>Saving…</small>}</label>:u.banLogin?'Yes':'No'}</td>
     <td data-label="Actions"><span className="row-actions">
      {/* Update: the super user for anyone, an admin for regular users only. Otherwise the read-only view. */}
      {showControls&&managed
       ?<button type="button" className="row-icon" title="Edit user" aria-label={`Edit ${u.username}`} onClick={()=>setSelected(u.id)}><Icon name="edit" size={17}/></button>
       :<button type="button" className="row-icon" title="View profile" aria-label={`View profile for ${u.username}`} onClick={()=>setSelected(u.id)}><Icon name="eye" size={17}/></button>}
-     {showControls&&on&&<button type="button" className="row-icon danger" disabled={!managed} title={managed?'End session':'Only '+chief+' can end an admin’s session.'} onClick={()=>openEnd(u)} aria-label={`End ${u.username}'s session`}><Icon name="logout" size={17}/></button>}
+     {showControls&&on&&<button type="button" className="row-icon danger" disabled={!managed} title={managed?'End session':'Only '+chief+' can end '+(theirs?'this user':'an admin')+'’s session.'} onClick={()=>openEnd(u)} aria-label={`End ${u.username}'s session`}><Icon name="logout" size={17}/></button>}
      {showControls&&managed&&<button type="button" className="row-icon danger" title="Delete user" aria-label={`Delete ${u.username}`} onClick={()=>openDelete(u)}><Icon name="trash" size={17}/></button>}
     </span></td>
    </tr>;})}</tbody>

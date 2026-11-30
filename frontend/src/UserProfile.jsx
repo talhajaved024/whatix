@@ -143,7 +143,8 @@ export default function UserProfile({accountId,handled,onClose,onUpdated,superUs
   }
  }
  // The owner of a realm (the Super Admin, an Outsider) edits its admins too; other admins only regular users.
- const editable=profile&&profile.username!==signedInUsername&&!profile.isSuperUser&&(owner||!profile.isAdmin);
+ // The people an Outsider created are managed by that Outsider only; the Super Admin views them.
+ const editable=profile&&profile.username!==signedInUsername&&!profile.isSuperUser&&(owner||!profile.isAdmin)&&!(superUser&&profile.realm>0&&!profile.isOutsider);
  // An admin inside an Outsider's realm is that Outsider's Sub-Admin.
  const subAdmin=!!profile&&profile.isAdmin&&!profile.isSuperUser&&!profile.isOutsider&&profile.realm>0;
  const adminWord=profile?.realm>0?'Sub-Admin':'admin';

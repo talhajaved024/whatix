@@ -149,7 +149,65 @@ CREATE TABLE crm_campaigns(ID INTEGER PRIMARY KEY AUTOINCREMENT,realm INTEGER NO
 ALTER TABLE campaign_contacts ADD COLUMN crm_campaign_id INTEGER REFERENCES crm_campaigns(ID) ON DELETE SET NULL;
 CREATE INDEX campaign_contacts_crm_campaign ON campaign_contacts(crm_campaign_id);
 `;
-export const SCHEMA_VERSION=11;
+// Schema version 12: a client's progress outlives its assignment (crm.js).
+// When a customer is unassigned, or the user loses the number, the stage and
+// campaign code are kept in crm_progress under the WhatsApp number and the
+// customer; the next assignment of that customer on that number takes them
+// back. Triggers do it, so every way of removing an assignment is covered.
+// The rows go only when the number itself leaves Whatix (campaigns.js retire).
+const untouched=row=>`(${row}.stage='new' AND ${row}.stage_at IS NULL AND ${row}.crm_campaign_id IS NULL)`;
+const savedAt=`strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
+export const crmProgressSchema=`
+CREATE TABLE crm_progress(session TEXT NOT NULL,campaign_phone TEXT NOT NULL,phone_number INTEGER NOT NULL,
+ stage TEXT NOT NULL CHECK(stage IN ('new','interested','closed','waste')),stage_at TEXT,
+ crm_campaign_id INTEGER REFERENCES crm_campaigns(ID) ON DELETE SET NULL,saved_at TEXT NOT NULL,
+ PRIMARY KEY(session,campaign_phone,phone_number)) WITHOUT ROWID;
+CREATE INDEX crm_progress_campaign ON crm_progress(crm_campaign_id);
+CREATE TRIGGER crm_keep_contact BEFORE DELETE ON campaign_contacts WHEN NOT ${untouched('OLD')} BEGIN
+ INSERT OR REPLACE INTO crm_progress(session,campaign_phone,phone_number,stage,stage_at,crm_campaign_id,saved_at)
+  SELECT g.session,g.campaign_phone,OLD.phone_number,OLD.stage,OLD.stage_at,OLD.crm_campaign_id,${savedAt}
+  FROM campaign_grants g WHERE g.ID=OLD.grant_id;
+END;
+CREATE TRIGGER crm_keep_grant BEFORE DELETE ON campaign_grants BEGIN
+ INSERT OR REPLACE INTO crm_progress(session,campaign_phone,phone_number,stage,stage_at,crm_campaign_id,saved_at)
+  SELECT OLD.session,OLD.campaign_phone,c.phone_number,c.stage,c.stage_at,c.crm_campaign_id,${savedAt}
+  FROM campaign_contacts c WHERE c.grant_id=OLD.ID AND NOT ${untouched('c')};
+END;
+CREATE TRIGGER crm_restore_contact AFTER INSERT ON campaign_contacts BEGIN
+ UPDATE campaign_contacts SET
+  stage=(SELECT p.stage FROM crm_progress p JOIN campaign_grants g ON g.session=p.session AND g.campaign_phone=p.campaign_phone
+   WHERE g.ID=NEW.grant_id AND p.phone_number=NEW.phone_number),
+  stage_at=(SELECT p.stage_at FROM crm_progress p JOIN campaign_grants g ON g.session=p.session AND g.campaign_phone=p.campaign_phone
+   WHERE g.ID=NEW.grant_id AND p.phone_number=NEW.phone_number),
+  crm_campaign_id=(SELECT k.ID FROM crm_progress p JOIN campaign_grants g ON g.session=p.session AND g.campaign_phone=p.campaign_phone
+   JOIN users u ON u.ID=g.user_id JOIN crm_campaigns k ON k.ID=p.crm_campaign_id AND k.realm=u.REALM
+   WHERE g.ID=NEW.grant_id AND p.phone_number=NEW.phone_number)
+  WHERE ID=NEW.ID AND ${untouched('NEW')} AND EXISTS(SELECT 1 FROM crm_progress p JOIN campaign_grants g
+   ON g.session=p.session AND g.campaign_phone=p.campaign_phone WHERE g.ID=NEW.grant_id AND p.phone_number=NEW.phone_number);
+ DELETE FROM crm_progress WHERE phone_number=NEW.phone_number
+  AND session=(SELECT session FROM campaign_grants WHERE ID=NEW.grant_id)
+  AND campaign_phone=(SELECT campaign_phone FROM campaign_grants WHERE ID=NEW.grant_id);
+END;
+`;
+// Schema version 13: tasks (tasks.js). An admin gives a regular user of their
+// realm a task; checklist is a JSON list of {id,text,done}; seen is whether the
+// assignee has looked at it (the notification bell). task_comments is the
+// thread under a task. A task goes with its assignee's account.
+export const taskSchema=`
+CREATE TABLE tasks(ID INTEGER PRIMARY KEY AUTOINCREMENT,realm INTEGER NOT NULL DEFAULT 0 CHECK(realm>=0),
+ title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 200),description TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo','in_progress','done')),
+ priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('urgent','high','normal','low')),
+ due_date TEXT,assignee_id INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,
+ created_by INTEGER REFERENCES users(ID) ON DELETE SET NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,done_at TEXT,
+ checklist TEXT NOT NULL DEFAULT '[]',seen INTEGER NOT NULL DEFAULT 0 CHECK(seen IN (0,1)));
+CREATE INDEX tasks_assignee ON tasks(assignee_id);
+CREATE INDEX tasks_realm ON tasks(realm);
+CREATE TABLE task_comments(ID INTEGER PRIMARY KEY AUTOINCREMENT,task_id INTEGER NOT NULL REFERENCES tasks(ID) ON DELETE CASCADE,
+ user_id INTEGER REFERENCES users(ID) ON DELETE SET NULL,body TEXT NOT NULL,created_at TEXT NOT NULL);
+CREATE INDEX task_comments_task ON task_comments(task_id);
+`;
+export const SCHEMA_VERSION=13;
 
 export function records(db,namespace){
   return {

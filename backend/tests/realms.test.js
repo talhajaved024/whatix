@@ -189,7 +189,7 @@ test('an Outsider works in a realm of their own', {timeout:60000}, async t => {
   assert.deepEqual(await sessionsOf(unallotted),[]);
   assert.equal((await call(unallotted,'GET','/inboxes/second/api/second/chats/overview')).status,403);
   assert.equal((await call(sub2,'PUT','/admin/users/'+idle.id+'/numbers',{sessions:['second']})).status,403);
-  assert.equal((await call(boss,'PUT','/admin/users/'+idle.id+'/numbers',{sessions:['third']})).status,400);
+  assert.equal((await call(boss,'PUT','/admin/users/'+idle.id+'/numbers',{sessions:['third']})).status,403);   // an Outsider's people are theirs to manage
   assert.equal((await call(outsider,'PUT','/admin/users/'+idle.id+'/numbers',{sessions:['second']})).status,200);
   assert.deepEqual(await sessionsOf(unallotted),['second']);
   // A Sub-Admin manages the realm's regular users, not its admins, and makes no admins.
@@ -236,12 +236,21 @@ test('an Outsider works in a realm of their own', {timeout:60000}, async t => {
   assert.equal(suspended.banLogin || suspended.members.some(m=>m.realmBanned),false);
   Object.assign(outsider,await signIn('out1'));Object.assign(sub,await signIn('sub1'));Object.assign(sub2,await signIn('deputy'));
   // A ban of one person inside the realm stays theirs alone, whatever happens to the Outsider.
-  assert.equal((await call(boss,'POST','/admin/users/'+sub1.id+'/ban',{banLogin:true})).status,204);
+  // The people an Outsider created are the Outsider's to manage: the Super Admin
+  // sees them but cannot ban, update, sign out or delete them.
+  assert.equal((await call(boss,'POST','/admin/users/'+sub1.id+'/ban',{banLogin:true})).status,403);
+  assert.equal((await call(boss,'PATCH','/admin/users/'+sub1.id,{name:'Changed'})).status,403);
+  assert.equal((await call(boss,'DELETE','/admin/users/'+sub1.id)).status,403);
+  const live=(await call(boss,'GET','/admin/users/'+sub1.id)).body.sessionId;
+  assert.equal((await call(boss,'POST','/admin/sessions/'+live+'/end',{})).status,403);
+  assert.equal((await call(sub,'GET','/my-campaigns')).status,200);
+  assert.equal((await call(outsider,'POST','/admin/users/'+sub1.id+'/ban',{banLogin:true})).status,204);
   assert.equal((await call(boss,'PATCH','/admin/users/'+out1.id,{banLogin:true})).status,200);
   assert.equal((await call(sub2,'GET','/my-campaigns')).status,401);
   assert.equal((await call(boss,'PATCH','/admin/users/'+out1.id,{banLogin:false})).status,200);
   assert.equal(await attempt('sub1'),403);
-  assert.equal((await call(boss,'POST','/admin/users/'+sub1.id+'/ban',{banLogin:false})).status,204);
+  Object.assign(outsider,await signIn('out1'));
+  assert.equal((await call(outsider,'POST','/admin/users/'+sub1.id+'/ban',{banLogin:false})).status,204);
   Object.assign(outsider,await signIn('out1'));Object.assign(sub,await signIn('sub1'));Object.assign(sub2,await signIn('deputy'));
   assert.deepEqual(await sessionsOf(sub),['second']);
   assert.deepEqual((await call(sub,'GET','/inboxes/second/api/second/chats/overview')).body,[{id:'923009990001@c.us'}]);
