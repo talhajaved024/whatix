@@ -2,8 +2,9 @@ import {useEffect,useState} from 'react';
 import {authorizedFetch,checkSession} from './auth.js';
 import {usernameProblem} from './usernames.js';
 import Dropdown from './components/Dropdown.jsx';
-import NumberChecks,{loadOwnNumbers} from './components/NumberChecks.jsx';
-const EMPTY={name:'',username:'',password:'',phone:'',category:'user',session:'',sessions:[],banLogin:false};
+import NumberChecks,{loadOwnNumbers,outsiderChoices} from './components/NumberChecks.jsx';
+// sessions: the numbers ticked for an admin; realmSessions: those ticked for an Outsider.
+const EMPTY={name:'',username:'',password:'',phone:'',category:'user',sessions:[],realmSessions:[],banLogin:false};
 // The account types the Super Admin chooses from, and those an Outsider chooses from
 // (a Sub-Admin is an admin inside the Outsider's own realm). Other admins register regular users only.
 const USER_TYPE={value:'user',label:'Regular user',icon:'chat',description:'Chats with the customers assigned to them'};
@@ -69,14 +70,16 @@ export default function Register({id,labelledBy,onForbidden,onRegistered,superUs
     const list=Array.isArray(body?.numbers)?body.numbers:[];
     setNumbers(list);
     // A number allotted meanwhile is no longer a choice.
-    setForm(f=>list.some(n=>n.name===f.session&&!n.outsider)?f:{...f,session:''});
+    setForm(f=>({...f,realmSessions:f.realmSessions.filter(name=>list.some(n=>n.name===name&&!n.outsider&&!n.main))}));
    }catch{if(!controller.signal.aborted){setNumbers([]);setNumbersError('The WhatsApp numbers could not be loaded.');}}
   })();
   return ()=>controller.abort();
  },[outsider,numbersAttempt]);
- const numberOptions=(numbers??[]).map(n=>({value:n.name,icon:'phone',label:n.phone?'+'+n.phone:n.name,disabled:!!n.outsider,
-  description:n.outsider?'Allotted to '+(n.outsider.name||n.outsider.username):n.name+(n.status==='WORKING'?'':' · not connected')}));
+ // Numbers that cannot be chosen stay in the list, each with the reason.
+ const numberOptions=outsiderChoices(numbers);
  const freeNumbers=numberOptions.filter(o=>!o.disabled).length;
+ const otherNumbers=(numbers??[]).filter(n=>!n.main).length,mainNumber=(numbers??[]).find(n=>n.main);
+ const mainLabel=mainNumber?(mainNumber.phone?'+'+mainNumber.phone:mainNumber.name):'the main number';
  // An admin (or Sub-Admin) opens only the numbers allotted to them, here or later in their profile.
  const adminType=owner&&form.category==='admin';
  const [ownNumbers,setOwnNumbers]=useState(null);const[ownError,setOwnError]=useState('');
@@ -93,19 +96,19 @@ export default function Register({id,labelledBy,onForbidden,onRegistered,superUs
  async function submit(e){
   e.preventDefault();if(busy||availability==='taken'||availability==='checking')return;
   const {errors:found,phoneNumber}=validate(form);
-  if(outsider&&!form.session)found.session='Choose the WhatsApp number for this Outsider.';
+  if(outsider&&!form.realmSessions.length)found.session='Tick at least one WhatsApp number for this Outsider.';
   setErrors(found);
   const first=Object.keys(found).find(k=>found[k]);if(first){document.getElementById('reg-'+first)?.focus();return;}
   setBusy(true);setNote('');setError('');
   try{
    const response=await authorizedFetch('/api/admin/users',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({name:form.name.trim(),username:form.username,password:form.password,phoneNumber,banLogin:form.banLogin,
-     category:owner?form.category:'user',...(outsider?{session:form.session}:{}),...(adminType?{sessions:form.sessions}:{})})});
+     category:owner?form.category:'user',...(outsider?{sessions:form.realmSessions}:{}),...(adminType?{sessions:form.sessions}:{})})});
    if(response.status===403)return onForbidden();
    if(response.status===401)return void checkSession().catch(()=>{});
    if(response.status===201){
-    setLookup({username,status:'taken'});setForm(f=>({...f,password:'',session:'',sessions:[]}));setPeek(false);
-    setNote(outsider?`Registered ${form.username} as an Outsider with their own WhatsApp number. They appear in the Users tab under Outsiders.`
+    setLookup({username,status:'taken'});setForm(f=>({...f,password:'',sessions:[],realmSessions:[]}));setPeek(false);
+    setNote(outsider?`Registered ${form.username} as an Outsider with ${form.realmSessions.length===1?'their own WhatsApp number':form.realmSessions.length+' WhatsApp numbers of their own'}. They appear in the Users tab under Outsiders.`
      :adminType?`Registered ${form.username} as ${superUser?'an admin':'a Sub-Admin'} with ${form.sessions.length?form.sessions.length+' WhatsApp number'+(form.sessions.length===1?'':'s'):'no WhatsApp number yet (allot one in their profile)'}. They appear in the Users tab.`
      :`Registered ${form.username}. They appear in the Users tab.`);
     if(outsider)setNumbersAttempt(n=>n+1);
@@ -144,11 +147,12 @@ export default function Register({id,labelledBy,onForbidden,onRegistered,superUs
     <NumberChecks numbers={ownNumbers} value={form.sessions} disabled={busy} onChange={v=>setField('sessions',v)} label={'WhatsApp numbers for this '+adminWord}/>
     <small className="um-hint">optional · this {adminWord} sees only the numbers ticked here. You can change them later in their profile.</small>
     {ownError&&<small className="um-error">{ownError}</small>}</div>}
-   {outsider&&<div className="um-field"><span className="um-label">WhatsApp number</span>
-    <Dropdown id="reg-session" variant="field" icon="phone" label="WhatsApp number for this Outsider" value={form.session} options={numberOptions} disabled={!numbers||!freeNumbers}
-     placeholder={!numbers?'Loading numbers…':freeNumbers?'Choose a number':'No free number'} searchPlaceholder="Search numbers" onChange={v=>setField('session',v)}/>
-    <small className="um-hint">required · only this Outsider and their users will see this number’s chats</small>
-    {numbers&&!freeNumbers&&!numbersError&&<small className="um-error">Every connected number is in use. Connect another on the Add Number tab first; the main number cannot be allotted.</small>}
+   {outsider&&<div className="um-field"><span className="um-label">WhatsApp numbers</span>
+    <NumberChecks numbers={numbers&&numberOptions} value={form.realmSessions} disabled={busy} onChange={v=>{setField('realmSessions',v);setErrors(e=>e.session?{...e,session:''}:e);}} label="WhatsApp numbers for this Outsider"/>
+    <small className="um-hint">required · tick one or more. Only this Outsider and their people will see these numbers’ chats; a number belongs to one Outsider only.</small>
+    {numbers&&!freeNumbers&&!numbersError&&<small className="um-error">{otherNumbers
+      ?'Every number except the main one is already allotted to another Outsider. Connect another number on the Add Number tab, or take one back in that Outsider’s profile.'
+      :'The only number on Whatix is '+mainLabel+', your main number. It always stays with you and cannot be given to an Outsider (removing it from your admins does not change that). Connect a second number on the Add Number tab, then choose it here.'}</small>}
     {numbersError&&<small className="um-error">{numbersError} <button type="button" className="um-link" onClick={()=>setNumbersAttempt(n=>n+1)}>Retry</button></small>}
     {errors.session&&<small id="reg-session-error" className="um-error">{errors.session}</small>}</div>}
    <div className="um-checks">

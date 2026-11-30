@@ -588,7 +588,8 @@ app.get('/api/admin/username-availability',protectedRoute,adminAccess,async(req,
 });
 // category: 'user', 'admin' or 'outsider'; older callers send isAdmin instead.
 // - 'outsider' (Super Admin only) is registered together with the WhatsApp
-//   number allotted to them (session) and starts a realm of their own.
+//   numbers allotted to them (sessions: one or more; older callers send one
+//   as session) and starts a realm of their own.
 // - 'admin' is for the owner of a realm: the Super Admin registers his admins,
 //   an Outsider their Sub-Admins. sessions (optional) are the numbers allotted
 //   to the new admin; without any, they open no number yet.
@@ -608,15 +609,20 @@ app.post('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
   }
   if(outsider && roleOf(req.auth.sub)!=='super_user')return res.status(403).json({error:'Only the Super Admin can register an Outsider'});
   if(isAdmin && !isOwner(req.auth.sub))return res.status(403).json({error:'Only the Super Admin can grant admin access'});
+  const realmNumbers=!outsider?[]:Array.isArray(sessions)?sessions:session===undefined?[]:[session];
   if(outsider){
-    const problem=await allottable(session);
-    if(problem)return res.status(problem.status).json({error:problem.error});
+    if(!realmNumbers.length || realmNumbers.length>20 || new Set(realmNumbers).size!==realmNumbers.length)
+      return res.status(400).json({error:'Choose at least one WhatsApp number for this Outsider.'});
+    for(const name of realmNumbers){
+      const problem=await allottable(name);
+      if(problem)return res.status(problem.status).json({error:problem.error});
+    }
   }
   const allot=isAdmin && !outsider && sessions!==undefined;
   if(allot && !validAdminNumbers(req.auth.sub,sessions))return res.status(400).json({error:'Choose WhatsApp numbers you hold for this admin.'});
   try{
     const account=await accounts.add({username,password,name:name.trim(),phoneNumber,isAdmin,banLogin,realm:outsider?'own':realmOf(req.auth.sub)},
-      outsider?(s,created)=>realms.allotIn(s,session,created.id):allot?(s,created)=>realms.authorizeIn(s,created.id,sessions):undefined);
+      outsider?async(s,created)=>{for(const name of realmNumbers)await realms.allotIn(s,name,created.id);}:allot?(s,created)=>realms.authorizeIn(s,created.id,sessions):undefined);
     if(outsider || allot){await realms.refresh();campaignStoreDb.touch();}
     if(!account)return res.status(409).json({error:'Username already in use'});
     res.status(201).json({...userProfile(account),role:account.isAdmin?'admin':'user'});
@@ -630,10 +636,11 @@ app.get('/api/admin/outsider-numbers',protectedRoute,superUserOnly,async(_req,re
   try{
     const [rows,all]=await Promise.all([directory(),accounts.list()]);
     const owners=new Map(all.map(account=>[account.id,account]));
-    res.json({numbers:rows.filter(row=>row.name!==SESSION).map(row=>{
+    // The main number is listed too (main:true) so the screen can say why it is not a choice.
+    res.json({numbers:rows.map(row=>{
       const owner=owners.get(realms.of(row.name));
-      return {name:row.name,status:row.status,phone:campaignPhone(row),outsider:owner?{id:owner.id,username:owner.username,name:owner.name}:null};
-    })});
+      return {name:row.name,status:row.status,phone:campaignPhone(row),main:row.name===SESSION,outsider:owner?{id:owner.id,username:owner.username,name:owner.name}:null};
+    }).sort((a,b)=>a.main-b.main)});
   }catch{res.status(502).json({error:'Could not load WhatsApp numbers'});}
 });
 // The numbers an owner may allot to one of their admins: a list of numbers the owner holds.

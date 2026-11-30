@@ -1,17 +1,17 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {authorizedFetch,currentUser} from './auth.js';
-import NumberChecks,{loadOwnNumbers} from './components/NumberChecks.jsx';
+import NumberChecks,{loadOwnNumbers,outsiderChoices} from './components/NumberChecks.jsx';
 import ContactAvatar from './components/ContactAvatar.jsx';
 import {usernameProblem} from './usernames.js';
-import Dropdown from './components/Dropdown.jsx';
 
-// Super Admin only: the WhatsApp number allotted to an Outsider. Changing it gives the old
-// number back to the Super Admin's own organisation, and the Outsider's users lose it.
+// Super Admin only: the WhatsApp numbers allotted to an Outsider (one or several). A number
+// unticked here goes back to the Super Admin's own organisation, and the Outsider's people lose it.
 function OutsiderNumber({profile,url,handled,onSaved}){
- const held=profile.numbers?.[0]?.session??'';
- const [numbers,setNumbers]=useState(null),[choice,setChoice]=useState(held);
+ const heldList=(profile.numbers??[]).map(n=>n.session);
+ const held=heldList.slice().sort().join('|');
+ const [numbers,setNumbers]=useState(null),[choice,setChoice]=useState(heldList);
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[note,setNote]=useState('');
- useEffect(()=>{setChoice(held);},[held]);
+ useEffect(()=>{setChoice(held?held.split('|'):[]);},[held]);
  useEffect(()=>{
   const controller=new AbortController();
   (async()=>{
@@ -25,13 +25,11 @@ function OutsiderNumber({profile,url,handled,onSaved}){
   })();
   return ()=>controller.abort();
  },[handled,held]);
- const options=(numbers??[]).map(n=>{
-  const other=n.outsider&&n.outsider.id!==profile.id;
-  return {value:n.name,icon:'phone',label:n.phone?'+'+n.phone:n.name,disabled:!!other,
-   description:other?'Allotted to '+(n.outsider.name||n.outsider.username):n.name+(n.status==='WORKING'?'':' · not connected')};
- });
- // A number that has since left Whatix still shows as theirs until it is replaced.
- if(held&&numbers&&!options.some(o=>o.value===held))options.unshift({value:held,icon:'phone',label:held,description:'no longer on Whatix'});
+ // A number that has since left Whatix still shows as theirs until it is unticked.
+ const options=numbers&&[...heldList.filter(name=>!numbers.some(n=>n.name===name)).map(name=>({name,phone:null,status:'MISSING',note:'no longer on Whatix'})),
+  ...outsiderChoices(numbers,profile.id)];
+ const changed=choice.slice().sort().join('|')!==held;
+ const removed=heldList.filter(name=>!choice.includes(name)).length;
  async function save(sessions){
   setBusy(true);setError('');setNote('');
   try{
@@ -39,18 +37,17 @@ function OutsiderNumber({profile,url,handled,onSaved}){
    if(handled(response))return;
    const body=await response.json().catch(()=>null);
    if(!response.ok)throw new Error(typeof body?.error==='string'?body.error:'The number could not be saved (HTTP '+response.status+').');
-   onSaved(body);setNote(sessions.length?'WhatsApp number allotted.':'WhatsApp number removed.');
+   onSaved(body);setNote(sessions.length?'WhatsApp numbers saved.':'This Outsider now has no WhatsApp number.');
   }catch(err){setError(err instanceof TypeError?'Could not reach the server. Check your connection and try again.':err.message);}
   finally{setBusy(false);}
  }
  return <section className="um-numbers" aria-labelledby="outsider-number-title">
-  <h2 id="outsider-number-title">WhatsApp number</h2>
-  <p>Only this Outsider and the people they create see this number’s chats. {profile.realmUsers?`They have ${profile.realmUsers} user${profile.realmUsers===1?'':'s'}. `:''}Changing or removing the number returns it to you and erases what their realm kept on it: who held it, the customers assigned on it and its saved chat data.</p>
+  <h2 id="outsider-number-title">WhatsApp numbers</h2>
+  <p>Only this Outsider and the people they create see the chats of the numbers ticked here; the Outsider shares them among their own Sub-Admins and users. {profile.realmUsers?`They have ${profile.realmUsers} user${profile.realmUsers===1?'':'s'}. `:''}A number belongs to one Outsider only. Unticking one returns it to you and erases what their realm kept on it: who held it, the customers assigned on it and its saved chat data.</p>
+  <NumberChecks numbers={options} value={choice} disabled={busy} onChange={setChoice} label="WhatsApp numbers for this Outsider"/>
   <div className="um-numbers-row">
-   <Dropdown variant="field" icon="phone" label="WhatsApp number for this Outsider" value={choice} options={options} disabled={busy||!numbers}
-    placeholder={numbers?'No number allotted':'Loading numbers…'} searchPlaceholder="Search numbers" onChange={setChoice}/>
-   <button type="button" className="um-primary" disabled={busy||!choice||choice===held} onClick={()=>save([choice])}>{busy?'Saving…':'Allot number'}</button>
-   {held&&<button type="button" className="admin-end" disabled={busy} onClick={()=>save([])}>Remove number</button>}
+   <button type="button" className="um-primary" disabled={busy||!changed||!numbers} onClick={()=>save(choice)}>{busy?'Saving…':'Save numbers'}</button>
+   {changed&&removed>0&&<small className="um-error">{removed===1?'1 number':removed+' numbers'} will be taken away and its realm data erased.</small>}
   </div>
   {error&&<div role="alert" className="admin-msg error">{error}</div>}
   {note&&<div role="status" className="admin-msg">{note}</div>}

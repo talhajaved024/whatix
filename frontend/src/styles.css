@@ -531,6 +531,7 @@ main[hidden]{display:none !important}
 .um-numbers h2{margin:0;font-size:15px;color:#183a34}.um-numbers p{margin:0;font-size:13px;color:#6a7f75}
 .um-number-checks{display:flex;flex-wrap:wrap;gap:8px}
 .um-number-checks label{display:inline-flex;align-items:center;gap:7px;padding:7px 12px;font-size:13px;font-weight:600;color:#2f4a40;border:1px solid #cdd8cf;border-radius:10px;background:#ffffffd9;cursor:pointer}
+.um-number-checks label.off{opacity:.6;cursor:not-allowed;background:#f1f4f2}
 .um-number-checks label.on{color:#0f5a43;border-color:#167456;background:#e3f6ea}
 .um-number-checks label:focus-within{box-shadow:0 0 0 3px #a8e9bd80}
 .um-number-checks input{width:15px;height:15px;margin:0;padding:0;accent-color:#167456}

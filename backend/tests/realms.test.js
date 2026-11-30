@@ -98,8 +98,9 @@ test('an Outsider works in a realm of their own', {timeout:60000}, async t => {
   // Only the Super Admin registers one, and only they see which numbers can be allotted.
   assert.equal((await call(hadmin,'POST','/admin/users',account('out1',{category:'outsider',session:'second'}))).status,403);
   assert.equal((await call(hadmin,'GET','/admin/outsider-numbers')).status,403);
-  assert.deepEqual((await call(boss,'GET','/admin/outsider-numbers')).body.numbers.map(n=>[n.name,n.phone,n.outsider]),
-    [['second','15550002222',null],['third','15550003333',null]]);
+  // The main number is listed last and marked, never offered.
+  assert.deepEqual((await call(boss,'GET','/admin/outsider-numbers')).body.numbers.map(n=>[n.name,n.phone,n.outsider,n.main]),
+    [['second','15550002222',null,false],['third','15550003333',null,false],['realm-main','15550001111',null,true]]);
 
   const out1=(await call(boss,'POST','/admin/users',account('out1',{category:'outsider',session:'second'}))).body;
   assert.equal(out1.isOutsider,true);
@@ -273,7 +274,32 @@ test('an Outsider works in a realm of their own', {timeout:60000}, async t => {
   // The numbers are the Super Admin's again, and still nobody else's.
   assert.deepEqual(await sessionsOf(boss),['realm-main','second','third']);
   assert.deepEqual(await sessionsOf(hadmin),['realm-main']);
-  assert.equal((await call(boss,'GET','/admin/outsider-numbers')).body.numbers.every(n=>n.outsider===null),true);
+
+  // An Outsider can be given several numbers at once; each number still belongs to one realm.
+  assert.equal((await call(boss,'POST','/admin/users',account('multi',{category:'outsider',sessions:[]}))).status,400);
+  assert.equal((await call(boss,'POST','/admin/users',account('multi',{category:'outsider',sessions:['second','realm-main']}))).status,400);
+  assert.equal((await call(boss,'POST','/admin/users',account('multi',{category:'outsider',sessions:['second','second']}))).status,400);
+  const multi=(await call(boss,'POST','/admin/users',account('multi',{category:'outsider',sessions:['second','third']}))).body;
+  assert.equal(multi.isOutsider,true);
+  await completePasswordSetup(base,'multi',password);
+  const many=await signIn('multi');
+  assert.deepEqual(await sessionsOf(many),['second','third']);
+  assert.deepEqual(await sessionsOf(boss),['realm-main']);
+  // No clash: a number one Outsider holds cannot go to another, and the whole registration fails.
+  assert.equal((await call(boss,'POST','/admin/users',account('rival',{category:'outsider',sessions:['third']}))).status,409);
+  assert.equal((await call(boss,'GET','/admin/username-availability?username=rival')).body.available,true);
+  // The Outsider shares their numbers among their own Sub-Admins, never beyond them.
+  const helper=(await call(many,'POST','/admin/users',account('helper',{category:'admin',sessions:['third']}))).body;
+  assert.equal(helper.realm,multi.id);
+  assert.equal((await call(many,'POST','/admin/users',account('helper2',{category:'admin',sessions:['realm-main']}))).status,400);
+  // Taking one of several numbers back leaves the others in place.
+  const kept=await call(boss,'PUT','/admin/users/'+multi.id+'/numbers',{sessions:['second']});
+  assert.deepEqual(kept.body.numbers.map(n=>n.session),['second']);
+  assert.deepEqual(await sessionsOf(many),['second']);
+  assert.deepEqual((await call(many,'GET','/admin/users/'+helper.id)).body.numbers,[]);   // the Sub-Admin held only the number taken back
+  assert.deepEqual(await sessionsOf(boss),['realm-main','third']);
+  assert.deepEqual((await call(boss,'GET','/admin/outsider-numbers')).body.numbers.map(n=>[n.name,n.outsider?.username??null]),
+    [['second','multi'],['third',null],['realm-main',null]]);
 });
 
 test('team chat keeps realms apart, except between the super user and an Outsider', () => {
