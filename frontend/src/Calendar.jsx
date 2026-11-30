@@ -1,6 +1,7 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import Dropdown from './components/Dropdown.jsx';
 import Icon from './components/Icon.jsx';
+import {authorizedFetch} from './auth.js';
 import {ACTIONS,actionLabel,announceReminders,crmApi,fromDate,localDate,userOptions} from './crm.js';
 import './crm.css';
 
@@ -21,16 +22,31 @@ function gridDays(month){
 const blank=date=>({phoneNumber:'',clientDetails:'',action:'call',note:'',dueDate:date,dueTime:''});
 const longDate=text=>fromDate(text).toLocaleDateString([],{weekday:'long',day:'numeric',month:'long',year:'numeric'});
 
-function ReminderDialog({draft,clients,onClose,onSaved}){
+// The client choices for a reminder: the numbers assigned to this user (for an
+// admin, the clients they can see), each under the user's own name for it when
+// they have set one. A number saved earlier that is no longer assigned stays listed.
+function clientOptions(clients,aliases,admin,current){
+  const seen=new Set(),options=[{value:'',label:'No client',description:'A reminder without a client number'}];
+  for(const c of clients){
+    const phone=String(c.phoneNumber);
+    if(seen.has(phone))continue;
+    seen.add(phone);
+    const name=aliases[phone];
+    options.push({value:phone,label:name||'+'+phone,description:[name?'+'+phone:null,admin?'assigned to '+(c.name||c.username):null].filter(Boolean).join(' · ')||undefined});
+  }
+  if(current && !seen.has(current))options.push({value:current,label:aliases[current]||'+'+current,description:(aliases[current]?'+'+current+' · ':'')+'not assigned now'});
+  return options;
+}
+function ReminderDialog({draft,clients,aliases,admin,onClose,onSaved}){
   const dialog=useRef(null);
   const [form,setForm]=useState(draft);const[saving,setSaving]=useState(false);const[error,setError]=useState('');
   useEffect(()=>{const d=dialog.current;if(d&&!d.open)d.showModal();},[]);
   const edit=(key,value)=>setForm(f=>({...f,[key]:value}));
+  const options=useMemo(()=>clientOptions(clients,aliases,admin,draft.phoneNumber),[clients,aliases,admin,draft.phoneNumber]);
   async function save(event){
     event.preventDefault();
     if(saving)return;
-    const digits=form.phoneNumber.replace(/\D/g,'');
-    if(form.phoneNumber.trim()&&(digits.length<7||digits.length>15)){setError('Enter the client number with its country code, digits only.');return;}
+    const digits=form.phoneNumber;
     setSaving(true);setError('');
     const body={phoneNumber:digits?Number(digits):null,clientDetails:form.clientDetails,action:form.action,note:form.note,dueDate:form.dueDate,dueTime:form.dueTime||null};
     try{onSaved(await crmApi(draft.id?'/reminders/'+draft.id:'/reminders',{method:draft.id?'PATCH':'POST',body}));}
@@ -44,8 +60,10 @@ function ReminderDialog({draft,clients,onClose,onSaved}){
           {ACTIONS.map(action=><label key={action.key} className={form.action===action.key?'on':undefined}>
             <input type="radio" name="crm-action" value={action.key} checked={form.action===action.key} onChange={()=>edit('action',action.key)}/>{action.label}</label>)}
         </fieldset>
-        <label>Client number<input type="tel" inputMode="numeric" list="crm-client-list" value={form.phoneNumber} placeholder="e.g. 923001234567" autoFocus onChange={e=>edit('phoneNumber',e.target.value)}/></label>
-        <datalist id="crm-client-list">{clients.map(c=><option key={c.id} value={c.phoneNumber}/>)}</datalist>
+        <div className="crm-field"><span id="crm-client-label">Client number</span>
+          <Dropdown label="Client number" value={form.phoneNumber} options={options} onChange={value=>edit('phoneNumber',value)} searchable={options.length>6}
+            searchPlaceholder="Search number or name" emptyText="No client matches" placeholder="Choose a client"/>
+          {options.length<2&&<small>{admin?'No clients are assigned yet.':'No clients are assigned to you yet. You can still write a reminder without a number.'}</small>}</div>
         <label>Client details<textarea rows={2} maxLength={500} value={form.clientDetails} placeholder="Name, what they want, where things stand" onChange={e=>edit('clientDetails',e.target.value)}/></label>
         <label>Note<textarea rows={3} maxLength={1000} value={form.note} placeholder="What to say or check" onChange={e=>edit('note',e.target.value)}/></label>
         <div className="crm-when">
@@ -68,7 +86,7 @@ export default function Calendar({id,labelledBy,admin,focus,onOpenChat}){
   const [user,setUser]=useState('');
   const [data,setData]=useState(null);const[error,setError]=useState('');
   const [draft,setDraft]=useState(null);
-  const [clients,setClients]=useState([]);
+  const [clients,setClients]=useState([]);const[aliases,setAliases]=useState({});
   const [flash,setFlash]=useState(null);
   const seq=useRef(0);
   const days=useMemo(()=>gridDays(month),[month]);
@@ -90,7 +108,13 @@ export default function Calendar({id,labelledBy,admin,focus,onOpenChat}){
     return ()=>clearInterval(poll);
   },[load]);
   // The user's clients, offered while typing a client number.
-  useEffect(()=>{crmApi('/clients').then(body=>setClients(body.clients.slice(0,500))).catch(()=>{});},[]);
+  // Reloaded whenever the form opens, with the user's own names for customers.
+  const formOpen=!!draft;
+  useEffect(()=>{
+    crmApi('/clients').then(body=>setClients(body.clients)).catch(()=>{});
+    authorizedFetch('/api/contact-aliases',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(body=>{if(body?.aliases)setAliases(body.aliases);}).catch(()=>{});
+  },[formOpen]);
+  const nameOf=phone=>aliases[String(phone)];
   // Opened from the bell: show that reminder's month and day, and point at the note.
   useEffect(()=>{
     if(!focus)return;
@@ -161,7 +185,8 @@ export default function Calendar({id,labelledBy,admin,focus,onOpenChat}){
           <button type="button" className="row-icon" title="Add a reminder on this day" aria-label={'Add a reminder on '+longDate(selected)} onClick={()=>setDraft(blank(selected))}><Icon name="plus" size={17}/></button></div>
         <div className="crm-notes">
           {notes.map((r,i)=><article key={r.id} id={'crm-note-'+r.id} className={'crm-note '+r.action+(r.done?' done':'')+(flash===r.id?' flash':'')} style={{'--tilt':(i%2?.6:-.6)+'deg'}}>
-            <header><strong>{actionLabel(r.action)}{r.phoneNumber?' +'+r.phoneNumber:''}</strong>{r.dueTime&&<time>{r.dueTime}</time>}</header>
+            <header><strong>{actionLabel(r.action)}{r.phoneNumber?' '+(nameOf(r.phoneNumber)||'+'+r.phoneNumber):''}</strong>{r.dueTime&&<time>{r.dueTime}</time>}</header>
+            {r.phoneNumber&&nameOf(r.phoneNumber)&&<p className="crm-note-number">+{r.phoneNumber}</p>}
             {r.clientDetails&&<p className="crm-note-client">{r.clientDetails}</p>}
             {r.note&&<p>{r.note}</p>}
             {!r.mine&&<small className="crm-note-owner"><Icon name="person" size={12}/>{r.name||r.username}</small>}
@@ -178,7 +203,7 @@ export default function Calendar({id,labelledBy,admin,focus,onOpenChat}){
         </div>
       </aside>
     </div>
-    {draft&&<ReminderDialog key={draft.id??'new'} draft={draft} clients={clients} onClose={()=>setDraft(null)}
+    {draft&&<ReminderDialog key={draft.id??'new'} draft={draft} clients={clients} aliases={aliases} admin={admin} onClose={()=>setDraft(null)}
       onSaved={saved=>{setDraft(null);setSelected(saved.dueDate);setMonth(monthStart(fromDate(saved.dueDate)));changed();}}/>}
   </section>;
 }
