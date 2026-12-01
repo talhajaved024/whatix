@@ -27,6 +27,7 @@ import { realmStore, HOME } from './realms.js';
 import { crmRoutes, crmStore } from './crm.js';
 import { taskRoutes, taskStore } from './tasks.js';
 import { accountStore } from './accounts.js';
+import { impersonationLog } from './impersonation.js';
 import { records, replyMarkers } from './sqlite.js';
 import { assignmentStore } from './assigned-numbers.js';
 import { wahaSendBody, resolveBroadcastMedia } from './send-body.js';
@@ -71,6 +72,7 @@ if(production)accounts.passwordMatches(USERNAME,'admin').then(weak=>{
   if(weak)console.warn('SECURITY WARNING: the super user still has the default password. Change it under "Password" after signing in.');
 }).catch(()=>{});
 const assigned=assignmentStore(db);
+const impLog=impersonationLog(db);
 const campaignStoreDb=campaignStore(db);
 const crm=crmStore(db);
 const realms=await realmStore(db,{onMoved:()=>campaignStoreDb.touch()});
@@ -111,6 +113,10 @@ function coverageFor(name){
   const main=name===SESSION;
   const made=chatCoverage({
     onlineStaff:()=>[...sessions.keys()].map(username=>currentSession(username)).filter(Boolean)
+      // An impersonation session is the Super Admin watching as someone else; it
+      // never changes who covers a number or how auto-replies behave. The target's
+      // own session, if they are online, already stands for them here.
+      .filter(session=>!session.impersonator)
       // Only admins who hold this number cover its chats.
       .map(session=>({username:session.username,userId:session.userId,isAdmin:(session.username===USERNAME || !!session.isAdmin) && canOpen(session.username,name)})),
     numbersFor:async member=>{
@@ -196,6 +202,8 @@ const refreshCookie={...cookieBase,path:'/api/auth',maxAge:7*24*60*60*1000};
 function endSession(session,reason){
   if(sessions.get(session.username)!==session) return;
   sessions.delete(session.username);
+  // Stamp the end of an impersonation's audit record as its session closes.
+  if(session.impersonator)impLog.close(session.logId);
   coverage.changed().catch(()=>{});
   clearTimeout(session.idleTimer);
   for(const close of session.streams) close(reason);
@@ -239,6 +247,64 @@ function issue(res,user,session){
   return {username:user,name:session.name||user,role:roleOf(user),realm:session.realm??HOME,realmOwner:isOwner(user) && user!==USERNAME,mustChangePassword:!!session.mustChangePassword,expiresIn:900,...idleStatus(session)};
 }
 function clear(res){res.clearCookie('wa_access',cookieBase);res.clearCookie('wa_refresh',{...cookieBase,path:'/api/auth'});}
+// Impersonation (the Super Admin opens an account as that user).
+//
+// An impersonation session is an ordinary entry in `sessions`, so every idle,
+// activity and sign-out mechanism applies to it unchanged. It is keyed by a
+// sentinel that holds a space — which accountFields.username forbids — so it can
+// never collide with a real account, yet roleOf/realmOf/canOpen/isOwner all read
+// it through sessions.get and resolve to the IMPERSONATED user's realm and
+// privileges (never the Super Admin's). The target's own session, if they are
+// signed in, is a separate entry and is never touched: they keep working.
+//
+// It carries no cookies. The one new tab holds a bearer access token in its own
+// sessionStorage and sends it without credentials, so it cannot disturb the
+// Super Admin's own cookie session in the same browser. The token lives 30
+// minutes with the usual idle timeout and is not silently refreshed: an
+// impersonation session is meant to be short, and ends on its own.
+const IMP_ACCESS_SECONDS=30*60;
+const handoffs=new Map(); // one-time code -> {key, expiresAt}
+const impKey=()=>'imp '+crypto.randomUUID();
+const isImpersonation=username=>typeof username==='string' && username.startsWith('imp ');
+function sweepHandoffs(now){for(const [code,entry] of handoffs)if(now>entry.expiresAt)handoffs.delete(code);}
+function impAccessToken(key,session){
+  return jwt.sign({sub:key,typ:'access',sid:session.id,imp:true},ACCESS_SECRET,{algorithm:'HS256',expiresIn:IMP_ACCESS_SECONDS,issuer:'wa-bulk'});
+}
+// The identity a /me or claim reports for an impersonation session: the real
+// target, flagged so the app can show its "viewing as" bar (only the Super Admin
+// in that tab ever sees it; the impersonated user is told nothing).
+function impIdentity(key,session,expiresIn){
+  return {username:session.realName,name:session.name||session.realName,role:roleOf(key),realm:realmOf(key),
+    realmOwner:isOwner(key),mustChangePassword:false,impersonating:true,actor:session.impersonator,
+    expiresIn,...idleStatus(session)};
+}
+// Create the impersonation session and the one-time handoff code the new tab
+// exchanges for its bearer token. target: an account {id,name,username,isAdmin,realm}.
+async function beginImpersonation({actor,actorId,target,ip}){
+  const now=Date.now();
+  sweepHandoffs(now);
+  const key=impKey();
+  const session={userId:target.id,isAdmin:!!target.isAdmin,realm:target.realm??HOME,username:key,
+    realName:target.username,name:(typeof target.name==='string' && target.name.trim())?target.name.trim():target.username,
+    impersonator:actor,impersonatorId:actorId,id:crypto.randomUUID(),listId:crypto.randomUUID(),
+    startedAt:now,streams:new Set(),mustChangePassword:false};
+  session.logId=await impLog.open({actorId,actorName:actor,targetId:target.id,targetName:target.username,targetRealm:target.realm??HOME,ip});
+  recordActivity(session,now);
+  sessions.set(key,session);
+  const code=crypto.randomBytes(32).toString('base64url');
+  handoffs.set(code,{key,expiresAt:now+30_000});
+  return {code};
+}
+// Exchange a one-time code (single use, 30 s) for the live impersonation session.
+function claimImpersonation(code){
+  const entry=typeof code==='string' && handoffs.get(code);
+  if(!entry)return null;
+  handoffs.delete(code);
+  if(Date.now()>entry.expiresAt)return null;
+  const session=currentSession(entry.key);
+  if(!session || !session.impersonator)return null;
+  return {key:entry.key,session};
+}
 function sessionClaims(token,secret,type){
   if(!token) return null;
   try {
@@ -276,6 +342,11 @@ function protectedRoute(req,res,next){
   req.auth=claims;
   const session=sessions.get(claims.sub);
   req.userId=session.userId;
+  // For an impersonation session, the real target's username (for attribution and
+  // display); otherwise the username is the token subject itself. req.impersonator
+  // names the Super Admin behind an impersonation session, else null.
+  req.username=session.realName||claims.sub;
+  req.impersonator=session.impersonator||null;
   // An account whose password an admin set must choose its own first. Until
   // then it can only read its identity, report activity and change the password.
   if(session.mustChangePassword && !PASSWORD_SETUP_ROUTES.has(req.originalUrl.split('?')[0]))
@@ -363,7 +434,27 @@ app.post('/api/auth/logout',(req,res)=>{
   if(claims) endSession(sessions.get(claims.sub));
   clear(res);res.json({ok:true});
 });
-app.get('/api/auth/me',protectedRoute,(req,res)=>res.json({username:req.auth.sub,name:sessions.get(req.auth.sub)?.name||req.auth.sub,role:roleOf(req.auth.sub),realm:realmOf(req.auth.sub),realmOwner:isOwner(req.auth.sub) && req.auth.sub!==USERNAME,mustChangePassword:!!sessions.get(req.auth.sub)?.mustChangePassword,expiresIn:req.auth.exp-Math.floor(Date.now()/1000),...idleStatus(sessions.get(req.auth.sub))}));
+app.get('/api/auth/me',protectedRoute,(req,res)=>{
+  const expiresIn=req.auth.exp-Math.floor(Date.now()/1000);
+  if(req.impersonator)return res.json(impIdentity(req.auth.sub,sessions.get(req.auth.sub),expiresIn));
+  res.json({username:req.auth.sub,name:sessions.get(req.auth.sub)?.name||req.auth.sub,role:roleOf(req.auth.sub),realm:realmOf(req.auth.sub),realmOwner:isOwner(req.auth.sub) && req.auth.sub!==USERNAME,mustChangePassword:!!sessions.get(req.auth.sub)?.mustChangePassword,expiresIn,...idleStatus(sessions.get(req.auth.sub))});
+});
+// The new impersonation tab exchanges its one-time code for a bearer access
+// token. No cookies are set: the token is returned in the body for the tab to
+// hold in its own sessionStorage, so the Super Admin's cookie session is left
+// alone. The code is 32 random bytes, single-use, and valid for 30 seconds.
+app.post('/api/auth/impersonation/claim',(req,res)=>{
+  const claimed=claimImpersonation(req.body?.code);
+  if(!claimed)return res.status(401).json({error:'This impersonation link has expired. Start it again from the user directory.'});
+  const access=impAccessToken(claimed.key,claimed.session);
+  res.json({access,...impIdentity(claimed.key,claimed.session,IMP_ACCESS_SECONDS)});
+});
+// End an impersonation session from its own tab (the "Stop" control on the bar).
+app.post('/api/auth/impersonation/stop',protectedRoute,(req,res)=>{
+  if(!req.impersonator)return res.status(400).json({error:'Not an impersonation session.'});
+  endSession(sessions.get(req.auth.sub),'impersonation_ended');
+  res.json({ok:true});
+});
 app.post('/api/auth/activity',protectedRoute,(req,res)=>{
   const now=Date.now();
   const session=currentSession(req.auth.sub,now);
@@ -454,7 +545,7 @@ app.patch('/api/admin/offline-requirements/:id/assignees',protectedRoute,adminAc
     for(const userId of userIds){
       const user=users.get(userId);
       if(user && !existing.assignedUserIds.includes(userId))notices.add(user.username,{type:'requirement.assigned',session:receivedSessionOf(existing),
-        campaignPhone:eligible.phone,requirementId:id,name:existing.name,phoneNumber:existing.phone,by:assigner(req.auth.sub)}).catch(()=>{});
+        campaignPhone:eligible.phone,requirementId:id,name:existing.name,phoneNumber:existing.phone,by:assigner(req)}).catch(()=>{});
     }
     res.json({requirement:requirementProfile(result.requirement,users,await mainNumber())});
   }catch{res.status(503).json({error:'Could not save requirement assignments'});}
@@ -875,11 +966,37 @@ app.post('/api/admin/users/:id/ban',protectedRoute,adminAccess,async(req,res)=>{
     res.sendStatus(status);
   }catch{res.status(503).json({error:'Account database unavailable'});}
 });
+// Open any account as that user (Super Admin only). Returns a one-time code the
+// new tab exchanges for its bearer token. Every start is written to the log.
+// superUserOnly also stops an impersonation session (whose role is the target's,
+// never super_user) from nesting a further impersonation.
+app.post('/api/admin/users/:id/impersonate',protectedRoute,superUserOnly,async(req,res)=>{
+  const id=Number(req.params.id);
+  if(!/^[1-9]\d*$/.test(req.params.id) || !Number.isSafeInteger(id))return res.status(400).json({error:'Invalid user ID'});
+  try{
+    const target=await accounts.get(id);
+    if(!target)return res.status(404).json({error:'User not found'});
+    if(target.username===USERNAME)return res.status(400).json({error:'The Super Admin cannot impersonate their own account.'});
+    const {code}=await beginImpersonation({actor:req.auth.sub,actorId:req.userId,target,ip:req.ip});
+    res.json({code});
+  }catch{res.status(503).json({error:'Account database unavailable'});}
+});
+// The impersonation audit log, newest first (Super Admin only). Read-only: the
+// app has no route that edits or removes a row.
+app.get('/api/admin/impersonation-log',protectedRoute,superUserOnly,async(req,res)=>{
+  const size=50,page=Math.max(1,Math.min(Number(req.query.page)||1,1_000_000));
+  try{
+    const [log,total]=await Promise.all([impLog.list({limit:size,offset:(page-1)*size}),impLog.count()]);
+    res.json({log,page,pages:Math.max(1,Math.ceil(total/size)),total});
+  }catch{res.status(503).json({error:'Account database unavailable'});}
+});
 app.get('/api/admin/active-users',protectedRoute,superUserOnly,(_req,res)=>{
   const users=[];
   for(const username of sessions.keys()){
     const session=currentSession(username);
-    if(session && roleOf(username)!=='super_user'){
+    // Impersonation sessions are never listed here: they are the Super Admin
+    // watching as someone else, not that account signing in.
+    if(session && !session.impersonator && roleOf(username)!=='super_user'){
       users.push({sessionId:session.listId,username,startedAt:session.startedAt,lastActiveAt:session.lastActiveAt});
     }
   }
@@ -931,11 +1048,11 @@ app.get('/api/assigned-numbers',protectedRoute,async(req,res)=>{
   const {username}=req.query;
   if(!regular && username!==undefined && !accountFields.username(username))return res.status(400).json({error:'Invalid username'});
   try{
-    const assignments=await assigned.list(regular?req.auth.sub:username);
+    const assignments=await assigned.list(regular?req.username:username);
     if(regular){
       const manual=new Set(assignments.map(row=>row.phoneNumber));
       for(const phoneNumber of await requirements.numbersFor(req.userId,SESSION,true)){
-        if(!manual.has(phoneNumber))assignments.push({id:'requirement-'+phoneNumber,phoneNumber,username:req.auth.sub,source:'offline_requirement'});
+        if(!manual.has(phoneNumber))assignments.push({id:'requirement-'+phoneNumber,phoneNumber,username:req.username,source:'offline_requirement'});
       }
     }
     res.json({assignments});
@@ -1040,7 +1157,15 @@ app.get('/api/history-accounts',protectedRoute,async(req,res)=>{
 // user carries them whichever number it shows.
 const notices=assignmentNotices(records(db,'assignment-notices'));
 // Who assigned it, as the assigned user will read it (actor: the admin's username).
-const assigner=actor=>({username:actor,name:sessions.get(actor)?.name||actor,role:roleOf(actor)});
+// Who made an assignment, for the notice its assignee sees. Accepts either a
+// request (its resolved username) or a bare username string. For an impersonation
+// session, both forms report the real target, never the sentinel session key.
+const assigner=who=>{
+  const sub=typeof who==='string'?who:who.auth.sub;
+  const session=sessions.get(sub);
+  const username=typeof who==='string'?(session?.realName||who):who.username;
+  return {username,name:session?.name||username,role:roleOf(sub)};
+};
 // A user's notices that still hold: the customer is still assigned to them on
 // that number, they still hold the number, or they are still on the
 // requirement. One whose assignment was since edited, moved, removed or whose
@@ -1072,7 +1197,7 @@ app.delete(['/api/assignment-notices','/api/assignment-notices/:id'],protectedRo
   const target=req.params.id??ids;
   if(target!==undefined && !(Array.isArray(target)?target.length>0 && target.length<=200 && target.every(noticeId):noticeId(target)))
     return res.status(400).json({error:'Invalid notification'});
-  try{await notices.dismiss(req.auth.sub,target);res.sendStatus(204);}
+  try{await notices.dismiss(req.username,target);res.sendStatus(204);}
   catch{res.status(503).json({error:'Could not update notifications'});}
 });
 // The user opened a customer's chat: its "New" tag (and bell entry) is done with.
@@ -1080,19 +1205,19 @@ app.post('/api/assignment-notices/opened',protectedRoute,async(req,res)=>{
   const {session,phoneNumber}=req.body??{};
   if(typeof session!=='string' || !validInboxName(session) || typeof phoneNumber!=='string' || !/^[1-9]\d{0,14}$/.test(phoneNumber))
     return res.status(400).json({error:'Expected a WhatsApp number and a customer phone number'});
-  try{await notices.opened(req.auth.sub,session,phoneNumber);res.sendStatus(204);}
+  try{await notices.opened(req.username,session,phoneNumber);res.sendStatus(204);}
   catch{res.status(503).json({error:'Could not update notifications'});}
 });
 // A user's own names for customers (contact-aliases.js): private to that user.
 const aliases=contactAliases(records(db,'contact-aliases'));
 app.get('/api/contact-aliases',protectedRoute,async(req,res)=>{
   res.set('Cache-Control','no-store');
-  try{res.json({aliases:await aliases.list(req.auth.sub)});}
+  try{res.json({aliases:await aliases.list(req.username)});}
   catch{res.status(503).json({error:'Your contact names could not be loaded'});}
 });
 // Body {name}: the user's name for this customer; an empty name removes it.
 app.put('/api/contact-aliases/:phone',protectedRoute,async(req,res)=>{
-  try{res.json({aliases:await aliases.set(req.auth.sub,req.params.phone,req.body?.name)});}
+  try{res.json({aliases:await aliases.set(req.username,req.params.phone,req.body?.name)});}
   catch(err){res.status(err.status||503).json({error:err.status?err.message:'Could not save the name'});}
 });
 // Dashboard, Kanban and Calendar (crm.js). A regular user works with their own
@@ -1580,7 +1705,7 @@ async function createInboxRouter(SESSION){
     // Waiting-client notifications, limited to chats this user can see: admins
     // and the super user see all, regular users only their assigned numbers.
     const viewer=sessions.get(req.auth.sub);
-    const member={username:req.auth.sub,isAdmin:!!viewer?.isAdmin || req.auth.sub===USERNAME};
+    const member={username:req.username,isAdmin:!!viewer?.isAdmin || req.auth.sub===USERNAME};
     const unsubscribeCalls=member.isAdmin ? calls.subscribe((name,data)=>{
       if(!res.destroyed)res.write('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n');
     }) : null;
@@ -1592,8 +1717,8 @@ async function createInboxRouter(SESSION){
     });
     // Customers assigned to this user: those still unopened first, then live.
     const tell=(name,data)=>{if(!res.destroyed && !res.writableEnded)res.write('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n');};
-    currentNotices(req.auth.sub,req.userId).then(rows=>tell('assignment.snapshot',rows)).catch(()=>{});
-    const unsubscribeNotices=notices.subscribe(req.auth.sub,tell);
+    currentNotices(req.username,req.userId).then(rows=>tell('assignment.snapshot',rows)).catch(()=>{});
+    const unsubscribeNotices=notices.subscribe(req.username,tell);
     const heartbeat=setInterval(()=>{if(!res.destroyed)res.write(': heartbeat\n\n');},20000);
     const onEvent=async event=>{
       // The number was allotted to another realm while this stream was open.

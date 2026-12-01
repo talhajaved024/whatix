@@ -4,7 +4,22 @@
 import {inboxUrl} from './inbox.js';
 let renewing=null, expiration=0, expiryTimer=null, alive=false, idle=null, checking=null, joining=null;
 const listeners=new Set(), idleListeners=new Set();
-const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('wa-auth'):null;
+// Impersonation (the Super Admin viewing an account as that user). The new tab
+// carries a bearer access token in its own sessionStorage and sends it WITHOUT
+// cookies, so it can neither read nor disturb the Super Admin's own cookie
+// session in the same browser. A tab is "impersonating" when it was opened with
+// an ?imp=<code> handoff, or already holds a stored token.
+const IMP_KEY='whatix-imp';
+let impToken=null;
+try{impToken=sessionStorage.getItem(IMP_KEY)||null;}catch{}
+let impActor=null, impEnded=false;
+const impIntent=(()=>{try{return !!impToken || new URL(location.href).searchParams.has('imp');}catch{return !!impToken;}})();
+export const isImpersonating=()=>!!impToken;
+export const impersonationActor=()=>impActor;
+export const impersonationEnded=()=>impEnded;
+// An impersonation tab never joins the cross-tab auth channel: its session is its
+// own, and must not leak sign-out or idle signals into the Super Admin's tabs.
+const channel=(!impIntent && typeof BroadcastChannel==='function')?new BroadcastChannel('wa-auth'):null;
 export function onAuthChange(fn){listeners.add(fn);return ()=>listeners.delete(fn);}
 export function onIdleChange(fn){idleListeners.add(fn);return ()=>idleListeners.delete(fn);}
 export const idleDeadlines=()=>idle;
@@ -24,6 +39,9 @@ function adopt(data,{force=false,warn=false,sent=Date.now()}={}){
 const schedule=(seconds)=>{
   const s=Number(seconds)>0?Number(seconds):900;
   alive=true;expiration=Date.now()+s*1000;clearTimeout(expiryTimer);
+  // An impersonation session is not silently refreshed: it is short by design and
+  // ends on its own. Let it run to expiry; the next call then settles it.
+  if(impToken)return;
   expiryTimer=setTimeout(()=>{refreshSession().catch(()=>{});},Math.max(5000,(s-60)*1000));
 };
 const EXPIRED='Your session has expired. Please sign in again.';
@@ -71,6 +89,9 @@ channel&&(channel.onmessage=({data})=>{
 });
 const reason=async(response,fallback)=>{const body=await response.json().catch(()=>({}));return body.error||fallback;};
 export async function refreshSession(){
+  // An impersonation tab has no refresh cookie and must never touch the Super
+  // Admin's: it simply ends when its bearer token expires.
+  if(impToken){endImpersonation();throw new Error('Impersonation session expired');}
   if(renewing)return renewing;
   const renew=async()=>{
     const sent=Date.now(),response=await fetch('/api/auth/refresh',{method:'POST',credentials:'same-origin'});
@@ -89,7 +110,45 @@ export async function refreshSession(){
   renewing=(globalThis.navigator?.locks ? navigator.locks.request("wa-auth-refresh",renew) : renew()).finally(()=>renewing=null);
   return renewing;
 }
+// A new impersonation tab opens at /?imp=<code>. Exchange that one-time code for
+// a bearer token, store it in this tab's sessionStorage, and strip it from the
+// URL so it is not kept in history. Done with credentials omitted, so the Super
+// Admin's cookies are neither sent nor touched.
+async function claimImpersonation(){
+  let code=null;
+  try{const url=new URL(location.href);code=url.searchParams.get('imp');
+    if(code){url.searchParams.delete('imp');history.replaceState(history.state,'',url);}}catch{}
+  if(!code)return;
+  try{
+    const response=await fetch('/api/auth/impersonation/claim',{method:'POST',credentials:'omit',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});
+    if(!response.ok)return;
+    const data=await response.json();
+    impToken=data.access;try{sessionStorage.setItem(IMP_KEY,impToken);}catch{}
+  }catch{ /* An expired code leaves impToken null; the ended screen is shown. */ }
+}
+// Clear this tab's impersonation session (expiry, stop, or a 401). No cookies or
+// sibling tabs are involved.
+function endImpersonation(reason){
+  impEnded=true;impToken=null;
+  try{sessionStorage.removeItem(IMP_KEY);}catch{}
+  end(false,reason||'This impersonation session has ended.');
+}
+export async function stopImpersonation(){
+  const token=impToken;
+  try{if(token)await fetch('/api/auth/impersonation/stop',{method:'POST',credentials:'omit',headers:{Authorization:'Bearer '+token}});}catch{}
+  endImpersonation('You have stopped viewing this account.');
+}
 export async function initializeSession(){
+  if(impIntent){
+    if(!impToken)await claimImpersonation();
+    if(!impToken){impEnded=true;return false;}
+    try{
+      const sent=Date.now(),response=await fetch('/api/auth/me',{headers:{Authorization:'Bearer '+impToken},credentials:'omit',cache:'no-store'});
+      if(response.ok){const data=await response.json();if(data.expiresIn>5){impActor=data.actor||null;remember(data);schedule(data.expiresIn);adopt(data,{force:true,sent});return true;}}
+    }catch{}
+    endImpersonation();return false;
+  }
   try{
     const sent=Date.now(),response=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'});
     if(response.ok){const data=await response.json();if(data.expiresIn>30){remember(data);schedule(data.expiresIn);adopt(data,{force:true,sent});return true;}}
@@ -121,6 +180,9 @@ export async function changePassword(currentPassword,newPassword){
   throw new Error(await reason(response,'Could not change the password (HTTP '+response.status+').'));
 }
 export async function logout(){
+  // In an impersonation tab, "log out" means stop impersonating — never sign the
+  // Super Admin out of their own cookie session.
+  if(impToken)return stopImpersonation();
   const response=await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin'});
   if(!response.ok) throw new Error('Logout failed');
   end();
@@ -149,10 +211,19 @@ export async function keepSession(){
   throw new Error(await reason(response,'Could not keep the session (HTTP '+response.status+').'));
 }
 export async function authorizedFetch(input,init={}){
-  if(alive && Date.now()>expiration-30000) await refreshSession().catch(()=>{});
+  if(!impToken && alive && Date.now()>expiration-30000) await refreshSession().catch(()=>{});
   if(typeof input==='string' && input.startsWith('/api/')){
     const globalRoute=/^\/api\/(?:auth\/(?:me|activity|login|refresh|logout|password)|admin\/(?:users|active-users|sessions|whatsapp-numbers|assigned-numbers|offline-requirements|username-availability)|assigned-numbers|assignment-notices|crm|tasks|contact-aliases|history-accounts|my-campaigns|inboxes\/[\w-]+)(?:[/?]|$)/;
     if(!globalRoute.test(input))input=inboxUrl(input);
+  }
+  // An impersonation tab sends its bearer token and no cookies, so every request
+  // is the impersonated user and never the Super Admin. A 401 means the session
+  // expired or was stopped: end it rather than retry.
+  if(impToken){
+    const headers={...(init.headers||{}),Authorization:'Bearer '+impToken};
+    const result=await fetch(input,{...init,headers,credentials:'omit'});
+    if(result.status===401 && alive)endImpersonation();
+    return result;
   }
   let result=await fetch(input,{...init,credentials:'same-origin'});
   // Only a live session earns a retry; once refresh has failed, further 401s don't hammer /refresh.

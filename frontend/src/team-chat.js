@@ -120,7 +120,10 @@ function reducer(state,action){
 const maxWindows=()=>{const w=window.innerWidth;return w<720?1:w<1100?2:3;};
 const visible=()=>document.visibilityState==='visible' && document.hasFocus();
 
-export function useTeamChat(){
+// `enabled` is false in an impersonation tab: team chat runs over a WebSocket,
+// which can only authenticate by cookie — that cookie is the Super Admin's, not
+// the impersonated user's — so it must not connect there.
+export function useTeamChat(enabled=true){
   const [state,dispatch]=useReducer(reducer,initial);
   const socket=useRef(null);
   const counter=useRef(0);
@@ -133,6 +136,7 @@ export function useTeamChat(){
     return true;
   };
   useEffect(()=>{
+    if(!enabled)return;
     let stopped=false,timer,attempt=0;
     function connect(){
       dispatch({type:'status',status:'connecting'});
@@ -166,7 +170,7 @@ export function useTeamChat(){
     }
     connect();
     return ()=>{stopped=true;clearTimeout(timer);socket.current?.close(1000);socket.current=null;};
-  },[]);
+  },[enabled]);
   // Keep the number of open windows within what fits on screen.
   useEffect(()=>{
     const fit=()=>dispatch({type:'fit',max:maxWindows()});

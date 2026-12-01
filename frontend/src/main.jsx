@@ -35,7 +35,7 @@ const adminScreens=[Users,Register,AssignedNumbers,AssignCampaigns,OfflineRequir
 function PanelLoading(){
  return <section className="admin-panel"><div className="admin-empty" role="status"><span className="admin-spin" aria-hidden="true"/>Loading…</div></section>;
 }
-import {currentUser,initializeSession,onAuthChange,logout,takeAccountSwitch} from './auth.js';
+import {currentUser,initializeSession,onAuthChange,logout,takeAccountSwitch,isImpersonating,impersonationActor,impersonationEnded,stopImpersonation} from './auth.js';
 import './styles.css';
 // A render error would otherwise unmount everything and leave only the page background.
 class Boundary extends Component{
@@ -73,11 +73,13 @@ function Tabs({tabs:TABS,tab,onChange}){
   {TABS.map(([id,label,icon])=><button key={id} id={'tab-'+id} type="button" role="tab" title={label} aria-selected={tab===id} aria-controls={'panel-'+id} tabIndex={tab===id?0:-1} onClick={()=>onChange(id)}><Icon name={icon} size={15}/><span>{label}</span></button>)}
  </nav>;
 }
-function Workspace({user,admin,superUser,nav,tab,panel,onLogout,onShowChat}){
+function Workspace({user,admin,superUser,impersonating,nav,tab,panel,onLogout,onShowChat}){
  // The open inbox; switching changes it in place (no page reload).
  const session=useInboxSession();
  const availability=useInboxAvailability(user.username,session);
- const teamChat=useTeamChat();
+ // Team chat runs over a cookie-authenticated WebSocket, so it cannot act as the
+ // impersonated user: it stays off in an impersonation tab.
+ const teamChat=useTeamChat(!impersonating);
  const dashboard=superUser && tab==='numbers';
  const [sending,setSending]=useState(false);
  // Only the Super Admin holds every number of his own. Everyone else works in the
@@ -133,8 +135,18 @@ function Workspace({user,admin,superUser,nav,tab,panel,onLogout,onShowChat}){
         </section>}
         {typeof panel==='function'?panel(undefined,true):panel}</>}
    {dashboard && <AddNumber sending={Boolean(availability?.account && sending)}/>}
-   <TeamChatDock chat={teamChat}/>
+   {!impersonating && <TeamChatDock chat={teamChat}/>}
  </>;
+}
+// The bar shown only in an impersonation tab, to the Super Admin who opened it.
+// The impersonated user never sees it; it is not sent to their session.
+function ImpersonationBar({user,actor}){
+ const [leaving,setLeaving]=useState(false);
+ return <div className="impersonation-bar" role="alert">
+  <Icon name="eye" size={16}/>
+  <span>Viewing as <strong>{user.name||user.username}</strong> <small>@{user.username}</small> — an impersonation session{actor?<> opened by <strong>{actor}</strong></>:null}. Actions you take here are recorded as this user.</span>
+  <button type="button" disabled={leaving} onClick={()=>{setLeaving(true);stopImpersonation();}}>{leaving?'Stopping…':'Stop'}</button>
+ </div>;
 }
 function AuthGate(){
  const [state,setState]=useState('loading');
@@ -199,8 +211,18 @@ function AuthGate(){
   if(client.session===SESSION && openChat)openChat(number);else openChatIn(client.session,number);
   toChat();
  };
+ const impersonating=isImpersonating();
  if(state==='loading')return <div className="auth-loading" role="status">Checking session…</div>;
- if(state==='guest')return <Boundary name="sign-in page"><Login/></Boundary>;
+ // An impersonation tab never falls back to the sign-in page: it would try to
+ // sign in as the Super Admin via their cookies. It shows an ended notice instead.
+ if(state==='guest'){
+  if(impersonating||impersonationEnded())return <div className="impersonation-ended" role="status">
+   <span className="inbox-status-icon" aria-hidden="true"><Icon name="eye" size={30}/></span>
+   <h1>Impersonation session ended</h1>
+   <p>This view has closed. You can close this tab and return to your own session.</p>
+   <button type="button" onClick={()=>window.close()}>Close tab</button></div>;
+  return <Boundary name="sign-in page"><Login/></Boundary>;
+ }
  async function signOut(){
    setLogoutError('');
    forgetResume(user?.username);
@@ -236,10 +258,12 @@ function AuthGate(){
    document.getElementById('tab-chat')?.focus();
   }}/></Suspense>
  </Boundary>;
- return <><Boundary name="idle warning" quiet><IdleGuard/></Boundary>{logoutError && <div className="app-alert" role="alert">{logoutError}</div>}
+ return <><Boundary name="idle warning" quiet><IdleGuard/></Boundary>
+  {impersonating && <ImpersonationBar user={user} actor={impersonationActor()}/>}
+  {logoutError && <div className="app-alert" role="alert">{logoutError}</div>}
   {switchedTo && <div className="app-alert app-notice" role="status"><span>This browser is now signed in as <strong>{switchedTo}</strong>, because that account signed in in another tab. One browser holds one Whatix account at a time. Use a separate browser profile or a private window for a second account.</span>
    <button type="button" aria-label="Dismiss" onClick={()=>setSwitchedTo('')}><Icon name="close" size={16}/></button></div>}
-  <Boundary name="chat workspace"><Workspace key={user.username} user={user} admin={admin} superUser={superUser} tab={tab}
+  <Boundary name="chat workspace"><Workspace key={user.username} user={user} admin={admin} superUser={superUser} impersonating={impersonating} tab={tab}
     onLogout={signOut} onShowChat={toChat} nav={<Tabs tabs={tabs} tab={tab} onChange={selectTab}/>} panel={panel}/></Boundary>
   <Boundary name="phone navigation" quiet><MobileTabs tabs={tabs} primary={admin?PHONE_TABS:USER_TAB_IDS} tab={tab} onChange={selectTab}/></Boundary></>;
 }

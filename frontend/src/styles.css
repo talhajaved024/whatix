@@ -372,6 +372,18 @@ main:not(.auth-screen) .clip[aria-expanded=true]{background:#e0f1e6}
 ::-webkit-scrollbar-button{display:none;width:0;height:0}
 @supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:#2c9a72 transparent}}
 .app-alert{position:fixed;z-index:10;top:84px;left:50%;transform:translateX(-50%);max-width:calc(100% - 32px);padding:10px 16px;border-radius:12px;font-size:13px;color:#a13026;background:#fff1efe6;border:1px solid #f3c2bb;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);box-shadow:0 10px 30px #04120f33}
+/* The impersonation bar: only the Super Admin in an impersonation tab sees it. */
+.impersonation-bar{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:10px;padding:8px 16px;font-size:13px;color:#4a2c00;background:#ffe9b8;border-bottom:1px solid #e8c877;box-shadow:0 2px 10px #0000001a}
+.impersonation-bar svg{flex:0 0 auto}
+.impersonation-bar span{flex:1 1 auto;min-width:0}
+.impersonation-bar small{opacity:.75}
+.impersonation-bar button{flex:0 0 auto;padding:5px 14px;border:0;border-radius:999px;font-weight:600;font-size:12px;color:#fff;background:#8a5a00;cursor:pointer}
+.impersonation-bar button:disabled{opacity:.6;cursor:default}
+.impersonation-ended{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:100vh;padding:24px;text-align:center;color:#123e36;background:#f7faf7}
+.impersonation-ended h1{margin:0;font-size:20px}
+.impersonation-ended p{margin:0;max-width:380px;color:#4a5a54}
+.impersonation-ended button{margin-top:6px;padding:8px 20px;border:0;border-radius:999px;font-weight:600;color:#fff;background:#167a5b;cursor:pointer}
+@media(prefers-color-scheme:dark){.impersonation-ended{color:#d7e7e0;background:#0e1714}.impersonation-ended p{color:#9fb3ab}}
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){main:not(.auth-screen){background:#f7faf7f5}.mast{background:var(--a-mast)}}
 @media(max-width:680px){main:not(.auth-screen){border:0;border-radius:0;animation:none}.mast code{padding:3px 8px}}
 @media(prefers-reduced-motion:reduce){body::before,.mast code::before,main:not(.auth-screen),.bubble,.unread-count,.empty>svg,.popover,.attachment,.photo-viewer[open]{animation:none}main:not(.auth-screen) button,.logo,.block-avatar,.send svg,.clip svg,.photo-thumb img,.read-preference{transition:none}.thread{scroll-behavior:auto}main:not(.auth-screen) button:not(:disabled):active,main:not(.auth-screen) .chat-row:not(:disabled):hover,main:not(.auth-screen) .send:not(:disabled):hover{transform:none}}

@@ -25,7 +25,7 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
  const [page,setPage]=useState(1);const[search,setSearch]=useState('');const query=useDebounced(search.trim().toLowerCase());
  // Super Admin only: "outsiders" lists the Outsiders, one row each, with the people they created nested
  // beneath them (u.members). The server pages that list by Outsider, so a realm is never split.
- const [scope,setScope]=useState('users');const outsiders=superUser&&scope==='outsiders';
+ const [scope,setScope]=useState('users');const outsiders=superUser&&scope==='outsiders';const showingLog=superUser&&scope==='log';
  const [folded,setFolded]=useState(()=>new Set());
  const fold=realm=>setFolded(s=>{const n=new Set(s);if(!n.delete(realm))n.add(realm);return n;});
  function showScope(next){if(next===scope)return;setScope(next);setPage(1);setSearch('');setUsers(null);setSummary(null);setNote('');setError('');}
@@ -39,6 +39,8 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
  },[onForbidden]);
  // One server page at a time (sorted and searched there); the newest request wins.
  const load=useCallback(async()=>{
+  // The impersonation log has its own panel and fetch; the user grid is idle then.
+  if(scope==='log')return;
   const mine=++seq.current,view=scope+'|'+page+'|'+query;
   // Dim the grid only for a new page or search, not for background refreshes.
   if(view!==shownView.current)setFetching(true);
@@ -98,6 +100,20 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
   }catch(err){setDeleteError(offline(err));}
   finally{setDeleting(false);}
  }
+ // Super Admin only: open this account as that user in a new tab. The server
+ // returns a one-time code the new tab exchanges for its own bearer session, so
+ // nothing touches this (the Super Admin's) cookie session. Every start is logged.
+ async function impersonate(u){
+  setNote('');setError('');
+  try{
+   const response=await authorizedFetch('/api/admin/users/'+encodeURIComponent(u.id)+'/impersonate',{method:'POST'});
+   if(handled(response))return;
+   if(!response.ok)throw await failure(response,`Could not open ${u.username}'s account`);
+   const {code}=await response.json();
+   const tab=window.open('/?imp='+encodeURIComponent(code),'_blank','noopener');
+   setNote(tab?`Opened ${u.username}'s account in a new tab.`:`Allow pop-ups to open ${u.username}'s account.`);
+  }catch(err){setError(offline(err));}
+ }
  function openEnd(u){setTarget(u);setBan(false);setEndError('');setEnding(false);}
  useEffect(()=>{const d=dialog.current;if(!d)return;if(target&&!d.open)d.showModal();else if(!target&&d.open)d.close();},[target]);
  async function confirmEnd(){
@@ -125,14 +141,15 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
   </header>
   <div className="cp-toolbar">
    {superUser&&<div className="um-scope" role="tablist" aria-label="Which accounts">
-    {[['users','My users','users'],['outsiders','Outsiders','campaign']].map(([key,label,icon])=><button key={key} type="button" role="tab" aria-selected={scope===key} onClick={()=>showScope(key)}><Icon name={icon} size={15}/>{label}</button>)}
+    {[['users','My users','users'],['outsiders','Outsiders','campaign'],['log','Impersonation log','eye']].map(([key,label,icon])=><button key={key} type="button" role="tab" aria-selected={scope===key} onClick={()=>showScope(key)}><Icon name={icon} size={15}/>{label}</button>)}
    </div>}
-   <label className="cp-search"><Icon name="search" size={16}/><span className="idle-sr">Search users</span>
-    <input type="search" value={search} placeholder={outsiders?'Search user, phone or outsider':'Search name, username or phone'} onChange={e=>{setSearch(e.target.value);setPage(1);}}/></label>
+   {!showingLog&&<label className="cp-search"><Icon name="search" size={16}/><span className="idle-sr">Search users</span>
+    <input type="search" value={search} placeholder={outsiders?'Search user, phone or outsider':'Search name, username or phone'} onChange={e=>{setSearch(e.target.value);setPage(1);}}/></label>}
   </div>
   {error&&<div className="admin-msg error" role="alert">{error}</div>}
   {note&&<div className="admin-msg" role="status">{note}</div>}
-  {users===null?<div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>
+  {showingLog?<ImpersonationLog handled={handled}/>:
+   users===null?<div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>
   :!users.length?<div className="admin-empty">{query?<><h2>No accounts match</h2><p>Try another name, username or phone.</p></>
     :outsiders?<><h2>No outsiders yet</h2><p>On the Register user tab, choose the account type Outsider and allot a WhatsApp number. The Outsider and the users they create are listed here.</p></>
     :<><h2>No accounts</h2><p>Register a user to get started.</p></>}</div>
@@ -168,6 +185,8 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
      {showControls&&managed
       ?<button type="button" className="row-icon" title="Edit user" aria-label={`Edit ${u.username}`} onClick={()=>setSelected(u.id)}><Icon name="edit" size={17}/></button>
       :<button type="button" className="row-icon" title="View profile" aria-label={`View profile for ${u.username}`} onClick={()=>setSelected(u.id)}><Icon name="eye" size={17}/></button>}
+     {/* Super Admin only: open this account as that user in a new tab. Recorded in the Impersonation log. */}
+     {superUser&&!u.isSuperUser&&<button type="button" className="row-icon" title={`Impersonate ${u.username}`} aria-label={`Impersonate ${u.username} — open their account in a new tab`} onClick={()=>impersonate(u)}><Icon name="person" size={17}/></button>}
      {showControls&&on&&<button type="button" className="row-icon danger" disabled={!managed} title={managed?'End session':'Only '+chief+' can end '+(theirs?'this user':'an admin')+'’s session.'} onClick={()=>openEnd(u)} aria-label={`End ${u.username}'s session`}><Icon name="logout" size={17}/></button>}
      {showControls&&managed&&<button type="button" className="row-icon danger" title="Delete user" aria-label={`Delete ${u.username}`} onClick={()=>openDelete(u)}><Icon name="trash" size={17}/></button>}
     </span></td>
@@ -200,4 +219,40 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
    </>}
   </dialog>
  </section>;
+}
+// The impersonation audit log (Super Admin only). Read-only, newest first. The
+// server records a row each time an account is opened as that user, and stamps
+// the end time when that session closes; a session still open shows as Active.
+const LOG_SIZE=50;
+function ImpersonationLog({handled}){
+ const [rows,setRows]=useState(null);const[err,setErr]=useState('');
+ const [page,setPage]=useState(1);const[total,setTotal]=useState(0);
+ const live=useRef(true);
+ useEffect(()=>{live.current=true;return ()=>{live.current=false;};},[]);
+ const load=useCallback(async()=>{
+  try{
+   const response=await authorizedFetch('/api/admin/impersonation-log?page='+page,{cache:'no-store'});
+   if(handled(response))return;
+   if(!response.ok)throw await failure(response,'The impersonation log could not be loaded');
+   const body=await response.json();if(!live.current)return;
+   setRows(Array.isArray(body.log)?body.log:[]);setTotal(body.total||0);setErr('');
+  }catch(e){if(live.current)setErr(offline(e));}
+ },[page,handled]);
+ useEffect(()=>{load();},[load]);
+ if(err)return <div className="admin-msg error" role="alert">{err}</div>;
+ if(rows===null)return <div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>;
+ if(!rows.length)return <div className="admin-empty"><h2>No impersonation yet</h2><p>When you open an account as that user from the list, each session is recorded here.</p></div>;
+ return <><div className="admin-table-wrap"><table className="admin-table um-table">
+  <caption className="idle-sr">Impersonation sessions, newest first</caption>
+  <thead><tr><th scope="col">Impersonated user</th><th scope="col">By</th><th scope="col">Realm</th><th scope="col">From IP</th><th scope="col">Started</th><th scope="col">Ended</th></tr></thead>
+  <tbody>{rows.map(r=><tr key={r.id}>
+   <th scope="row"><div className="admin-user"><span className="um-who"><strong>{show(r.targetName)}</strong></span></div></th>
+   <td data-label="By">{show(r.actorName)}</td>
+   <td data-label="Realm">{r.targetRealm?'Outsider #'+r.targetRealm:'Home'}</td>
+   <td data-label="From IP" className="um-mono">{show(r.ip)}</td>
+   <td data-label="Started">{date(r.startedAt)}</td>
+   <td data-label="Ended">{r.endedAt?date(r.endedAt):<span className="um-status on">Active</span>}</td>
+  </tr>)}</tbody>
+ </table></div>
+ <Pagination page={page} pageSize={LOG_SIZE} total={total} onPage={setPage} noun="sessions"/></>;
 }

@@ -207,7 +207,20 @@ CREATE TABLE task_comments(ID INTEGER PRIMARY KEY AUTOINCREMENT,task_id INTEGER 
  user_id INTEGER REFERENCES users(ID) ON DELETE SET NULL,body TEXT NOT NULL,created_at TEXT NOT NULL);
 CREATE INDEX task_comments_task ON task_comments(task_id);
 `;
-export const SCHEMA_VERSION=13;
+// Schema version 14: the impersonation audit log (impersonation.js). Every time
+// the Super Admin opens an account as that user, one row records who did it, who
+// was impersonated, that account's realm at the time, the address it came from,
+// and when it began and ended. Names are kept as text so the record survives the
+// deletion of either account (the ID columns then fall to NULL). The log is
+// append-only from the app: there is no route that edits or removes a row.
+export const impersonationSchema=`
+CREATE TABLE impersonation_log(ID INTEGER PRIMARY KEY AUTOINCREMENT,
+ actor_id INTEGER REFERENCES users(ID) ON DELETE SET NULL,actor_name TEXT NOT NULL,
+ target_id INTEGER REFERENCES users(ID) ON DELETE SET NULL,target_name TEXT NOT NULL,
+ target_realm INTEGER NOT NULL DEFAULT 0,ip TEXT,started_at TEXT NOT NULL,ended_at TEXT);
+CREATE INDEX impersonation_log_started ON impersonation_log(started_at,ID);
+`;
+export const SCHEMA_VERSION=14;
 
 export function records(db,namespace){
   return {
