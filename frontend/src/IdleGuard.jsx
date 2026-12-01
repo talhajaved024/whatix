@@ -38,7 +38,10 @@ export default function IdleGuard(){
   let prev=Date.now(),lastCheck=0;
   const check=()=>{lastCheck=Date.now();checkSession().then(()=>setError(e=>e===NET?'':e),()=>setError(NET));};
   const tick=()=>{const t=Date.now(),d=idleRef.current;setNow(t);
-   if(t-prev>RECHECK)check();else if(d&&t>=d.expiresAt&&t-lastCheck>=RECHECK)check();prev=t;};
+   // Also re-read once as the warning is due: activity elsewhere (an impersonation tab
+   // this Super Admin opened) may have moved the server's deadline on.
+   if(t-prev>RECHECK)check();else if(d&&!d.warn&&t>=d.warningAt-MARGIN&&lastCheck<d.warningAt-MARGIN)check();
+   else if(d&&t>=d.expiresAt&&t-lastCheck>=RECHECK)check();prev=t;};
   const wake=()=>{if(document.visibilityState==='visible')check();};
   const id=setInterval(tick,1000);
   document.addEventListener('visibilitychange',wake);window.addEventListener('focus',wake);

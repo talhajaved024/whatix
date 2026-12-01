@@ -737,7 +737,12 @@ test('session ownership, explicit idle renewal and automatic logout', {timeout:1
   assert.equal((await me(first)).status,401);
   const takenOver=await post('refresh',first);
   assert.equal(takenOver.status,401);
-  assert.equal((await takenOver.json()).reason,'signed_in_elsewhere');
+  const takeover=await takenOver.json();
+  assert.equal(takeover.reason,'signed_in_elsewhere');
+  // It says when and from where, so the owner can tell whether it was them.
+  assert.ok(Number.isFinite(takeover.takenOverBy.at));
+  assert.equal(typeof takeover.takenOverBy.ip,'string');
+  assert.equal(typeof takeover.takenOverBy.browser,'string');
   first=cookie(elsewhere);
   const rotated = await post('refresh',first);
   assert.equal(rotated.status,200);
@@ -756,6 +761,11 @@ test('session ownership, explicit idle renewal and automatic logout', {timeout:1
   assert.equal((await post('refresh',current)).status,401);
   const next = await login();
   assert.equal(next.status,200);
+  // A session that ended any other way (here a logout) is never reported as a
+  // sign-in elsewhere, even once the account has a newer session.
+  const loggedOut = await post('refresh',current);
+  assert.equal(loggedOut.status,401);
+  assert.equal((await loggedOut.json()).reason,undefined);
   await post('logout',first);
   const owner=cookie(next);
   const initial=await next.json();

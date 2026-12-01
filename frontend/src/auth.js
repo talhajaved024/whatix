@@ -76,8 +76,18 @@ export const takeEndReason=()=>{const r=endReason;endReason=null;return r;};
 // The server revoked this session (admin). Cookies are already invalid server-side; drop local state and tell sibling tabs.
 export const sessionRevoked=()=>end(true,REVOKED);
 // This account signed in on another browser or device, which takes over the session.
+// The server says when, from which browser and address, so the owner can tell whether it was them.
 const ELSEWHERE='You were signed out because this account signed in on another browser or device.';
-export const signedInElsewhere=()=>end(true,ELSEWHERE);
+function elsewhereText(by){
+  if(!by || !Number.isFinite(by.at))return ELSEWHERE;
+  const when=new Date(by.at).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
+  const where=[typeof by.browser==='string' && by.browser,typeof by.ip==='string' && by.ip && 'IP '+by.ip].filter(Boolean).join(', ');
+  return 'You were signed out because this account signed in on another browser or device'+(where?' ('+where+')':'')+' on '+when+'. If that was not you, change your password.';
+}
+// The live stream or team chat reports a takeover. Ask the server through a refresh:
+// a 401 ends this session with the details; a success means this browser has since
+// signed in again (another tab) and stays signed in. A network failure still ends it.
+export const signedInElsewhere=()=>refreshSession().catch(()=>{if(alive)end(true,ELSEWHERE);});
 const end=(share=true,reason='',kind='error')=>{const was=alive;alive=false;expiration=0;user=null;clearTimeout(expiryTimer);setIdle(null,false);
   if(was){endReason=reason?{text:reason,kind}:null;if(share)channel?.postMessage({type:'ended',reason,kind});notify(false);}};
 channel&&(channel.onmessage=({data})=>{
@@ -100,7 +110,7 @@ export async function refreshSession(){
     // lives on is what used to block the next sign-in ("already signed in").
     if(response.status===401||response.status===403){
       const body=await response.json().catch(()=>({}));
-      end(true,body.reason==='signed_in_elsewhere'?ELSEWHERE:EXPIRED);
+      end(true,body.reason==='signed_in_elsewhere'?elsewhereText(body.takenOverBy):EXPIRED);
       throw new Error(body.error||'Session expired');
     }
     if(!response.ok)throw new Error(await reason(response,'Could not renew the session (HTTP '+response.status+').'));

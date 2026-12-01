@@ -110,7 +110,10 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
    if(handled(response))return;
    if(!response.ok)throw await failure(response,`Could not open ${u.username}'s account`);
    const {code}=await response.json();
-   const tab=window.open('/?imp='+encodeURIComponent(code),'_blank','noopener');
+   // Not the 'noopener' feature: with it window.open always returns null, so a
+   // tab that did open was reported as blocked. Cut the opener link by hand instead.
+   const tab=window.open('','_blank');
+   if(tab){tab.opener=null;tab.location.href='/?imp='+encodeURIComponent(code);}
    setNote(tab?`Opened ${u.username}'s account in a new tab.`:`Allow pop-ups to open ${u.username}'s account.`);
   }catch(err){setError(offline(err));}
  }

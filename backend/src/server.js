@@ -286,7 +286,8 @@ async function beginImpersonation({actor,actorId,target,ip}){
   const key=impKey();
   const session={userId:target.id,isAdmin:!!target.isAdmin,realm:target.realm??HOME,username:key,
     realName:target.username,name:(typeof target.name==='string' && target.name.trim())?target.name.trim():target.username,
-    impersonator:actor,impersonatorId:actorId,id:crypto.randomUUID(),listId:crypto.randomUUID(),
+    impersonator:actor,impersonatorId:actorId,impersonatorSession:sessions.get(actor)?.id||null,
+    id:crypto.randomUUID(),listId:crypto.randomUUID(),
     startedAt:now,streams:new Set(),mustChangePassword:false};
   session.logId=await impLog.open({actorId,actorName:actor,targetId:target.id,targetName:target.username,targetRealm:target.realm??HOME,ip});
   recordActivity(session,now);
@@ -316,16 +317,39 @@ function sessionClaims(token,secret,type){
     return claims;
   }catch{return null;}
 }
+// Sessions this process ended because the account signed in again from another
+// browser, keyed by the ended session's ID: when, from which address and browser.
+// Only these are reported as "signed in elsewhere". A cookie this process never
+// took over (one minted by another backend sharing the host and secrets, or a
+// session that ended any other way) is simply expired.
+const takeovers=new Map();
+const TAKEOVER_MEMORY_MS=7*24*60*60*1000;
+function browserOf(agent){
+  const ua=String(agent||'');
+  const name=/Edg\//.test(ua)?'Edge':/OPR\/|Opera/.test(ua)?'Opera':/SamsungBrowser/.test(ua)?'Samsung Internet':
+    /Firefox\//.test(ua)?'Firefox':/Chrome\//.test(ua)?'Chrome':/Safari\//.test(ua)?'Safari':'';
+  const os=/Android/.test(ua)?'Android':/iPhone|iPad|iPod/.test(ua)?'iOS':/Windows/.test(ua)?'Windows':
+    /Mac OS X|Macintosh/.test(ua)?'macOS':/Linux/.test(ua)?'Linux':'';
+  return name && os ? name+' on '+os : name || os || 'an unknown browser';
+}
+function rememberTakeover(session,req){
+  const now=Date.now();
+  for(const [sid,entry] of takeovers)if(now-entry.at>TAKEOVER_MEMORY_MS)takeovers.delete(sid);
+  if(takeovers.size>=1000)takeovers.delete(takeovers.keys().next().value);
+  takeovers.set(session.id,{at:now,ip:String(req.ip||''),browser:browserOf(req.headers['user-agent'])});
+}
 // A genuine refresh token that no longer works:
 // - replayed: it belongs to the live session but was already rotated (a copy
 //   was stolen, or this browser missed a refresh long ago). That ends the session.
-// - replaced: the account has since signed in elsewhere, which took over.
+// - replaced: this process ended its session when the account signed in elsewhere.
 function staleRefresh(req){
   try{
     const claims=jwt.verify(req.cookies?.wa_refresh,REFRESH_SECRET,{algorithms:['HS256'],issuer:'wa-bulk'});
-    const session=claims.typ==='refresh' && currentSession(claims.sub);
-    if(!session)return null;
-    return claims.sid===session.id ? {replayed:session} : {replaced:true};
+    if(claims.typ!=='refresh')return null;
+    const session=currentSession(claims.sub);
+    if(session && claims.sid===session.id)return {replayed:session};
+    const takeover=takeovers.get(claims.sid);
+    return takeover ? {replaced:takeover} : null;
   }catch{return null;}
 }
 function refreshClaims(req){return sessionClaims(req.cookies?.wa_refresh,REFRESH_SECRET,'refresh');}
@@ -371,6 +395,7 @@ app.post('/api/auth/login',limitLogin,async(req,res)=>{
       // server) is signed out instead of locking its owner out.
       let held=session;
       if(session && browser?.sub!==user){
+        rememberTakeover(session,req);
         endSession(session,'signed_in_elsewhere');
         held=null;
       }
@@ -401,7 +426,8 @@ app.post('/api/auth/refresh',(req,res)=>{
       endSession(stale.replayed,'token_reuse');
     }
     // Tell a browser whose session was taken over why it is signed out.
-    return res.status(401).json({error:'Session expired',...(stale?.replaced?{reason:'signed_in_elsewhere'}:{})});
+    // `takenOverBy` says when and from where, so the owner can tell whether it was them.
+    return res.status(401).json({error:'Session expired',...(stale?.replaced?{reason:'signed_in_elsewhere',takenOverBy:stale.replaced}:{})});
   }
   res.json(issue(res,claims.sub,sessions.get(claims.sub)));
 });
@@ -463,6 +489,13 @@ app.post('/api/auth/activity',protectedRoute,(req,res)=>{
     return res.status(409).json({error:'Choose Keep session to continue.',...idleStatus(session)});
   }
   recordActivity(session,now);
+  // Working in an impersonation tab is the Super Admin at the keyboard: keep the
+  // Super Admin session that opened it alive too, or it idles out after seven
+  // minutes while they watch. Only that same session, never a later sign-in.
+  if(session.impersonator){
+    const own=currentSession(session.impersonator,now);
+    if(own && own.id===session.impersonatorSession)recordActivity(own,now);
+  }
   res.json(idleStatus(session));
 });
 function adminAccess(req,res,next){

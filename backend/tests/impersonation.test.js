@@ -100,6 +100,14 @@ test('impersonation: Super Admin only, bearer is the target, target undisturbed,
   // The code is single-use: a second claim fails.
   assert.equal((await claim(code)).status,401);
 
+  // Activity in the impersonation tab keeps the Super Admin's own session alive
+  // too, so it does not idle out while they work in the other tab.
+  const adminDeadline=async()=>(await (await me(admin)).json()).idleExpiresAt;
+  const before=await adminDeadline();
+  await new Promise(resolve=>setTimeout(resolve,30));
+  assert.equal((await fetch(base+'/auth/activity',{method:'POST',headers:{Authorization:'Bearer '+token}})).status,200);
+  assert.ok(await adminDeadline()>before,'the Super Admin idle deadline moved on');
+
   // alice's OWN session is untouched — she keeps working.
   assert.equal((await me(aliceCookie)).status,200);
 
