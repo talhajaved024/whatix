@@ -7,8 +7,9 @@ import {LIST_KINDS} from '../crm.js';
 // the full dropdown filters instead.
 // lists: {campaigns, projects} (already only this user's, from the server).
 // value: {projects: id|'', campaigns: id|''}; onChange(kind, id|'').
-export default function MyTags({lists,value,onChange}){
-  return <div className="crm-mine" role="group" aria-label="Your projects and campaigns">
+// compact: one slim line that scrolls sideways (the Board, where height is precious).
+export default function MyTags({lists,value,onChange,compact=false}){
+  return <div className={'crm-mine'+(compact?' compact':'')} role="group" aria-label="Your projects and campaigns">
     {['projects','campaigns'].map(kind=>{
       const k=LIST_KINDS[kind],items=lists[kind],chosen=value[kind];
       return <div key={kind} className={'crm-mine-group '+kind}>

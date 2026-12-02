@@ -104,9 +104,17 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
   const total=data?.clients.length??0;
   const counts=useMemo(()=>Object.fromEntries(STAGES.map(stage=>[stage.key,(data?.clients??[]).filter(c=>c.stage===stage.key).length])),[data]);
   return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel crm-board-panel">
-    {subtabs}
-    <header className="admin-head">
-      <div><h1>Board</h1><p>{!data?'Loading…':total+' client'+(total===1?'':'s')+(project?' in '+filterLabel('projects',lists.projects,project):'')+' · drag a card, or press a stage dot on it'}</p></div>
+    {/* One compact bar above the board, so the tickets get most of the screen:
+        sub-tabs, title and count, the whole pipeline in one slim bar, then the filters.
+        It wraps onto more lines only when the window is too narrow. */}
+    <header className="crm-topbar">
+      {subtabs}
+      <div className="crm-topbar-title" title="Drag a card to another column, or press a stage dot on it">
+        <h1>Board</h1><span>{!data?'Loading…':total+' client'+(total===1?'':'s')+(project?' in '+filterLabel('projects',lists.projects,project):'')}</span></div>
+      {data&&total>0&&<div className="crm-mini-pipeline" role="img" aria-label={'Pipeline: '+STAGES.map(s=>counts[s.key]+' '+s.label).join(', ')}>
+        <div className="crm-pipeline-bar">{STAGES.map(stage=>counts[stage.key]>0&&<span key={stage.key} style={{flexGrow:counts[stage.key],background:stage.color}} title={stage.label+': '+counts[stage.key]+' ('+percent(counts[stage.key],total)+'%)'}/>)}</div>
+        <ul aria-hidden="true">{STAGES.map(stage=><li key={stage.key}><i className="crm-dot" style={{background:stage.color}}/>{stage.label}<strong>{counts[stage.key]}</strong></li>)}</ul>
+      </div>}
       <div className="crm-filters">
         {admin&&<Dropdown variant="pill" icon="users" label="Show clients of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
         {admin&&<Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>}
@@ -114,17 +122,12 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
           <input type="search" value={search} placeholder={admin?'Search number, name, user, project or campaign':'Search number, name, project or campaign'} onChange={e=>setSearch(e.target.value)}/></label>
       </div>
     </header>
-    {!admin&&<MyTags lists={lists} value={{projects:project,campaigns:campaign}} onChange={(kind,id)=>kind==='projects'?setProject(id):setCampaign(id)}/>}
+    {!admin&&<MyTags compact lists={lists} value={{projects:project,campaigns:campaign}} onChange={(kind,id)=>kind==='projects'?setProject(id):setCampaign(id)}/>}
     {error&&<div className="admin-msg error" role="alert">{error}</div>}
     {!data?<div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>
     :!total&&(project||campaign)?<div className="admin-empty"><h2>No clients here</h2><p>No client is filed under this {project&&campaign?'project and campaign':project?'project':'campaign'}. File clients under it with the pickers on their cards, or choose another.</p></div>
     :!total?<div className="admin-empty"><h2>No clients yet</h2><p>{admin?'Assign customers to users on the Assign Contacts tab or from the chat list. Each one appears here as a card.':'Customers an admin assigns to you appear here as cards.'}</p></div>
     :<>
-    {/* The whole pipeline at a glance: one strip, each stage's share. */}
-    <div className="crm-pipeline" role="img" aria-label={'Pipeline: '+STAGES.map(s=>counts[s.key]+' '+s.label).join(', ')}>
-      <div className="crm-pipeline-bar">{STAGES.map(stage=>counts[stage.key]>0&&<span key={stage.key} style={{flexGrow:counts[stage.key],background:stage.color}} title={stage.label+': '+counts[stage.key]}/>)}</div>
-      <ul>{STAGES.map(stage=><li key={stage.key}><i className="crm-dot" style={{background:stage.color}}/>{stage.label}<strong>{counts[stage.key]}</strong><em>{percent(counts[stage.key],total)}%</em></li>)}</ul>
-    </div>
     <div className={'crm-board'+(dragging?' is-dragging':'')}>
       {STAGES.map(stage=>{
         const cards=columns[stage.key],limit=more[stage.key]??SHOWN;
@@ -134,7 +137,7 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
           onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget))setOver(null);}}
           onDrop={e=>{e.preventDefault();const card=dragging;setDragging(null);setOver(null);if(card)move(card,stage.key);}}>
           <header className="crm-column-head">
-            <span className="crm-column-mark" aria-hidden="true"/><h2>{stage.label}</h2><span className="crm-count">{cards.length}</span>
+            <span className="crm-column-mark" aria-hidden="true"/><h2 title={stage.hint}>{stage.label}<em>{percent(counts[stage.key],total)}%</em></h2><span className="crm-count">{cards.length}</span>
             <small>{stage.hint}</small>
             <span className="crm-column-share" aria-hidden="true"><i style={{width:percent(counts[stage.key],total)+'%'}}/></span>
           </header>
