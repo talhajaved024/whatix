@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import {checkWorkbookSize} from './xlsx-guard.js';
 
 // Case and spacing differences ("water bottles ", "Water Bottles") are one
 // project; any other difference ("Water Bottle") is a separate project.
@@ -42,6 +43,8 @@ export function internationalNumber(entry,country=''){
 // then picks one of the workbook's own project types; nothing is written.
 export async function previewLabelWorkbook(bytes,{country=''}={}){
   if(country && !/^[1-9]\d{0,3}$/.test(country))throw invalid('Enter a country code of 1 to 4 digits, like 92.');
+  // Refused before ExcelJS unpacks it if it would unpack to too much (xlsx-guard.js).
+  checkWorkbookSize(bytes);
   const workbook=new ExcelJS.Workbook();
   try{await workbook.xlsx.load(bytes);}
   catch{throw invalid('Could not read this workbook. Upload an Excel .xlsx file.');}

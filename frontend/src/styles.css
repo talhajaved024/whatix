@@ -120,16 +120,32 @@ form{border-top:1px solid #d7e0d6;padding:12px 15px;background:#f7f9f5}
 .label-picker-row{display:flex;align-items:center;gap:6px;min-width:0}.label-picker-row>.dd{flex:1}
 .label-tool{display:grid;flex:none;place-items:center;width:40px;height:40px;padding:0;border-radius:11px;color:#167456;border:1px solid #16745633;background:#ffffffb3}
 .label-tool:disabled{opacity:.55;cursor:not-allowed}
-.label-manager{width:min(480px,calc(100% - 24px));max-height:85dvh;overflow:auto;text-align:left}
-.label-manager h2,.label-manager>p{margin-bottom:14px}
-.label-manager .label-fields{display:grid;gap:12px;padding:0;background:transparent;border:0}
-.label-fields>label{display:grid;gap:4px}
+/* Manage campaigns: the title and the Cancel/Done bar stay put, and only the middle scrolls (one
+   scroll area, vertical only). It fits any screen: never taller than the visible height, never wider
+   than the window, and wider for an Excel import, whose fields and number list need the room.
+   .idle-dialog is declared later in this file, so these rules carry both classes to win over it. */
+.idle-dialog.label-manager{width:min(480px,calc(100% - 24px));max-height:min(calc(100dvh - 24px),860px);padding:0;overflow:hidden;text-align:left;
+  transition:width .24s cubic-bezier(.2,.8,.2,1)}
+.idle-dialog.label-manager[open]{display:flex;flex-direction:column}
+.idle-dialog.label-manager.wide{width:min(600px,calc(100% - 24px))}
+.label-manager>h2{flex:none;margin:0;padding:24px 24px 12px}
+.label-manager-body{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-gutter:stable;padding:2px 20px 14px 24px}
+.label-manager-body>p{margin:0 0 14px}
+.label-manager>.idle-actions{flex:none;margin:0;padding:12px 24px 20px;border-top:1px solid #dfe9e2}
+.label-manager .label-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:0;background:transparent;border:0}
+.label-fields>*{min-width:0}
+.label-fields>label{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+.label-fields input[type=file]{width:100%;max-width:100%;min-width:0}
+.label-fields small{overflow-wrap:anywhere}
+.label-show-all{margin-top:8px;padding:4px 2px;border:0;background:none;color:#167456;font:inherit;font-size:13px;font-weight:700;cursor:pointer}.label-show-all:hover{text-decoration:underline}
+@media(max-height:560px){.label-manager>h2{padding:16px 20px 8px;font-size:18px}.label-manager-body{padding:2px 16px 10px 20px}.label-manager>.idle-actions{padding:10px 20px 14px}}
+@media(prefers-reduced-motion:reduce){.idle-dialog.label-manager{transition:none}}
 .label-fields fieldset{margin:0;min-width:0;border:1px solid #cdd8cf;border-radius:10px;padding:8px}
 .label-palette{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:4px}
 .label-palette label{position:relative;display:grid;place-items:center;border-radius:6px;min-height:28px;color:#142e23;font-weight:700}
 .label-palette input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:pointer}
 .label-palette label:focus-within{outline:2px solid #204c3e;outline-offset:1px}
-.label-chats,.label-review{max-height:160px;overflow:auto}
+.label-chats{max-height:min(160px,28dvh);overflow:auto;scrollbar-width:thin}
 .label-chats label{display:flex;align-items:center;gap:8px;padding:3px}
 .label-review{margin:4px 0;padding:0;list-style:none}
 .label-review li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;padding:4px 0;overflow-wrap:anywhere}
@@ -646,7 +662,7 @@ main[hidden]{display:none !important}
   background:radial-gradient(circle at 32% 28%,#2fa57a 0%,#167456 55%,#0e4d3a 100%);box-shadow:inset 0 -2px 3px #04120f59,inset 0 1px 1px #ffffff40,0 1px 2px #04120f40}
 .user-pill-name{overflow:hidden;text-overflow:ellipsis}
 button.user-pill{font-family:inherit;line-height:1;cursor:pointer}button.user-pill:focus-visible{outline:3px solid #8ff0b5;outline-offset:2px}
-.pw-form{display:flex;flex-direction:column;gap:12px;min-width:min(340px,80vw);margin-top:12px}.pw-form .um-field{display:flex;flex-direction:column;gap:6px}.pw-form .idle-actions{margin-top:4px}
+.pw-form{display:flex;flex-direction:column;gap:12px;width:min(340px,100%);margin:12px auto 0}.pw-form .um-field{display:flex;flex-direction:column;gap:6px}.pw-form .idle-actions{margin-top:4px}
 @media(max-width:680px){.user-pill{max-width:42px;height:32px;padding:3px}.user-pill-initials{width:26px;height:26px;font-size:11px}.user-pill-name{display:none}}
 @media(prefers-reduced-motion:reduce){.user-pill{transition:none}.user-pill:hover{transform:none}}
 /* Header: the tab bar stays in the exact centre. Equal side columns keep it
@@ -754,7 +770,7 @@ button.reaction-person:hover{background:#f0f2f5}
 
 .group-icon{background:transparent;border:0;padding:0;border-radius:50%;cursor:pointer}.group-details{padding:20px;max-height:80vh;overflow:auto}.group-details h3{margin:16px 0 6px}.group-details ul{list-style:none;padding:0;margin:0}.group-details li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid #dbe5df}.group-details li span{overflow-wrap:anywhere}.group-details li small{white-space:nowrap}
 
-.label-number-pills{display:flex;flex-wrap:wrap;gap:6px;max-height:180px;overflow:auto;list-style:none;margin:8px 0 0;padding:2px}.label-number-pills li{padding:4px 11px;border-radius:999px;background:#d8f4df;color:#174d3d;font-weight:600;font-variant-numeric:tabular-nums}
+.label-number-pills{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:8px 0 0;padding:2px}.label-number-pills li{padding:4px 11px;border-radius:999px;background:#d8f4df;color:#174d3d;font-weight:600;font-variant-numeric:tabular-nums}
 
 .label-delete-trigger{margin:0 0 6px auto;padding:4px 10px;color:#912c29}.label-delete-dialog fieldset{border:0;padding:0;margin:12px 0}.label-delete-dialog fieldset label{display:flex;align-items:flex-start;gap:10px;margin:12px 0}.label-delete-dialog fieldset small{display:block;line-height:1.4}.label-delete-dialog .idle-actions button:last-child{color:#912c29}
 
@@ -1063,3 +1079,18 @@ main:not(.auth-screen),.admin-panel{view-transition-name:workspace}
 :root[data-perf=lite]::view-transition-group(workspace){animation-duration:.2s}
 :root[data-perf=lite]::view-transition-old(workspace){animation-duration:.1s}
 :root[data-perf=lite]::view-transition-new(workspace){animation-duration:.16s;animation-delay:0s}
+
+/* QA pass (Dec 2): nothing may push a screen sideways.
+   - Segmented controls (.um-scope: CRM views, Users scopes) never grow wider than their row; when the
+     labels do not fit they slide sideways inside the pill (no scrollbar shown).
+   - Admins have ten header tabs; between 920px and 1319px they did not fit and the last ones were cut
+     mid-word. There, as below 920px, the tabs that are not selected show their icon only (each keeps
+     its name as a tooltip and for screen readers). */
+.um-scope{max-width:100%;overflow-x:auto;scrollbar-width:none}
+.um-scope::-webkit-scrollbar{display:none}
+.um-scope>button{flex:none;white-space:nowrap}
+@media(min-width:920px) and (max-width:1319px){
+  .mast>.mast-tabs:has(button:nth-child(9)) button svg{display:inline-block}
+  .mast>.mast-tabs:has(button:nth-child(9)) button[aria-selected=false] span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .mast>.mast-tabs:has(button:nth-child(9)) button[aria-selected=false]{padding:6px 9px}
+}

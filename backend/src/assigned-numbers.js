@@ -1,4 +1,7 @@
 export function assignmentStore(db){
+  // Bumped on every write so callers can cache reads (chat coverage, server.js).
+  let version=0;
+  const changed=result=>{version++;return result;};
   const select='SELECT ID AS id,phone_number AS phoneNumber,user_name AS username FROM assigned_numbers';
   const get=(s,id)=>s.get(select+' WHERE ID=?',[id]);
   function save(id,changes){return db.transaction(async s=>{
@@ -13,8 +16,9 @@ export function assignmentStore(db){
     return {status:create?201:200,assignment:{id,phoneNumber,username}};
   });}
   return {
+    version:()=>version,
     list:username=>db.use(s=>username===undefined?s.all(select+' ORDER BY ID'):s.all(select+' WHERE user_name=? ORDER BY ID',[username])),
-    get:id=>db.use(s=>get(s,id)),add:input=>save(null,input),update:save,
-    remove:id=>db.use(async s=>(await s.run('DELETE FROM assigned_numbers WHERE ID=?',[id])).changes?204:404)
+    get:id=>db.use(s=>get(s,id)),add:input=>save(null,input).then(changed),update:(id,changes)=>save(id,changes).then(changed),
+    remove:id=>db.use(async s=>(await s.run('DELETE FROM assigned_numbers WHERE ID=?',[id])).changes?204:404).then(changed)
   };
 }

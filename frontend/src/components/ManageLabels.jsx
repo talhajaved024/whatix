@@ -5,6 +5,9 @@ import Dropdown from './Dropdown.jsx';
 import {parseRecipients} from '../sender.js';
 import {keepSession} from '../auth.js';
 
+// The chosen numbers shown before "Show all": a long import stays one short, scrollable dialog
+// instead of a list scrolling inside it.
+const SHOWN=30;
 const statusText={pending:'Pending',saving:'Adding…',added:'Added',already_added:'Already added',failed:'Failed'};
 
 export default function ManageLabels({canCreate,labels,initialId,chats,onRefresh,onClose}){
@@ -25,6 +28,7 @@ export default function ManageLabels({canCreate,labels,initialId,chats,onRefresh
   },[country]); // eslint-disable-line react-hooks/exhaustive-deps
   const excel=source==='excel';
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [allShown,setAllShown]=useState(false);
   useEffect(()=>{
     dialog.current.showModal();
     return ()=>operation.current?.abort();
@@ -93,9 +97,10 @@ export default function ManageLabels({canCreate,labels,initialId,chats,onRefresh
       if(!signal.aborted)onRefresh(id);
     });
   }
-  return <dialog ref={dialog} className="idle-dialog label-manager" aria-labelledby="label-dialog-title"
+  return <dialog ref={dialog} className={'idle-dialog label-manager'+(page==='contacts'&&excel?' wide':'')} aria-labelledby="label-dialog-title"
     onCancel={e=>{e.preventDefault();if(!busy)onClose();}}>
     <h2 id="label-dialog-title">{{choose:'Manage campaigns',create:'Create campaign',created:'Campaign created',contacts:'Add contacts to campaign'}[page]}</h2>
+    <div className="label-manager-body">
     {page==='choose'&&<div className="label-choices">{canCreate&&<button type="button" className="um-primary" onClick={()=>setPage('create')}>Create campaign</button>}
       <button type="button" className="admin-refresh" onClick={()=>setPage('contacts')}>Add contacts to campaign</button></div>}
     {canCreate&&page==='create'&&<form className="label-fields" onSubmit={e=>{e.preventDefault();if(name.trim())create();}}>
@@ -146,12 +151,15 @@ export default function ManageLabels({canCreate,labels,initialId,chats,onRefresh
       {review.length>0&&<section><h3>Selected contacts ({review.length})</h3>
         {results&&<p role="status">{complete} of {review.length} checked</p>}
         {results&&complete===review.length&&<ImportSummary rows={review}/>}
-        <ul className={excel&&!results?"label-number-pills":"label-review"}>{review.map(r=><li key={r.key}><ContactHighlight id={r.contactId} alternate={r.key}>{excel?r.key:r.contactId.includes('@')?r.contactId:'+'+r.contactId}</ContactHighlight>
-          {results&&<strong>{statusText[r.status]}</strong>}{r.error&&<small className="um-error">{r.error}</small>}</li>)}</ul></section>}
+        <ul className={excel&&!results?"label-number-pills":"label-review"}>{(allShown||results?review:review.slice(0,SHOWN)).map(r=><li key={r.key}><ContactHighlight id={r.contactId} alternate={r.key}>{excel?r.key:r.contactId.includes('@')?r.contactId:'+'+r.contactId}</ContactHighlight>
+          {results&&<strong>{statusText[r.status]}</strong>}{r.error&&<small className="um-error">{r.error}</small>}</li>)}</ul>
+        {!results&&review.length>SHOWN&&<button type="button" className="label-show-all" aria-expanded={allShown} onClick={()=>setAllShown(v=>!v)}>
+          {allShown?'Show fewer':'Show all '+review.length+' numbers'}</button>}</section>}
       {(!results||failed.length>0)&&<button type="button" className="um-primary" disabled={busy||!id||!review.length||(!excel&&!!parsed.invalid.length)} onClick={save}>
         {results?'Retry failed':excel?'Save to campaign':'Add contacts'}</button>}
     </div>}
     {error&&<p className="um-error" role="alert">{error}</p>}
+    </div>
     <div className="idle-actions"><button type="button" className="idle-leave" disabled={busy} onClick={onClose}>{results||page==='created'?'Done':'Cancel'}</button></div>
   </dialog>;
 }

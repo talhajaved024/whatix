@@ -16,8 +16,9 @@ import {senderPhone} from './offline-requirements.js';
 // - `phones`: only when asked: linked ID digits -> phone digits, for the direct
 //             chats that are known by linked ID.
 //
-// A build is reused for `ttlMs` unless a message arrived since (invalidate()),
-// and concurrent requests share one build. Callers that only need who the
+// A build is reused for `ttlMs`. After a message arrived (invalidate()), a build
+// younger than `ttlMs` is still answered while a fresh one is made behind it;
+// concurrent requests share one build. Callers that only need who the
 // contacts are (the Assign Contacts list) pass {stale:true} and accept a build
 // up to `staleMs` old.
 const listed=/^\d+@(?:c\.us|lid|s\.whatsapp\.net)$|^\d+(?:-\d+)?@g\.us$/;
@@ -100,7 +101,15 @@ export function chatList({base,session,headers,ttlMs=15000,staleMs=600000,pageSi
   async function get({stale=false,phones=false,account}={}){
     if(cached && cached.account!==account)reset();
     const age=cached?now()-cached.at:Infinity;
-    const entry=cached && (stale?age<staleMs:!cached.dirty && age<ttlMs)?cached:await load(account);
+    let entry;
+    if(cached && (stale?age<staleMs:!cached.dirty && age<ttlMs))entry=cached;
+    // A message arrived since a build that is still recent: answer that build now
+    // and build afresh behind it (shared), instead of making every admin wait for
+    // a whole rebuild. On a busy number a message arrives every few seconds, so a
+    // dirty list used to mean a full rebuild on almost every request (the load
+    // test, load/run.mjs). New messages reach the browser live meanwhile.
+    else if(cached && !stale && age<ttlMs){entry=cached;load(account).catch(()=>{});}
+    else entry=await load(account);
     const answer={chats:entry.chats,recent:entry.recent};
     if(phones)answer.phones=await (entry.phones??=phonesFor(entry.chats));
     return answer;

@@ -3,6 +3,7 @@ import React, {Component,Suspense,useCallback,useEffect,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {useInboxAvailability} from './inbox-availability.js';
 import {useTeamChat} from './team-chat.js';
+import AccountBell from './components/AccountBell.jsx';
 import TeamChatDock from './components/TeamChat.jsx';
 import MobileTabs from './MobileTabs.jsx';
 import Icon from './components/Icon.jsx';
@@ -129,7 +130,7 @@ function Workspace({user,admin,superUser,impersonating,nav,tab,panel,onLogout,on
     ? <App key={session} account={availability?.account} username={user.username} fullName={user.name} role={user.role} onLogout={onLogout}
         nav={nav} teamChat={teamChat} onShowChat={onShowChat} onSendingChange={setSending} panel={dashboard || panel}/>
     : <><header className="mast"><div className="brand"><img className="logo" src="/whatix.svg" alt=""/>Whatix!</div>
-        {nav}<div className="mast-end"><button type="button" className="auth-logout" onClick={onLogout}>Log out</button><AccountMenu name={user.name||user.username}/></div></header>
+        {nav}<div className="mast-end"><AccountBell teamChat={impersonating?null:teamChat}/><button type="button" className="auth-logout" onClick={onLogout}>Log out</button><AccountMenu name={user.name||user.username}/></div></header>
         {!(dashboard || panel) && <section id="panel-chat" className="inbox-empty">
           {!elsewhere && !resume && <InboxSwitcher admin={admin} username={user.username}/>}
           <div className="inbox-status" role="status">
@@ -158,6 +159,8 @@ function AuthGate(){
  const [tab,setTab]=useState('chat');
  const [logoutError,setLogoutError]=useState('');
  const [switchedTo,setSwitchedTo]=useState(takeAccountSwitch);
+ // The note sits over the top of the screen (filters, toolbars), so it also goes by itself once read.
+ useEffect(()=>{if(!switchedTo)return;const timer=setTimeout(()=>setSwitchedTo(null),15000);return ()=>clearTimeout(timer);},[switchedTo]);
  useEffect(()=>{
   const apply=ok=>{setUser(currentUser());setState(ok?'authenticated':'guest');};
   const unsubscribe=onAuthChange(apply);initializeSession().then(apply);return unsubscribe;
@@ -244,7 +247,7 @@ function AuthGate(){
  let panel=null;
  if(tab==='dashboard')panel=<Boundary key="dashboard" name="dashboard"><Suspense fallback={<PanelLoading/>}><Dashboard id="panel-dashboard" labelledBy="tab-dashboard" admin={admin}/></Suspense></Boundary>;
  const crmTabs=<div className="um-scope crm-subtabs" role="tablist" aria-label="CRM views">
-  {CRM_VIEWS.filter(([key])=>admin||!ADMIN_CRM_VIEWS.includes(key)).map(([key,label,icon])=><button key={key} type="button" role="tab" aria-selected={crmView===key} onClick={()=>{if(key!==crmView)smoothly(()=>{setReminderFocus(null);setCrmView(key);});}}><Icon name={icon} size={15}/>{label}</button>)}
+  {CRM_VIEWS.filter(([key])=>admin||!ADMIN_CRM_VIEWS.includes(key)).map(([key,label,icon])=><button key={key} type="button" role="tab" title={label} aria-selected={crmView===key} onClick={()=>{if(key!==crmView)smoothly(()=>{setReminderFocus(null);setCrmView(key);});}}><Icon name={icon} size={15}/><span>{label}</span></button>)}
  </div>;
  if(tab==='crm')panel=openChat=><Boundary key={'crm-'+crmView} name={crmView==='board'?'CRM board':crmView==='calendar'?'calendar':crmView}><Suspense fallback={<PanelLoading/>}>
   {admin&&ADMIN_CRM_VIEWS.includes(crmView)?<Campaigns key={crmView} kind={crmView} id="panel-crm" labelledBy="tab-crm" subtabs={crmTabs} onForbidden={()=>setCrmView('board')}/>

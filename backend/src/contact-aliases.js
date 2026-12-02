@@ -40,6 +40,18 @@ export function contactAliases(store,{max=2000}={}){
       maps.set(username,names);
       await (Object.keys(names).length?store.put(username,JSON.stringify(names)):store.drop(username));
       return {...names};
+    },
+    // The account was deleted: its names go with it, so a later account given the
+    // same username starts with none.
+    async forget(username){maps.delete(username);await store.drop(username);},
+    // The account was renamed: its names follow it.
+    async rename(from,to){
+      if(from===to)return;
+      await ensure(from);
+      const names=maps.get(from)??{};
+      maps.delete(from);maps.set(to,names);
+      await store.drop(from);
+      await (Object.keys(names).length?store.put(to,JSON.stringify(names)):store.drop(to));
     }
   };
 }

@@ -59,11 +59,30 @@ test('a build is shared, reused briefly, and rebuilt after a message',async()=>{
   clock+=2000;await list.get();
   assert.equal(fake.count('/chats/overview'),2);          // older than the lifetime
   list.invalidate();await list.get();
-  assert.equal(fake.count('/chats/overview'),3);          // a message arrived
+  assert.equal(fake.count('/chats/overview'),3);          // a message arrived: built afresh (behind the answer)
+  await new Promise(resolve=>setImmediate(resolve));      // that build finishes
   list.invalidate();clock+=300000;await list.get({stale:true});
   assert.equal(fake.count('/chats/overview'),3);          // the contact list accepts an older build
   clock+=400000;await list.get({stale:true});
   assert.equal(fake.count('/chats/overview'),4);          // but not one that old
+});
+
+test('after a message, a recent list is answered at once and the next one is fresh',async()=>{
+  let clock=1000;
+  const chats=[{id:'1@c.us',lastMessage:text('a','first')}];
+  const fake=waha(chats);
+  const list=make(fake,{now:()=>clock,ttlMs:15000});
+  assert.equal((await list.get()).chats[0].lastMessage.body,'first');
+  chats[0]={id:'1@c.us',lastMessage:text('b','second')};
+  list.invalidate();clock+=2000;
+  assert.equal((await list.get()).chats[0].lastMessage.body,'first');   // no wait for a rebuild
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal((await list.get()).chats[0].lastMessage.body,'second');  // the rebuild made behind it
+  assert.equal(fake.count('/chats/overview'),2);
+  // Older than the lifetime and changed: that one waits for a fresh build.
+  chats[0]={id:'1@c.us',lastMessage:text('c','third')};
+  list.invalidate();clock+=20000;
+  assert.equal((await list.get()).chats[0].lastMessage.body,'third');
 });
 
 test('a message that arrives during a build leaves that build marked old',async()=>{

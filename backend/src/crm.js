@@ -86,10 +86,31 @@ const dueWhere=` AND r.done=0 AND (r.due_date<? OR (r.due_date=? AND (r.due_time
 const followUpSelect=`SELECT f.ID AS id,f.session,f.phone_number AS phoneNumber,f.action,f.note,f.created_at AS at,
  f.user_id AS userId,u.USER_NAME AS username,u.NAME AS name FROM crm_followups f LEFT JOIN users u ON u.ID=f.user_id`;
 
-export function crmStore(db){
+// assignmentVersion(): changes whenever customers are assigned or accounts change
+// (server.js passes the campaign and account stores' versions); without it the
+// assignment lookups below are not cached.
+export function crmStore(db,{assignmentVersion=null,now=()=>Date.now()}={}){
   const marks=ids=>ids.map(()=>'?').join(',');
   const list=kind=>LISTS[kind];
+  // One person's assigned customers (number, line and phone only), kept until an
+  // assignment changes, and at most a minute. Reminders, the bell and follow-ups
+  // ask for them on every request; with a thousand people online that was most
+  // of the database's work (load test, load/run.mjs). Read-only for callers.
+  const assignedCache=new Map(),ASSIGNED_MS=60000;
+  async function assignments(realm,userId){
+    const key=realm+'|'+userId,stamp=assignmentVersion?.(),hit=assignedCache.get(key);
+    if(stamp!==undefined && hit && hit.stamp===stamp && now()-hit.at<ASSIGNED_MS)return hit.rows;
+    const rows=await db.use(s=>s.all(`SELECT c.phone_number AS phoneNumber,g.session,g.campaign_phone AS campaignPhone,u.ID AS userId,u.REALM AS realm
+      FROM campaign_contacts c JOIN campaign_grants g ON g.ID=c.grant_id JOIN users u ON u.ID=g.user_id
+      WHERE u.REALM=? AND u.ID=? ORDER BY c.ID DESC`,[realm,userId]));
+    if(stamp!==undefined && stamp===assignmentVersion()){
+      assignedCache.delete(key);assignedCache.set(key,{stamp,rows,at:now()});
+      while(assignedCache.size>20000)assignedCache.delete(assignedCache.keys().next().value);
+    }
+    return rows;
+  }
   return {
+    assignments,
     // The clients of the given users (every one of a realm when userIds is null).
     clients:(realm,userIds=null)=>db.use(s=>userIds && !userIds.length?[]:s.all(clientSelect+' WHERE u.REALM=?'+
       (userIds?' AND u.ID IN ('+marks(userIds)+')':'')+' ORDER BY COALESCE(c.stage_at,c.assigned_at) DESC,c.ID DESC',[realm,...(userIds??[])])),
@@ -337,12 +358,16 @@ export function crmRoutes({store,viewer,onReminder}){
   const shaped=(row,me)=>({...row,mine:row.userId===me.id});
   const sharedRow=row=>({...row,mine:false,shared:true});
   // A regular user's clients' numbers: what admins' reminders are shared with them by.
-  const myPhones=async me=>me.admin?[]:[...new Set((await store.clients(me.realm,[me.id])).map(c=>c.phoneNumber))];
+  const myPhones=async me=>me.admin?[]:[...new Set((await store.assignments(me.realm,me.id)).map(c=>c.phoneNumber))];
   const byDue=(a,b)=>a.dueDate.localeCompare(b.dueDate)||(a.dueTime??'99:99').localeCompare(b.dueTime??'99:99')||a.id-b.id;
   router.get('/reminders',run(async(req,res,me)=>{
     const {from,to}=req.query;
     if(!validDate(from) || !validDate(to) || from>to || Date.parse(to)-Date.parse(from)>100*86400000)throw fail(400,'Send from and to as dates at most 100 days apart.');
-    const own=(await store.reminders(chosen(req,me,me.people),from,to)).map(row=>shaped(row,me));
+    // Someone else's reminder about a client on a WhatsApp number this admin may
+    // not open stays hidden, like that client (their own, and notes tied to no
+    // number, always show).
+    const own=(await store.reminders(chosen(req,me,me.people),from,to))
+      .filter(row=>row.userId===me.id || !row.session || me.opens(row.session)).map(row=>shaped(row,me));
     const shared=(await store.sharedReminders(me.realm,me.id,await myPhones(me),from,to)).map(sharedRow);
     res.json({reminders:tagged([...own,...shared].sort(byDue),req.query),
       users:me.admin?me.people.map(({id,name,username})=>({id,name:name||username,username})):undefined});
@@ -374,7 +399,7 @@ export function crmRoutes({store,viewer,onReminder}){
       // Tied to the WhatsApp number that client is assigned on, when it is one of this user's clients.
       next.session=null;
       if(body.phoneNumber!==null){
-        const mine=(await store.clients(me.realm,[me.id])).find(row=>row.phoneNumber===body.phoneNumber);
+        const mine=(await store.assignments(me.realm,me.id)).find(row=>row.phoneNumber===body.phoneNumber);
         next.session=mine?.session??null;
       }
     }
@@ -462,7 +487,9 @@ export function crmRoutes({store,viewer,onReminder}){
   async function clientOf(me,session,phone){
     if(typeof session!=='string' || !session || session.length>100)throw fail(400,'Send the WhatsApp number of the client.');
     if(!validPhone(phone))throw fail(400,'Send the client number, digits only.');
-    const row=(await visible(me,me.admin?staff(me).map(person=>person.id):[me.id])).find(c=>c.session===session && c.phoneNumber===phone);
+    // A regular user's own: from their (cached) assignments; an admin's: the clients they can see.
+    const rows=me.admin?await visible(me,staff(me).map(person=>person.id)):await store.assignments(me.realm,me.id);
+    const row=rows.find(c=>c.session===session && c.phoneNumber===phone);
     if(!row)throw fail(404,'This client is no longer assigned.');
     return row;
   }

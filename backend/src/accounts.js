@@ -51,7 +51,7 @@ export function accountStore(db,admin,cipher){
   const unchanged=(now,before)=>now && now.USER_NAME===before.USER_NAME && now.PASSWORD===before.PASSWORD;
   const reserved=u=>u===admin||u==='super_user';
   const exists=(s,u)=>s.get('SELECT ID FROM users WHERE USER_NAME=?',[u]);
-  return {
+  const store={
     usernameAvailable:u=>db.use(async s=>!reserved(u)&&!await exists(s,u)),
     list:()=>db.use(async s=>(await s.all(ROW+' ORDER BY u.ID')).map(profile)),
     get:id=>db.use(async s=>profile(await get(s,id))),
@@ -115,7 +115,10 @@ export function accountStore(db,admin,cipher){
     },
     async login(username,password,ip,verified){
       const checked=await db.use(s=>s.get('SELECT * FROM users WHERE USER_NAME=?',[username]));
-      if(!checked || !await matches(checked,password))return {status:401};
+      // An unknown username costs the same hash as a wrong password, so the response
+      // time does not tell which usernames exist.
+      if(!checked){await derive(String(password),'0'.repeat(32),64);return {status:401};}
+      if(!await matches(checked,password))return {status:401};
       return db.use(async s=>{
         const row=await get(s,checked.ID);
         // Renamed, deleted or given a new password while the hash ran: not this password any more.
@@ -155,4 +158,22 @@ export function accountStore(db,admin,cipher){
       afterSave({...user,banLogin});return 204;
     });}
   };
+  // The account list, kept in memory until an account is written: team chat,
+  // the record checks of admins and the Users tab read the whole list on every
+  // request, which the load test (load/run.mjs) showed as the costliest database
+  // work with a thousand people online. Every write below goes through this
+  // store, so it clears the copy. Callers get copies and may change them freely.
+  let listed=null,version=0;
+  const list=store.list;
+  store.list=async()=>{
+    let rows=listed;
+    if(!rows){const seen=version;rows=await list();if(seen===version)listed=rows;}
+    return rows.map(row=>({...row}));
+  };
+  for(const name of ['add','update','remove','login','changePassword','ban']){
+    const write=store[name];
+    store[name]=async(...args)=>{try{return await write.apply(store,args);}finally{version++;listed=null;}};
+  }
+  store.version=()=>version;
+  return store;
 }

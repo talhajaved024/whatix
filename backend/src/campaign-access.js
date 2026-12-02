@@ -33,9 +33,16 @@ export function campaignAccess({session,base,headers,store,requirements,primary,
     }
     const {grant}=hit;
     if(!grant)return null;
+    // Built once while neither the grant nor the requirement numbers change
+    // (numbersFor returns the same array until a requirement is written): live
+    // events ask this for every open stream on every message. Read-only for callers.
+    const fromRequirements=await requirements.numbersFor(userId,session,primary);
+    if(hit.access && hit.fromRequirements===fromRequirements)return hit.access;
     const numbers=new Set(grant.contacts.map(c=>String(c.phoneNumber)));
-    for(const n of await requirements.numbersFor(userId,session,primary))numbers.add(String(n));
-    return {phone,labels:grant.labels,numbers,userId};
+    for(const n of fromRequirements)numbers.add(String(n));
+    hit.fromRequirements=fromRequirements;
+    hit.access={phone,labels:grant.labels,numbers,userId};
+    return hit.access;
   }
   // A linked ID's phone never changes; unknown ones are retried after a minute.
   const lids=new Map();

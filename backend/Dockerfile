@@ -11,5 +11,9 @@ COPY src ./src
 # server.js unreadable and the API in a restart loop: make the code readable
 # whatever the checkout's permissions were.
 RUN chmod -R a+rX /app/src
+# SQLite, password hashing (scrypt) and file access share Node's thread pool,
+# 4 threads by default: a burst of sign-ins could hold every database query
+# behind the hashing (load test, load/run.mjs). 16 keeps them apart.
+ENV UV_THREADPOOL_SIZE=16
 USER node
 CMD ["node", "src/server.js"]

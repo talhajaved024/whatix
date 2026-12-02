@@ -149,7 +149,9 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
     const current = () => { if (SESSION !== opened) controller.abort(); controller.signal.throwIfAborted(); };
     function show(chats) {
       setDirectory(previous => new Map([...previous,...chats.map(c=>[c.id,c.name || c._chat?.name || c.id])]));
-      setActivity(previous => new Map([...previous,...chats.map(c=>[c.id,(Number(c._chat?.t) || Number(c.lastMessage?.timestamp) || 0)*1000])]));
+      // The newer of the two: a list answered from the server's recent copy never
+      // moves back a chat that a live message has just moved up.
+      setActivity(previous => new Map([...previous,...chats.map(c=>[c.id,Math.max(previous.get(c.id) || 0,(Number(c._chat?.t) || Number(c.lastMessage?.timestamp) || 0)*1000)])]));
       // The chat's own time (_chat.t) stands in if its last message has none.
       append(chats.map(c=>historicalMessage(c.id,c.lastMessage,Number(c._chat?.t)*1000)));
     }

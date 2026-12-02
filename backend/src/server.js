@@ -37,7 +37,7 @@ import http from 'node:http';
 import express from 'express';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
-import { rateLimit } from 'express-rate-limit';
+import { failureLimiter, knownNetworks, networkOf } from './login-trust.js';
 import jwt from 'jsonwebtoken';
 import { WebSocket } from 'ws';
 
@@ -54,6 +54,11 @@ const roleOf = username => sessions.get(username)?.isAdmin ? (username===USERNAM
 const realmOf = username => sessions.get(username)?.realm ?? HOME;
 const ACCESS_SECRET = process.env.JWT_ACCESS_SECRET;
 const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET;
+// Token keys built once: given a plain string, jsonwebtoken first tries to parse
+// it as a public key on every verify (a thrown error each time), which the load
+// test showed among the costliest work per request. Tokens stay the same.
+const ACCESS_KEY = crypto.createSecretKey(Buffer.from(ACCESS_SECRET));
+const REFRESH_KEY = crypto.createSecretKey(Buffer.from(REFRESH_SECRET));
 const WAHA = (process.env.WAHA_URL || 'http://127.0.0.1:3000').replace(/\/$/,'');
 const SESSION = process.env.WAHA_SESSION || 'TEST_BULK';
 const usersPath=resolve(process.env.USER_WORKBOOK_PATH || 'data/users.xlsx');
@@ -74,7 +79,8 @@ if(production)accounts.passwordMatches(USERNAME,'admin').then(weak=>{
 const assigned=assignmentStore(db);
 const impLog=impersonationLog(db);
 const campaignStoreDb=campaignStore(db);
-const crm=crmStore(db);
+// Assignment lookups are cached until customers are assigned or accounts change.
+const crm=crmStore(db,{assignmentVersion:()=>campaignStoreDb.version()+'|'+accounts.version()});
 const realms=await realmStore(db,{onMoved:()=>campaignStoreDb.touch()});
 // May this account open this WhatsApp number at all (realms.js)?
 // - Only inside its own realm. The Super Admin belongs to HOME here, so an
@@ -111,20 +117,33 @@ const coverages=new Map();   // session -> chatCoverage
 function coverageFor(name){
   if(coverages.has(name))return coverages.get(name);
   const main=name===SESSION;
+  const memberNumbers=new Map(); // userId -> {stamp, fromRequirements, username, numbers}
   const made=chatCoverage({
     onlineStaff:()=>[...sessions.keys()].map(username=>currentSession(username)).filter(Boolean)
       // An impersonation session is the Super Admin watching as someone else; it
       // never changes who covers a number or how auto-replies behave. The target's
       // own session, if they are online, already stands for them here.
       .filter(session=>!session.impersonator)
+      // Only people who can open this number cover its chats (a regular user of
+      // another realm never does): with many people online, loading everyone's
+      // numbers for every number was the costliest database work at sign-in.
+      .filter(session=>canOpen(session.username,name))
       // Only admins who hold this number cover its chats.
-      .map(session=>({username:session.username,userId:session.userId,isAdmin:(session.username===USERNAME || !!session.isAdmin) && canOpen(session.username,name)})),
+      .map(session=>({username:session.username,userId:session.userId,isAdmin:session.username===USERNAME || !!session.isAdmin})),
     numbersFor:async member=>{
       const phone=await phones.phone(name).catch(()=>null);
+      const fromRequirements=await requirements.numbersFor(member.userId,name,main);
+      // Kept per person until an assignment changes (store versions): a refresh
+      // after one sign-in then reads only the people whose numbers may differ.
+      const stamp=phone+'|'+campaignStoreDb.version()+'|'+assigned.version();
+      const hit=memberNumbers.get(member.userId);
+      if(hit && hit.stamp===stamp && hit.fromRequirements===fromRequirements && hit.username===member.username)return hit.numbers;
       const grant=phone && await campaignStoreDb.get(name,phone,member.userId);
       // Legacy assigned numbers belong to the main number only.
-      return [...(main?(await assigned.list(member.username)).map(row=>row.phoneNumber):[]),
-        ...(grant?grant.contacts.map(contact=>contact.phoneNumber):[]),...await requirements.numbersFor(member.userId,name,main)];
+      const numbers=[...(main?(await assigned.list(member.username)).map(row=>row.phoneNumber):[]),
+        ...(grant?grant.contacts.map(contact=>contact.phoneNumber):[]),...fromRequirements];
+      if(stamp===phone+'|'+campaignStoreDb.version()+'|'+assigned.version())memberNumbers.set(member.userId,{stamp,fromRequirements,username:member.username,numbers});
+      return numbers;
     },
     phoneFor:chatId=>senderPhone(chatId,WAHA,name,wahaHeaders)
   });
@@ -177,24 +196,37 @@ app.use((req,res,next)=>{
   next();
 });
 // Only failed login attempts count; normal refreshes must never lock out sign-in.
-function createLoginLimiter(){
-  return rateLimit({windowMs:15*60*1000,limit:10,skipSuccessfulRequests:true,requestWasSuccessful:(_req,res)=>res.statusCode<400 || res.statusCode===409,standardHeaders:'draft-7',legacyHeaders:false,message:{error:'Too many failed login attempts. Try again in 15 minutes.'}});
-}
-const adminLoginLimiter=createLoginLimiter();
-const regularLoginLimiter=createLoginLimiter();
-// Per account as well as per IP: guessing one account's password from many
-// addresses is throttled too. Successful sign-ins do not count.
-const accountLoginLimiter=rateLimit({windowMs:15*60*1000,limit:30,skipSuccessfulRequests:true,
-  requestWasSuccessful:(_req,res)=>res.statusCode<400 || res.statusCode===409,standardHeaders:'draft-7',legacyHeaders:false,
-  keyGenerator:req=>'account:'+String(req.loginCredentials?.username??'').trim().toLowerCase().slice(0,128),
-  message:{error:'Too many failed login attempts for this account. Try again in 15 minutes.'}});
+// Failed sign-ins are limited per network (an IPv6 host's whole /64) and per
+// account, counting only attempts that finished and failed (login-trust.js): 10
+// per network in 15 minutes (the configured admin's sign-ins have an allowance of
+// their own), and 30 per account from anywhere. A network the account signed in
+// from recently is exempt from the account limit, so failures sent from elsewhere
+// cannot lock the owner out. Successful sign-ins never count, however many people
+// sign in at once from one address.
+const LOGIN_WINDOW_MS=15*60*1000;
+const adminLoginFailures=failureLimiter({limit:10,windowMs:LOGIN_WINDOW_MS});
+const regularLoginFailures=failureLimiter({limit:10,windowMs:LOGIN_WINDOW_MS});
+const accountLoginFailures=failureLimiter({limit:30,windowMs:LOGIN_WINDOW_MS});
+const signedInFrom=knownNetworks();
 function limitLogin(req,res,next){
   const encoded=req.body?.credentials;
   if(typeof encoded==='string' && encoded.length<=4096 && /^[A-Za-z0-9+/]+={0,2}$/.test(encoded)){
     try{req.loginCredentials=JSON.parse(Buffer.from(encoded,'base64').toString('utf8'));}catch{}
   }
-  const limiter=req.loginCredentials?.username===USERNAME ? adminLoginLimiter : regularLoginLimiter;
-  return limiter(req,res,err=>err?next(err):accountLoginLimiter(req,res,next));
+  const username=req.loginCredentials?.username;
+  const network='ip:'+networkOf(req.ip),perNetwork=username===USERNAME?adminLoginFailures:regularLoginFailures;
+  const account=typeof username==='string'?'account:'+username.trim().toLowerCase().slice(0,128):null;
+  const trusted=account!==null && signedInFrom.has(username,req.ip);
+  let wait=perNetwork.blocked(network),message='Too many failed login attempts. Try again in 15 minutes.';
+  if(!wait && account && !trusted){wait=accountLoginFailures.blocked(account);if(wait)message='Too many failed login attempts for this account. Try again in 15 minutes.';}
+  if(wait){res.set('Retry-After',String(wait));return res.status(429).json({error:message});}
+  res.on('finish',()=>{
+    // 409 (log out of the other account first) is not a wrong password.
+    if(res.statusCode<400 || res.statusCode===409)return;
+    perNetwork.fail(network);
+    if(account && !trusted)accountLoginFailures.fail(account);
+  });
+  next();
 }
 const cookieBase={httpOnly:true,secure:COOKIE_SECURE,sameSite:'strict',path:'/'};
 const tokenCookie={...cookieBase,maxAge:15*60*1000};
@@ -237,8 +269,8 @@ function issue(res,user,session){
   const jti=crypto.randomUUID();
   if(session.jti){session.prevJti=session.jti;session.rotatedAt=Date.now();}
   const sid=session.id;
-  const access=jwt.sign({sub:user,typ:'access',sid},ACCESS_SECRET,{algorithm:'HS256',expiresIn:'15m',issuer:'wa-bulk'});
-  const refresh=jwt.sign({sub:user,typ:'refresh',sid,jti},REFRESH_SECRET,{algorithm:'HS256',expiresIn:'7d',issuer:'wa-bulk'});
+  const access=jwt.sign({sub:user,typ:'access',sid},ACCESS_KEY,{algorithm:'HS256',expiresIn:'15m',issuer:'wa-bulk'});
+  const refresh=jwt.sign({sub:user,typ:'refresh',sid,jti},REFRESH_KEY,{algorithm:'HS256',expiresIn:'7d',issuer:'wa-bulk'});
   session.jti=jti;
   session.expiresAt=jwt.decode(refresh).exp*1000;
   sessions.set(user,session);
@@ -268,7 +300,7 @@ const impKey=()=>'imp '+crypto.randomUUID();
 const isImpersonation=username=>typeof username==='string' && username.startsWith('imp ');
 function sweepHandoffs(now){for(const [code,entry] of handoffs)if(now>entry.expiresAt)handoffs.delete(code);}
 function impAccessToken(key,session){
-  return jwt.sign({sub:key,typ:'access',sid:session.id,imp:true},ACCESS_SECRET,{algorithm:'HS256',expiresIn:IMP_ACCESS_SECONDS,issuer:'wa-bulk'});
+  return jwt.sign({sub:key,typ:'access',sid:session.id,imp:true},ACCESS_KEY,{algorithm:'HS256',expiresIn:IMP_ACCESS_SECONDS,issuer:'wa-bulk'});
 }
 // The identity a /me or claim reports for an impersonation session: the real
 // target, flagged so the app can show its "viewing as" bar (only the Super Admin
@@ -344,7 +376,7 @@ function rememberTakeover(session,req){
 // - replaced: this process ended its session when the account signed in elsewhere.
 function staleRefresh(req){
   try{
-    const claims=jwt.verify(req.cookies?.wa_refresh,REFRESH_SECRET,{algorithms:['HS256'],issuer:'wa-bulk'});
+    const claims=jwt.verify(req.cookies?.wa_refresh,REFRESH_KEY,{algorithms:['HS256'],issuer:'wa-bulk'});
     if(claims.typ!=='refresh')return null;
     const session=currentSession(claims.sub);
     if(session && claims.sid===session.id)return {replayed:session};
@@ -352,10 +384,10 @@ function staleRefresh(req){
     return takeover ? {replaced:takeover} : null;
   }catch{return null;}
 }
-function refreshClaims(req){return sessionClaims(req.cookies?.wa_refresh,REFRESH_SECRET,'refresh');}
+function refreshClaims(req){return sessionClaims(req.cookies?.wa_refresh,REFRESH_KEY,'refresh');}
 function accessClaims(req){
   const token=req.cookies?.wa_access || (/^Bearer (.+)$/.exec(req.headers.authorization || '')||[])[1];
-  return sessionClaims(token,ACCESS_SECRET,'access');
+  return sessionClaims(token,ACCESS_KEY,'access');
 }
 function protectedRoute(req,res,next){
   const claims=accessClaims(req);
@@ -411,6 +443,7 @@ app.post('/api/auth/login',limitLogin,async(req,res)=>{
     // Bounded, so a slow WAHA cannot hold the reply until the browser gives up
     // on a sign-in the server already completed.
     if(result.status===200){
+      signedInFrom.remember(user,req.ip);
       await Promise.race([coverage.changed().catch(()=>{}),new Promise(done=>setTimeout(done,3000).unref?.())]);
       return res.json(result.body);
     }
@@ -944,6 +977,8 @@ app.route('/api/admin/users/:id')
         (isOwner(req.auth.sub) || (!Object.hasOwn(req.body,'username') && !Object.hasOwn(req.body,'isAdmin')));};
       const result=await accounts.update(req.accountId,req.body,allowed,revokeAccount);
       if(result.status===200){
+        // Renamed: the user's own customer names follow the account.
+        if(current.username!==result.user.username)await aliases.rename(current.username,result.user.username).catch(()=>console.error('Contact names could not follow a renamed account'));
         if(req.body.banLogin===true)revokeBanned(result.user);
         // No longer an admin: the numbers allotted to them as one are taken back.
         if(req.body.isAdmin===false && realms.adminSessions(req.accountId).length)await realms.setAdmin(req.accountId,[]).catch(()=>realms.refresh());
@@ -970,7 +1005,10 @@ app.route('/api/admin/users/:id')
       // their numbers, which return to the Super Admin.
       const held=target.realm===target.id?realms.sessions(target.id):[];
       const status=await accounts.remove(req.accountId,account=>canManageAccount(req.auth.sub,account),
-        account=>{revokeAccount(account);teamChatServer.forget(account.id);});
+        account=>{revokeAccount(account);teamChatServer.forget(account.id);
+          // Kept per username: erased, or the next account given this username would inherit them.
+          aliases.forget(account.username).catch(()=>console.error('The contact names of a deleted account could not be erased'));
+          notices.forget(account.username).catch(()=>console.error('The notices of a deleted account could not be erased'));});
       if(status===204){
         await realms.refresh();campaignStoreDb.touch();
         if(target.realm===target.id){
@@ -1081,7 +1119,8 @@ const assignmentUnavailable='Assignment database unavailable.';
 app.get('/api/assigned-numbers',protectedRoute,async(req,res)=>{
   const regular=roleOf(req.auth.sub)==='user';
   // The older per-user numbers belong to the main number, which is not an Outsider's.
-  if(realmOf(req.auth.sub)!==HOME)return res.json({assignments:[]});
+  // An admin who was not allotted the main number sees none of its assignments.
+  if(realmOf(req.auth.sub)!==HOME || (!regular && !canOpen(req.auth.sub,SESSION)))return res.json({assignments:[]});
   if(regular){req.url='/api/campaign-contacts';return (await inboxRouter(SESSION))(req,res,()=>res.sendStatus(404));}
   const {username}=req.query;
   if(!regular && username!==undefined && !accountFields.username(username))return res.status(400).json({error:'Invalid username'});
@@ -1098,7 +1137,7 @@ app.get('/api/assigned-numbers',protectedRoute,async(req,res)=>{
   catch{res.status(503).json({error:assignmentUnavailable});}
 });
 app.use('/api/admin/assigned-numbers',protectedRoute,adminAccess,(req,res,next)=>
-  realmOf(req.auth.sub)===HOME?next():res.status(403).json({error:'This list belongs to the main WhatsApp number.'}));
+  realmOf(req.auth.sub)===HOME && canOpen(req.auth.sub,SESSION)?next():res.status(403).json({error:'This list belongs to the main WhatsApp number.'}));
 app.post('/api/admin/assigned-numbers',protectedRoute,adminAccess,async(req,res)=>{
   if(!validAssignment(req.body,false))return res.status(400).json({error:'Send a numeric phoneNumber (up to 15 digits) and a username'});
   try{
@@ -1232,6 +1271,15 @@ async function currentNotices(username,userId){
   if(stale.length)notices.remove(username,stale.map(row=>row.id)).catch(()=>{});
   return kept;
 }
+// The signed-in user's own notices, for the bell when no WhatsApp inbox is open
+// (an account with no number yet, or whose number is down): the inbox stream
+// carries them otherwise. Only this account's, whatever its realm, never anyone
+// else's; dismissed ones are left out.
+app.get('/api/assignment-notices',protectedRoute,async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  try{res.json({notices:(await currentNotices(req.username,req.userId)).filter(row=>!row.hidden)});}
+  catch{res.status(503).json({error:'Could not load notifications'});}
+});
 // The user opened or dismissed notices: one (/:id), several together (body
 // {ids}, a grouped entry), or all of theirs (neither).
 const noticeId=id=>typeof id==='string' && /^[0-9a-f-]{36}$/.test(id);
@@ -1333,7 +1381,7 @@ const server=http.createServer(app);
 const chatRole=account=>account.username===USERNAME?'super_user':account.isAdmin?'admin':'user';
 const teamChatServer=teamChat({server,allowedOrigin:isAllowedOrigin,otherUpgrade:dashboardUpgrade(WAHA,wahaHeaders),
   authenticate:({cookies})=>{
-    const claims=sessionClaims(cookies.wa_access,ACCESS_SECRET,'access');
+    const claims=sessionClaims(cookies.wa_access,ACCESS_KEY,'access');
     const session=claims && sessions.get(claims.sub);
     // Team chat and the WAHA dashboard socket wait until a required password change is done.
     if(!session || session.mustChangePassword)return null;
@@ -1408,6 +1456,10 @@ async function createInboxRouter(SESSION){
   const MAX_STREAMS_PER_USER=8;
   const userStreams=new Map();
   function allowedWaha(method,path,role){
+    // No chat or message ID holds a slash, a backslash or a dot segment, plain or
+    // encoded. A path with one could climb out of this number's WAHA path into
+    // another number's (realm-chat-isolation.test.js), so it is never forwarded.
+    if(/%2f|%5c|%2e|%25|\\|(?:^|\/)\.\.?(?:\/|$)/i.test(path)) return false;
     if(method==='POST' && sendRoutes.has(path.slice('/api/'.length))) return true;
     if(method!=='GET' && method!=='HEAD') return false;
     if(path.startsWith('/api/files/') && path.slice(11).includes('/') && !path.startsWith('/api/files/'+encodeURIComponent(SESSION)+'/'))return false;
@@ -1666,7 +1718,9 @@ async function createInboxRouter(SESSION){
       if(upstream.status===401 || upstream.status===403) {
         // The app's JWT was already validated. This status comes from WAHA, not the login session.
         await upstream.body?.cancel();
-        return res.status(502).json({error:'WAHA rejected the backend API key or access permissions (upstream HTTP '+upstream.status+'). Verify WAHA_API_KEY and WAHA_URL in backend/.env.'});
+        // The setup detail goes to the server log only, not to whoever is signed in.
+        console.error('WAHA rejected the backend API key (upstream HTTP '+upstream.status+'). Verify WAHA_API_KEY and WAHA_URL in backend/.env.');
+        return res.status(502).json({error:'The WhatsApp service is not available right now. Try again in a moment, or contact your administrator.'});
       }
       res.status(upstream.status);
       for(const k of ['content-type']) if(upstream.headers.get(k)) res.setHeader(k,upstream.headers.get(k));
@@ -1787,8 +1841,6 @@ async function createInboxRouter(SESSION){
         return;
       }
       if(!member.isAdmin){
-        // The event is shared with other streams: this user's media links go on a copy.
-        event=structuredClone(event);
         const payload=event?.payload||{};
         const id=payload.id?._serialized||payload.id;
         const destination=event.event==='message.reaction'?payload.reaction?.messageId?.split('_')[1]:
@@ -1797,7 +1849,13 @@ async function createInboxRouter(SESSION){
           const current=await access.load(req.userId);
           if(!current || current.phone!==req.campaign.phone){finish();return;}
           if(!await access.allowed(current,destination) || res.destroyed || res.writableEnded)return;
-          if(payload.media?.url)payload.media.url=access.media(current,payload.media.url,destination);
+          // The event is shared with every stream: this user's media link goes on
+          // a copy, made only for those who may see it (the load test showed one
+          // copy per stream per event among the costliest work).
+          if(payload.media?.url){
+            event=structuredClone(event);
+            event.payload.media.url=access.media(current,payload.media.url,destination);
+          }
         }catch{return;}
       }
       if(event?.session===SESSION && event.event==='message.reaction'){

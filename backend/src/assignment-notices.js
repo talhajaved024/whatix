@@ -96,6 +96,9 @@ export function assignmentNotices(store,{now=Date.now,max=300}={}){
       return drop(username,row=>aboutCustomer(row) && row.session===session && row.phoneNumber===String(phoneNumber));
     },
     // The ids of this user's notices about one reminder (to take them back when it goes).
+    // The account was deleted: its notices go too (a later account with the same
+    // username must not inherit them).
+    async forget(username){lists.delete(username);await store.drop(username);},
     async aboutReminder(username,reminderId){await ensure(username);return lists.get(username).filter(row=>row.reminder?.id===reminderId).map(row=>row.id);},
     // Notices that no longer hold (the assignment was changed or taken away).
     async remove(username,ids){

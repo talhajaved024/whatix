@@ -53,7 +53,7 @@
 .crm-pipeline ul{display:flex;flex-wrap:wrap;gap:6px 26px;margin:0;padding:0;list-style:none;font-size:13px;color:#52675e}
 .crm-pipeline li{display:flex;align-items:center;gap:7px}
 .crm-pipeline strong{color:#183a34;font-variant-numeric:tabular-nums}.crm-pipeline em{font-style:normal;font-size:12px;color:#8a9b93}
-.crm-board{flex:1 1 auto;min-height:320px;display:grid;grid-template-columns:repeat(4,minmax(236px,1fr));gap:14px;overflow-x:auto;padding-bottom:4px}
+.crm-board{flex:1 1 auto;min-height:320px;display:grid;grid-template-columns:repeat(4,minmax(220px,1fr));gap:14px;overflow-x:auto;padding-bottom:4px}
 .crm-column{display:flex;flex-direction:column;min-height:260px;min-width:0;border-radius:20px;border:1px solid color-mix(in srgb,var(--stage) 22%,#fff);
   background:linear-gradient(180deg,color-mix(in srgb,var(--stage) 13%,#fff) 0,color-mix(in srgb,var(--stage) 5%,#f6f9f7) 150px);transition:box-shadow .2s,transform .2s,border-color .2s}
 .crm-column.target{border-style:dashed;border-color:color-mix(in srgb,var(--stage) 55%,#fff)}
@@ -235,7 +235,7 @@
 @media(max-width:680px){
   .crm-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
   .crm-tile strong{font-size:26px}
-  .crm-board{grid-template-columns:repeat(4,minmax(250px,82vw));scroll-snap-type:x mandatory}.crm-column{scroll-snap-align:start;max-height:70vh}
+  .crm-board{grid-template-columns:repeat(4,min(82vw,340px));scroll-snap-type:x mandatory}.crm-column{scroll-snap-align:start;max-height:70vh}
   .crm-grid{gap:3px;grid-auto-rows:minmax(50px,auto)}.crm-day{padding:4px;border-radius:9px}
   .crm-chip,.crm-day-add,.crm-legend-row small{display:none}
   .crm-month{padding:12px 8px}.crm-month-nav h2{min-width:0;flex:1;font-size:18px}
@@ -526,4 +526,13 @@
   .crm-calendar-panel{max-width:none}
   .crm-calendar-panel .crm-legend-row{flex-wrap:wrap}
   .crm-calendar-panel .crm-grid{grid-auto-rows:minmax(50px,auto)}
+}
+
+/* QA pass (Dec 2): on a phone the CRM views (Board, Calendar, Add Campaign, Add Project) did not fit one
+   row and pushed the whole panel sideways. The bar may now shrink, and the views that are not selected
+   show their icon only (the name stays as a tooltip and for screen readers). */
+.crm-topbar .crm-subtabs{flex:0 1 auto;min-width:0}
+@media(max-width:560px){
+  .crm-subtabs button[aria-selected=false] span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .crm-subtabs button[aria-selected=false]{padding:0 9px}
 }

@@ -112,6 +112,29 @@ test('realms share features, never numbers, people or records', {timeout:90000},
   const others=r=>list.filter(o=>o!==r);
   const roles=r=>[...new Set([r.owner,r.admin,r.user])];
 
+  // The bell (GET /assignment-notices, also used when no number is open): each
+  // account reads only its own notices, all from its own realm's people about its
+  // own realm's numbers. Each realm's owner shares a reminder about the same
+  // customer phone; only that realm's user is told.
+  for(const r of list)r.shared=await ok(r.owner,'POST','/crm/reminders',{phoneNumber:customer,note:r.key+' shared',dueDate:receivedDate(Date.now())});
+  for(const r of list){
+    for(const who of roles(r)){
+      const label=who.name+' ('+r.key+') bell';
+      const notices=(await ok(who,'GET','/assignment-notices')).notices;
+      assert.ok(notices.every(n=>r.sessions.includes(n.session)),label+': only numbers of their realm');
+      assert.ok(notices.every(n=>r.people.includes(n.assignedBy.username)),label+': only from people of their realm');
+      for(const o of others(r))assert.ok(!notices.some(n=>n.reminder?.id===o.shared.id),label+': never a reminder of another realm');
+    }
+    const userNotices=(await ok(r.user,'GET','/assignment-notices')).notices;
+    assert.ok(userNotices.some(n=>n.type==='contact.assigned' && n.phoneNumber===String(customer)),r.key+': the user is told of their customer');
+    assert.ok(userNotices.some(n=>n.type==='reminder.shared' && n.reminder.id===r.shared.id),r.key+': the user is told of the reminder their admin shared');
+  }
+  // Removed again (the checks below count one reminder per realm); its notice goes with it.
+  for(const r of list){
+    assert.equal((await call(r.owner,'DELETE','/crm/reminders/'+r.shared.id)).status,204);
+    assert.ok(!(await ok(r.user,'GET','/assignment-notices')).notices.some(n=>n.reminder?.id===r.shared.id),r.key+': the notice of a removed reminder is gone');
+  }
+
   for(const r of list){
     for(const who of roles(r)){
       const admin=who!==r.user,label=who.name+' ('+r.key+')';

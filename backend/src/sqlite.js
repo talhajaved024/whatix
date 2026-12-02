@@ -21,6 +21,12 @@ export async function connectDatabase(path){
     all:(text,params=[])=>new Promise((resolve,reject)=>db.all(text,params,(err,rows)=>err?reject(err):resolve(rows)))
   };
   await sql.exec('PRAGMA foreign_keys=ON');
+  // Write-ahead logging: a commit appends to the -wal file instead of syncing the
+  // whole journal, and readers never wait for a writer. NORMAL sync is safe with
+  // WAL (a power cut can lose the last commits, never corrupt the file). The load
+  // test (load/run.mjs) showed commits as the costliest database work under load.
+  // The nightly backup (VACUUM INTO) copies a WAL database consistently.
+  if(path!==':memory:')await sql.exec('PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL');
   let pending=Promise.resolve();
   function use(fn){
     const next=pending.then(()=>fn(sql));
