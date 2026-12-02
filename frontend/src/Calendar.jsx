@@ -1,5 +1,6 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import Dropdown from './components/Dropdown.jsx';
+import MyTags from './components/MyTags.jsx';
 import Icon from './components/Icon.jsx';
 import ReminderDialog,{blankReminder,reminderDraft} from './components/ReminderDialog.jsx';
 import StageSwitch from './components/StageSwitch.jsx';
@@ -154,11 +155,12 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
         {(project||campaign)&&<span className="crm-narrowed"> · Showing {[project&&filterLabel('projects',lists.projects,project),campaign&&filterLabel('campaigns',lists.campaigns,campaign)].filter(Boolean).join(' · ')}</span>}</p></div>
       <div className="crm-filters">
         {admin&&<Dropdown variant="pill" icon="users" label="Show reminders of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
-        <Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>
-        <Dropdown variant="pill" icon="tag" label="Campaign" value={campaign} options={filterOptions('campaigns',lists.campaigns)} onChange={setCampaign}/>
+        {admin&&<Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>}
+        {admin&&<Dropdown variant="pill" icon="tag" label="Campaign" value={campaign} options={filterOptions('campaigns',lists.campaigns)} onChange={setCampaign}/>}
         <button type="button" className="crm-add" onClick={()=>setDraft(blank(selected<today?today:selected))}><Icon name="plus" size={16}/>Add reminder</button>
       </div>
     </header>
+    {!admin&&<MyTags lists={lists} value={{projects:project,campaigns:campaign}} onChange={(kind,id)=>kind==='projects'?setProject(id):setCampaign(id)}/>}
     {error&&<div className="admin-msg error" role="alert">{error}</div>}
     <div className="crm-calendar">
       <div className="crm-month">

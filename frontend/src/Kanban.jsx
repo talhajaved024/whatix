@@ -1,6 +1,7 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {authorizedFetch} from './auth.js';
 import Dropdown from './components/Dropdown.jsx';
+import MyTags from './components/MyTags.jsx';
 import Icon from './components/Icon.jsx';
 import ReminderDialog,{blankReminder} from './components/ReminderDialog.jsx';
 import {LIST_KINDS,STAGES,announceReminders,crmApi,filterLabel,filterOptions,fromDate,localDate,percent,stageOf,useCrmLists,userOptions} from './crm.js';
@@ -12,8 +13,9 @@ import './crm.css';
 // follows it. A regular user moves their own clients; an admin sees everyone's
 // in their realm, can narrow the board to one user, and can move any card.
 // Cards show the user's own name for a client when they have set one.
-// Each card is filed under a project and a campaign (two pickers for admins; a
-// regular user sees them as fixed labels and only moves the card), and its
+// Each card is filed under a project and a campaign: pickers for admins; for a
+// regular user, pickers limited to the campaigns and projects assigned to them
+// (fixed labels when the client is under something not theirs), and its
 // bulb button opens the reminder window with that client already chosen.
 // The board can be narrowed to one project.
 const POLL=30000,SHOWN=60;
@@ -23,7 +25,7 @@ const since=iso=>{
   return days<1?'today':days===1?'yesterday':days<30?days+' days ago':new Date(iso).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'});
 };
 export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
-  const [user,setUser]=useState('');const[project,setProject]=useState('');
+  const [user,setUser]=useState('');const[project,setProject]=useState('');const[campaign,setCampaign]=useState('');
   const [data,setData]=useState(null);const[error,setError]=useState('');const[search,setSearch]=useState('');
   const [dragging,setDragging]=useState(null);const[over,setOver]=useState(null);
   const [more,setMore]=useState({});
@@ -45,17 +47,18 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
       const query=new URLSearchParams();
       if(user)query.set('user',user);
       if(project)query.set('project',project);
+      if(campaign)query.set('campaign',campaign);
       const body=await crmApi('/clients'+(query.size?'?'+query:''));
       // A move that is still saving would be undone on screen by an older answer.
       if(mine!==seq.current||moving.current)return;
       setData(body);setError('');
     }catch(err){
       if(mine!==seq.current)return;
-      // The chosen user or project was removed: back to everything.
-      if(err.status===400&&(user||project)){setUser('');setProject('');return;}
+      // The chosen user, project or campaign was removed: back to everything.
+      if(err.status===400&&(user||project||campaign)){setUser('');setProject('');setCampaign('');return;}
       setError(err.message);
     }
-  },[user,project]);
+  },[user,project,campaign]);
   useEffect(()=>{
     load();
     const poll=setInterval(()=>{if(document.visibilityState==='visible')load();},POLL);
@@ -106,14 +109,15 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
       <div><h1>Board</h1><p>{!data?'Loading…':total+' client'+(total===1?'':'s')+(project?' in '+filterLabel('projects',lists.projects,project):'')+' · drag a card, or press a stage dot on it'}</p></div>
       <div className="crm-filters">
         {admin&&<Dropdown variant="pill" icon="users" label="Show clients of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
-        <Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>
+        {admin&&<Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>}
         <label className="cp-search"><Icon name="search" size={16}/><span className="idle-sr">Search clients</span>
           <input type="search" value={search} placeholder={admin?'Search number, name, user, project or campaign':'Search number, name, project or campaign'} onChange={e=>setSearch(e.target.value)}/></label>
       </div>
     </header>
+    {!admin&&<MyTags lists={lists} value={{projects:project,campaigns:campaign}} onChange={(kind,id)=>kind==='projects'?setProject(id):setCampaign(id)}/>}
     {error&&<div className="admin-msg error" role="alert">{error}</div>}
     {!data?<div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>
-    :!total&&project?<div className="admin-empty"><h2>No clients in this project</h2><p>File clients under it with the project picker on their cards, or choose another project.</p></div>
+    :!total&&(project||campaign)?<div className="admin-empty"><h2>No clients here</h2><p>No client is filed under this {project&&campaign?'project and campaign':project?'project':'campaign'}. File clients under it with the pickers on their cards, or choose another.</p></div>
     :!total?<div className="admin-empty"><h2>No clients yet</h2><p>{admin?'Assign customers to users on the Assign Contacts tab or from the chat list. Each one appears here as a card.':'Customers an admin assigns to you appear here as cards.'}</p></div>
     :<>
     {/* The whole pipeline at a glance: one strip, each stage's share. */}
@@ -154,8 +158,9 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
                 {client.followUps>0&&<span className="crm-fu-badge" title="Follow-ups with this client"><Icon name="check" size={12}/>{client.followUps} follow-up{client.followUps===1?'':'s'}</span>}</p>
               <div className="crm-tags">
                 {['campaigns','projects'].map(kind=>{const k=LIST_KINDS[kind],value=client[k.clientKey];
-                  // A regular user sees what the client is filed under; only admins change it (the server refuses otherwise).
-                  if(!admin)return <span key={kind} className={'crm-campaign fixed '+kind+(value?' set':'')} title={k.Noun+' (set by an admin)'}>
+                  // A regular user picks only among the items assigned to them. A client an admin
+                  // filed under something not theirs, or with nothing assigned to them, shows fixed.
+                  if(!admin && (!lists[kind].length || (value && !lists[kind].some(item=>item.id===value))))return <span key={kind} className={'crm-campaign fixed '+kind+(value?' set':'')} title={k.Noun+' (set by an admin)'}>
                     <Icon name={k.icon} size={13}/><span className="idle-sr">{k.Noun}: </span><span className="crm-campaign-text">{value?client[k.clientLabel]:k.none}</span></span>;
                   return <label key={kind} className={'crm-campaign '+kind+(value?' set':'')} title={k.Noun}>
                   <Icon name={k.icon} size={13}/><span className="idle-sr">{k.Noun} for +{client.phoneNumber}</span>

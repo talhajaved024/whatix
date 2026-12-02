@@ -1,5 +1,6 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import Dropdown from './components/Dropdown.jsx';
+import MyTags from './components/MyTags.jsx';
 import Icon from './components/Icon.jsx';
 import {STAGES,crmApi,filterLabel,filterOptions,percent,useCrmLists,userOptions} from './crm.js';
 import './crm.css';
@@ -7,7 +8,7 @@ import './crm.css';
 // Dashboard: how many clients are assigned and how far they have got (New,
 // Interested, Closed, Waste). A regular user sees their own clients; an admin
 // sees everyone's in their realm and can narrow it to one user or campaign.
-// Everyone can narrow it to one project.
+// A regular user narrows it with their own campaigns and projects (MyTags).
 const POLL=30000;
 // Part-to-whole of the four stages. Segments are arcs of one ring with a small
 // gap between them; hovering (or focusing) a stage shows its figure in the middle.
@@ -68,7 +69,7 @@ export default function Dashboard({id,labelledBy,admin}){
     try{
       const query=new URLSearchParams();
       if(user)query.set('user',user);
-      if(admin&&campaign)query.set('campaign',campaign);
+      if(campaign)query.set('campaign',campaign);
       if(project)query.set('project',project);
       const body=await crmApi('/summary'+(query.size?'?'+query:''));
       if(mine!==seq.current)return;
@@ -97,10 +98,11 @@ export default function Dashboard({id,labelledBy,admin}){
       <div className="crm-filters">
         {admin&&<Dropdown variant="pill" icon="users" label="Show clients of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
         {admin&&<Dropdown variant="pill" icon="tag" label="Campaign" value={campaign} onChange={setCampaign} options={filterOptions('campaigns',campaigns)}/>}
-        <Dropdown variant="pill" icon="folder" label="Project" value={project} onChange={setProject} options={filterOptions('projects',lists.projects)}/>
+        {admin&&<Dropdown variant="pill" icon="folder" label="Project" value={project} onChange={setProject} options={filterOptions('projects',lists.projects)}/>}
         <button type="button" className="admin-refresh" onClick={load}>Refresh</button>
       </div>
     </header>
+    {!admin&&<MyTags lists={lists} value={{projects:project,campaigns:campaign}} onChange={(kind,id)=>kind==='projects'?setProject(id):setCampaign(id)}/>}
     {error&&<div className="admin-msg error" role="alert">{error}</div>}
     {!data?<div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>:<>
       <div className="crm-tiles">

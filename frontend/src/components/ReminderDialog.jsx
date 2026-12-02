@@ -7,8 +7,10 @@ import {ACTIONS,actionLabel,announceReminders,clientFor,crmApi,fromDate,pickOpti
 
 // The reminder window, shared by the Calendar and the Board. Besides the sticky
 // note itself (what to do, which client, details, note, date and time) it holds:
-// - the project and campaign the reminder belongs to (filled from the client's
-//   own when a client is chosen and nothing is chosen yet);
+// - the project and campaign the reminder belongs to. An admin chooses them
+//   (filled from the client's own when a client is chosen and nothing is chosen
+//   yet). A regular user's reminder always has its client's (the server works
+//   them out), shown as fixed labels;
 // - for a chosen client: its board stage, changed here at once, and its
 //   follow-ups, logged here at once;
 // - opened from a board card (`draft.fromBoard`): that client is already chosen,
@@ -97,7 +99,7 @@ export default function ReminderDialog({draft,clients:given,aliases={},admin,lis
     setSaving(true);setError('');
     const id=value=>value?Number(value):null;
     const body={phoneNumber:form.phoneNumber?Number(form.phoneNumber):null,clientDetails:form.clientDetails,action:form.action,note:form.note,
-      dueDate:form.dueDate,dueTime:form.dueTime||null,projectId:id(form.projectId),campaignId:id(form.campaignId)};
+      dueDate:form.dueDate,dueTime:form.dueTime||null,...(admin?{projectId:id(form.projectId),campaignId:id(form.campaignId)}:{})};
     try{onSaved(await crmApi(form.id?'/reminders/'+form.id:'/reminders',{method:form.id?'PATCH':'POST',body}));}
     catch(err){setError(err.message);setSaving(false);}
   }
@@ -135,14 +137,20 @@ export default function ReminderDialog({draft,clients:given,aliases={},admin,lis
           {stageNote&&<small className="crm-stage-note" role="status"><Icon name="check" size={12}/>{stageNote}</small>}
           <FollowUps client={client} onChange={()=>onClientChanged?.()} onLogged={followUpLogged}/>
         </div>}
-        <div className="crm-tags-pick">
+        {!admin?<div className="crm-tags-pick fixed" title="Set by an admin on the client">
+          {[['Project','folder',client?.projectName,'No project','projects'],['Campaign','tag',client?.campaignCode,'No campaign','campaigns']].map(([label,icon,value,none,kind])=>
+            <div key={label} className="crm-field"><span><Icon name={icon} size={13}/>{label}</span>
+              <span className={'crm-fixed-tag '+kind+(value?' set':'')}>{value||none}</span></div>)}
+          <small>{client?'Taken from the client. Only an admin can change them.':'A reminder with a client takes that client’s project and campaign.'}</small>
+        </div>
+        :<div className="crm-tags-pick">
           <div className="crm-field"><span><Icon name="folder" size={13}/>Project</span>
             <Dropdown label="Project" value={form.projectId} options={pickOptions('projects',lists.projects,{id:Number(form.projectId)||null,label:form.projectName})}
               onChange={value=>edit('projectId',value)} placeholder="No project"/></div>
           <div className="crm-field"><span><Icon name="tag" size={13}/>Campaign</span>
             <Dropdown label="Campaign" value={form.campaignId} options={pickOptions('campaigns',lists.campaigns,{id:Number(form.campaignId)||null,label:form.campaignCode})}
               onChange={value=>edit('campaignId',value)} placeholder="No campaign"/></div>
-        </div>
+        </div>}
         <label>Client details<textarea rows={2} maxLength={500} value={form.clientDetails} placeholder="Name, what they want, where things stand" onChange={e=>edit('clientDetails',e.target.value)}/></label>
         <label>Note<textarea rows={3} maxLength={1000} value={form.note} placeholder="What to say or check" className={noteFromFollowUp?'from-follow-up':undefined}
           onChange={e=>{edit('note',e.target.value);setNoteFromFollowUp('');}}/>

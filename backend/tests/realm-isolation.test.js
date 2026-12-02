@@ -98,8 +98,12 @@ test('realms share features, never numbers, people or records', {timeout:90000},
     r.project=await ok(r.owner,'POST','/crm/projects',{name:'Shared Project'});
     r.campaign=await ok(r.owner,'POST','/crm/campaigns',{code:'SHARED'});
     await ok(r.user,'PATCH','/crm/clients/'+r.client.id,{stage:'interested'});
-    await ok(r.owner,'PATCH','/crm/clients/'+r.client.id,{projectId:r.project.id,campaignId:r.campaign.id});   // only admins file clients
-    r.reminder=await ok(r.user,'POST','/crm/reminders',{phoneNumber:customer,note:key+' note',dueDate:receivedDate(Date.now()),projectId:r.project.id,campaignId:r.campaign.id});
+    await ok(r.owner,'PATCH','/crm/clients/'+r.client.id,{projectId:r.project.id,campaignId:r.campaign.id});
+    // Each realm's project and campaign are assigned to its own regular user.
+    await ok(r.owner,'PUT','/crm/projects/'+r.project.id+'/users',{userIds:[r.userRow.id]});
+    await ok(r.owner,'PUT','/crm/campaigns/'+r.campaign.id+'/users',{userIds:[r.userRow.id]});
+    r.reminder=await ok(r.user,'POST','/crm/reminders',{phoneNumber:customer,note:key+' note',dueDate:receivedDate(Date.now())});   // takes its client's project and campaign
+    assert.deepEqual([r.reminder.projectId,r.reminder.campaignId],[r.project.id,r.campaign.id],key+': the reminder has the tags of its client');
     r.followUps=await ok(r.user,'POST','/crm/followups',{session:r.session,phoneNumber:customer,action:'call',note:key+' call'});
     r.task=await ok(r.owner,'POST','/tasks',{title:key+' task',assigneeId:r.userRow.id});
     r.requirement=(await ok(r.owner,'POST','/admin/offline-requirements',{name:key+' client',phone:customer,query:key+' needs',dateReceived:receivedDate(Date.now()),receivedSession:r.session})).requirement;
@@ -136,13 +140,15 @@ test('realms share features, never numbers, people or records', {timeout:90000},
         // Another realm's records cannot be read or changed, even knowing their IDs.
         assert.equal((await call(who,'PATCH','/crm/clients/'+o.client.id,{stage:'waste'})).status,404,against+': client');
         assert.equal((await call(who,'PATCH','/crm/clients/'+r.client.id,{projectId:o.project.id})).status,admin?422:403,against+': project');
-        assert.equal((await call(who,'POST','/crm/reminders',{note:'x',dueDate:day,campaignId:o.campaign.id})).status,422,against+': campaign tag');
+        assert.equal((await call(who,'POST','/crm/reminders',{note:'x',dueDate:day,campaignId:o.campaign.id})).status,admin?422:403,against+': campaign tag');
         assert.equal((await call(who,'DELETE','/crm/projects/'+o.project.id)).status,admin?404:403,against+': remove project');
         assert.equal((await call(who,'PATCH','/crm/reminders/'+o.reminder.id,{note:'x'})).status,404,against+': reminder');
         assert.equal((await call(who,'GET','/crm/followups?session='+o.session+'&phone='+customer)).status,404,against+': follow-ups');
         assert.equal((await call(who,'POST','/crm/followups',{session:o.session,phoneNumber:customer,action:'call'})).status,404,against+': log follow-up');
         assert.equal((await call(who,'GET','/tasks/'+o.task.id)).status,404,against+': task');
         if(admin){
+          assert.equal((await call(who,'PUT','/crm/projects/'+r.project.id+'/users',{userIds:[o.userRow.id]})).status,400,against+': assign a project to their user');
+          assert.equal((await call(who,'PUT','/crm/projects/'+o.project.id+'/users',{userIds:[r.userRow.id]})).status,404,against+': assign their project');
           assert.equal((await call(who,'PATCH','/admin/offline-requirements/'+o.requirement.id,{name:'x',phone:customer,query:'x',dateReceived:day,receivedSession:o.session})).status,404,against+': requirement');
           assert.equal((await call(who,'POST','/tasks',{title:'x',assigneeId:o.userRow.id})).status,422,against+': task for their user');
           // Nobody gives their number to another realm's user.

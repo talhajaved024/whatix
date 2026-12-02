@@ -67,6 +67,8 @@
 .crm-column-share{grid-column:1/-1;height:4px;margin-top:4px;border-radius:999px;background:#ffffffb3;overflow:hidden}
 .crm-column-share i{display:block;height:100%;border-radius:999px;background:var(--stage);transition:width .5s cubic-bezier(.2,.8,.2,1)}
 .crm-cards{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:10px;padding:4px 12px 14px;overflow-y:auto;scrollbar-width:thin}
+/* A crowded column scrolls; its cards never shrink to fit (they once did, and their lower half was cut off). */
+.crm-cards>*{flex-shrink:0}
 .crm-drop{display:flex;align-items:center;justify-content:center;gap:6px;min-height:54px;font-size:13px;font-weight:700;color:#3d5a4f;border:2px dashed color-mix(in srgb,var(--stage) 60%,#fff);border-radius:14px;background:#ffffff8c;animation:crm-drop-in .2s ease both}
 .crm-column.over .crm-drop{color:#183a34;background:#fff;border-color:var(--stage);min-height:74px}
 @keyframes crm-drop-in{from{opacity:0;min-height:0}}
@@ -399,3 +401,58 @@
 .crm-campaign.fixed{cursor:default;padding-right:10px}
 .crm-campaign.fixed:hover{border-color:#cdd8cf}.crm-campaign.fixed.set:hover{border-color:#a9dcc0}.crm-campaign.fixed.projects.set:hover{border-color:#c5c1f3}
 .crm-campaign-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600}
+/* A regular user's reminder: project and campaign come from the client, shown fixed. */
+.crm-tags-pick.fixed>small{grid-column:1/-1;font-size:11.5px;color:#6a7f75}
+.crm-fixed-tag{display:flex;align-items:center;min-height:40px;padding:0 12px;font-size:14px;font-weight:600;color:#6a7f75;border:1px dashed #cdd8cf;border-radius:10px;background:#f6faf7}
+.crm-fixed-tag.set{color:#174d3d;border:1px solid #a9dcc0;background:#dff5e8}
+.crm-fixed-tag.projects.set{color:#33307a;border-color:#c5c1f3;background:#ecebfd}
+
+/* A regular user's own campaigns and projects: one-tap filter chips (MyTags.jsx).
+   Projects violet with a folder, campaigns green with a tag, as everywhere else. */
+.crm-mine{display:flex;flex-wrap:wrap;gap:10px 14px;padding:12px 14px;border-radius:16px;border:1px solid #ffffffcc;background:#ffffffb8;box-shadow:0 4px 14px #183a3412}
+.crm-mine-group{flex:1 1 280px;display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+.crm-mine-label{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;color:#52675e}
+.crm-mine-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.crm-mine-chip{display:inline-flex;align-items:center;gap:5px;max-width:220px;padding:6px 13px;font:inherit;font-size:13px;font-weight:600;border-radius:999px;cursor:pointer;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:background .15s,border-color .15s,color .15s,transform .15s,box-shadow .15s}
+.projects .crm-mine-chip{color:#33307a;border:1px solid #c5c1f3;background:#f4f3fe}
+.campaigns .crm-mine-chip{color:#174d3d;border:1px solid #a9dcc0;background:#f0faf4}
+.crm-mine-chip:hover{transform:translateY(-1px);box-shadow:0 4px 10px #183a341f}
+.projects .crm-mine-chip.on{color:#fff;border-color:#5b54c9;background:#5b54c9}
+.campaigns .crm-mine-chip.on{color:#fff;border-color:#167456;background:#167456}
+.crm-mine-chip:focus-visible{outline:2px solid #183a34;outline-offset:2px}
+.crm-mine-empty{font-size:12.5px;color:#8a9b93;font-style:italic}
+
+/* Add Campaign / Add Project: who each item is assigned to. */
+.crm-assign-cell{display:inline-flex;align-items:center;gap:10px;max-width:100%;padding:4px 6px;font:inherit;text-align:left;color:inherit;border:1px solid transparent;border-radius:12px;background:none;cursor:pointer}
+.crm-assign-cell:hover,.crm-assign-cell:focus-visible{border-color:#a9dcc0;background:#f3fbf6}
+.crm-assign-cell:focus-visible{outline:2px solid #167456;outline-offset:1px}
+.crm-assignees{display:inline-flex;align-items:center;min-width:0}
+.crm-assignees i{display:grid;place-items:center;width:28px;height:28px;margin-left:-7px;font-style:normal;font-size:11px;font-weight:700;color:#174d3d;border:2px solid #fff;border-radius:50%;background:#d3f0de;box-shadow:0 1px 3px #183a3424}
+.crm-assignees i:first-child{margin-left:0}
+.crm-assignees i:nth-child(2n){color:#33307a;background:#e4e2fb}.crm-assignees i.more{color:#52675e;background:#eef3ef}
+.crm-assignees-text{margin-left:8px;font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crm-assignees.none{font-size:13px;color:#8a9b93;font-style:italic}
+.crm-assign-edit{display:inline-flex;align-items:center;gap:4px;flex:none;padding:3px 9px;font-size:12px;font-weight:700;color:#167456;border-radius:999px;background:#e9f6ee}
+.crm-assign-cell:hover .crm-assign-edit{color:#fff;background:#167456}
+.crm-assign-dialog{width:min(calc(100% - 32px),480px);text-align:left}
+.crm-dialog-icon.assign{color:#167456;background:linear-gradient(135deg,#dff5e8,#b9e8cc);box-shadow:0 4px 12px #16745629}
+.crm-assign-tools{display:flex;align-items:center;gap:8px;margin:14px 0 8px}
+.crm-assign-tools .cp-search{flex:1}
+.crm-assign-all{flex:none;padding:8px 12px;font:inherit;font-size:12.5px;font-weight:700;color:#167456;border:1px solid #a9dcc0;border-radius:999px;background:#fff;cursor:pointer}
+.crm-assign-all:not(:disabled):hover{color:#fff;background:#167456}
+.crm-assign-list{display:grid;gap:4px;max-height:min(46vh,340px);margin:0;padding:2px;overflow-y:auto;list-style:none;scrollbar-width:thin}
+.crm-assign-list label{position:relative;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;padding:8px 10px;border:1px solid transparent;border-radius:12px;cursor:pointer;transition:background .15s,border-color .15s}
+.crm-assign-list label:hover{background:#f3f7f4}
+.crm-assign-list label.on{border-color:#a9dcc0;background:#effaf3}
+.crm-assign-list input{position:absolute;opacity:0;pointer-events:none}
+.crm-assign-list label:has(:focus-visible){outline:2px solid #167456;outline-offset:1px}
+.crm-assign-avatar{display:grid;place-items:center;width:34px;height:34px;font-style:normal;font-size:12px;font-weight:700;color:#174d3d;border-radius:50%;background:#d3f0de}
+.crm-assign-list label span{display:grid;min-width:0}
+.crm-assign-list strong{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.crm-assign-list small{font-size:12px;color:#6a7f75}
+.crm-assign-tick{display:grid!important;place-items:center;width:22px;height:22px;color:transparent;border:2px solid #cdd8cf;border-radius:7px;transition:background .15s,border-color .15s,color .15s,transform .2s cubic-bezier(.2,.9,.3,1.6)}
+.crm-assign-list label.on .crm-assign-tick{color:#fff;border-color:#167456;background:#167456;transform:scale(1.08)}
+.crm-assign-empty{padding:18px;font-size:13px;color:#6a7f75;text-align:center}
+@media(max-width:680px){.crm-mine-group{flex-basis:100%}.crm-assign-tools{flex-wrap:wrap}}
+@media(prefers-reduced-motion:reduce){.crm-mine-chip,.crm-assign-tick{transition:none}}
+.crm-assign-dialog .crm-dialog-head p{white-space:normal}

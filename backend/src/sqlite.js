@@ -291,7 +291,21 @@ CREATE TABLE reminder_seen(reminder_id INTEGER NOT NULL REFERENCES reminders(ID)
 CREATE INDEX reminder_seen_user ON reminder_seen(user_id);
 CREATE INDEX reminders_phone ON reminders(phone_number);
 `;
-export const SCHEMA_VERSION=16;
+// Schema version 17: campaigns and projects assigned to regular users (crm.js).
+// An admin assigns each campaign code or project to one or more regular users of
+// the realm. Those users see them in their filters and may file their own clients
+// under them. Rows go with the item or the account (cascades).
+export const crmAssignmentSchema=`
+CREATE TABLE crm_campaign_users(item_id INTEGER NOT NULL REFERENCES crm_campaigns(ID) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,assigned_by INTEGER REFERENCES users(ID) ON DELETE SET NULL,
+ assigned_at TEXT NOT NULL,PRIMARY KEY(item_id,user_id)) WITHOUT ROWID;
+CREATE INDEX crm_campaign_users_user ON crm_campaign_users(user_id);
+CREATE TABLE crm_project_users(item_id INTEGER NOT NULL REFERENCES crm_projects(ID) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,assigned_by INTEGER REFERENCES users(ID) ON DELETE SET NULL,
+ assigned_at TEXT NOT NULL,PRIMARY KEY(item_id,user_id)) WITHOUT ROWID;
+CREATE INDEX crm_project_users_user ON crm_project_users(user_id);
+`;
+export const SCHEMA_VERSION=17;
 
 export function records(db,namespace){
   return {

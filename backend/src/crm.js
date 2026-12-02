@@ -10,7 +10,9 @@ import {Router} from 'express';
 // the people in their realm (viewer.people), on the numbers they may open.
 // - Campaign codes and projects are lists admins keep for their realm (the Add
 //   Campaign and Add Project tabs). A client can be filed under one of each, and
-//   the dashboard, board and calendar filtered by them.
+//   the dashboard, board and calendar filtered by them. An admin assigns each
+//   to one or more regular users: those users see only theirs (filters) and may
+//   file their own clients under them, or under none (crm_*_users, version 17).
 // - Progress outlives the assignment: when a client is unassigned or the user
 //   loses the number, its stage, campaign and project are kept (crm_progress)
 //   and return when that client is assigned on that number again. Reminders stay too.
@@ -43,10 +45,10 @@ const cleanText=value=>typeof value==='string'?value.replace(/\s+/g,' ').trim():
 // ("code" for a campaign, "name" for a project); `contact` and `reminder` are the
 // columns that file a client or a reminder under it.
 export const LISTS={
-  campaigns:{table:'crm_campaigns',column:'code',contact:'crm_campaign_id',reminder:'campaign_id',noun:'campaign',
+  campaigns:{table:'crm_campaigns',column:'code',contact:'crm_campaign_id',reminder:'campaign_id',members:'crm_campaign_users',noun:'campaign',
     max:40,pattern:/^[\p{L}\p{N}][\p{L}\p{N} ._\/#-]*$/u,rule:'a campaign code of up to 40 letters, digits, spaces or . _ - / #',
     taken:'That campaign code already exists.'},
-  projects:{table:'crm_projects',column:'name',contact:'crm_project_id',reminder:'project_id',noun:'project',
+  projects:{table:'crm_projects',column:'name',contact:'crm_project_id',reminder:'project_id',members:'crm_project_users',noun:'project',
     max:60,pattern:/^[\p{L}\p{N}][\p{L}\p{N} ._\/#&()+,'-]*$/u,rule:'a project name of up to 60 letters, digits, spaces or . _ - / # & ( ) + , \'',
     taken:'A project with that name already exists.'}
 };
@@ -59,12 +61,21 @@ const clientSelect=`SELECT c.ID AS id,c.phone_number AS phoneNumber,c.stage,c.st
  FROM campaign_contacts c JOIN campaign_grants g ON g.ID=c.grant_id JOIN users u ON u.ID=g.user_id
  LEFT JOIN crm_campaigns k ON k.ID=c.crm_campaign_id AND k.realm=u.REALM
  LEFT JOIN crm_projects q ON q.ID=c.crm_project_id AND q.realm=u.REALM`;
+// A reminder's project and campaign. An admin chooses them (reminders.project_id
+// and campaign_id). A regular user's reminder has its client's, worked out on
+// every read, so it always shows what the client is filed under now, and
+// follows when an admin changes that; with no client of theirs, it has none.
+// (r: the reminder, u: its writer.) Used by the lists of items too.
+const clientTag=column=>`(SELECT c.${column} FROM campaign_contacts c JOIN campaign_grants g ON g.ID=c.grant_id
+  WHERE g.session=r.session AND g.user_id=r.user_id AND c.phone_number=r.phone_number ORDER BY c.ID LIMIT 1)`;
+const reminderTag=kind=>`(CASE WHEN u.IS_ADMIN=1 THEN r.${LISTS[kind].reminder} ELSE ${clientTag(LISTS[kind].contact)} END)`;
 const reminderSelect=`SELECT r.ID AS id,r.user_id AS userId,u.USER_NAME AS username,u.NAME AS name,r.session,r.phone_number AS phoneNumber,
  r.client_details AS clientDetails,r.action,r.note,r.due_date AS dueDate,r.due_time AS dueTime,r.done,r.seen,r.created_at AS createdAt,
- q.ID AS projectId,q.name AS projectName,k.ID AS campaignId,k.code AS campaignCode
- FROM reminders r JOIN users u ON u.ID=r.user_id
- LEFT JOIN crm_projects q ON q.ID=r.project_id AND q.realm=u.REALM
- LEFT JOIN crm_campaigns k ON k.ID=r.campaign_id AND k.realm=u.REALM`;
+ (SELECT q.ID FROM crm_projects q WHERE q.ID=${reminderTag('projects')} AND q.realm=u.REALM) AS projectId,
+ (SELECT q.name FROM crm_projects q WHERE q.ID=${reminderTag('projects')} AND q.realm=u.REALM) AS projectName,
+ (SELECT k.ID FROM crm_campaigns k WHERE k.ID=${reminderTag('campaigns')} AND k.realm=u.REALM) AS campaignId,
+ (SELECT k.code FROM crm_campaigns k WHERE k.ID=${reminderTag('campaigns')} AND k.realm=u.REALM) AS campaignCode
+ FROM reminders r JOIN users u ON u.ID=r.user_id`;
 const reminder=row=>row && {...row,done:!!row.done,seen:!!row.seen};
 // The same rows seen by a user they are shared with: `seen` is that user's own.
 // Shared: written by an admin of the user's realm (not the user) about one of the user's clients.
@@ -89,13 +100,35 @@ export function crmStore(db){
       return at;
     }),
     // A realm's campaign codes or projects, each with how many clients and reminders are filed under it.
-    items:(kind,realm)=>{
-      const {table,column,contact,reminder:tagged}=list(kind);
+    // userId: only those assigned to that regular user.
+    items:(kind,realm,userId=null)=>{
+      const {table,column,contact,members}=list(kind);
+      const mine=userId===null?'':` AND k.ID IN (SELECT item_id FROM ${members} WHERE user_id=?)`;
       return db.use(s=>s.all(`SELECT k.ID AS id,k.${column} AS ${column},k.description,k.created_at AS createdAt,a.USER_NAME AS createdBy,
         (SELECT COUNT(*) FROM campaign_contacts c WHERE c.${contact}=k.ID) AS clients,
-        (SELECT COUNT(*) FROM reminders r WHERE r.${tagged}=k.ID) AS reminders
-        FROM ${table} k LEFT JOIN users a ON a.ID=k.created_by WHERE k.realm=? ORDER BY k.${column}`,[realm]));
+        (SELECT COUNT(*) FROM reminders r JOIN users u ON u.ID=r.user_id WHERE u.REALM=k.realm AND ${reminderTag(kind)}=k.ID) AS reminders
+        FROM ${table} k LEFT JOIN users a ON a.ID=k.created_by WHERE k.realm=?${mine} ORDER BY k.${column}`,userId===null?[realm]:[realm,userId]));
     },
+    // The regular users each item of a realm is assigned to: {itemId: [{id,username,name}]}.
+    members:(kind,realm)=>{
+      const {table,members}=list(kind);
+      return db.use(async s=>{
+        const byItem={};
+        for(const row of await s.all(`SELECT m.item_id AS itemId,u.ID AS id,u.USER_NAME AS username,u.NAME AS name FROM ${members} m
+          JOIN ${table} k ON k.ID=m.item_id JOIN users u ON u.ID=m.user_id WHERE k.realm=? ORDER BY u.NAME,u.USER_NAME`,[realm]))
+          (byItem[row.itemId]??=[]).push({id:row.id,username:row.username,name:row.name||row.username});
+        return byItem;
+      });
+    },
+    // The item IDs assigned to one user.
+    assignedTo:(kind,userId)=>db.use(async s=>new Set((await s.all(`SELECT item_id FROM ${list(kind).members} WHERE user_id=?`,[userId])).map(r=>r.item_id))),
+    // Replace who an item is assigned to.
+    setMembers:(kind,itemId,userIds,actor)=>db.transaction(async s=>{
+      const {members}=list(kind),at=new Date().toISOString();
+      await s.run(`DELETE FROM ${members} WHERE item_id=?${userIds.length?' AND user_id NOT IN ('+marks(userIds)+')':''}`,[itemId,...userIds]);
+      for(const userId of userIds)
+        await s.run(`INSERT OR IGNORE INTO ${members}(item_id,user_id,assigned_by,assigned_at) VALUES(?,?,?,?)`,[itemId,userId,actor,at]);
+    }),
     item:(kind,realm,id)=>{
       const {table,column}=list(kind);
       return db.use(s=>s.get(`SELECT ID AS id,${column} AS label FROM ${table} WHERE realm=? AND ID=?`,[realm,id]));
@@ -242,9 +275,15 @@ export function crmRoutes({store,viewer,onReminder}){
     if(stage!==undefined && !STAGES.includes(stage))throw fail(400,'Choose New, Interested, Closed or Waste.');
     const row=await store.client(id);
     if(!mayChange(row,me))throw fail(404,'This client is no longer assigned.');
-    // Which campaign and project a client is filed under is an admin's choice;
-    // a regular user only moves their own clients between stages.
-    if(!me.admin && (hasCampaign || hasProject))throw fail(403,'Only an admin can change the campaign or project of a client.');
+    // Which campaign and project a client is filed under is an admin's choice. A
+    // regular user may refile their own client only among the items assigned to
+    // them (or none), and not move it out of one that is not theirs.
+    if(!me.admin)for(const [kind,has,key,current] of [['campaigns',hasCampaign,'campaignId',row.campaignId],['projects',hasProject,'projectId',row.projectId]]){
+      if(!has)continue;
+      const mine=await store.assignedTo(kind,me.id),next=body[key]===null?null:rowId(body[key]);
+      if((current!==null && !mine.has(current)) || (next!==null && !mine.has(next)))
+        throw fail(403,'You can file a client only under a '+LISTS[kind].noun+' assigned to you. An admin can change the rest.');
+    }
     const campaign=hasCampaign?await pick('campaigns',body.campaignId,me):row.campaignId?{id:row.campaignId,label:row.campaignCode}:null;
     const project=hasProject?await pick('projects',body.projectId,me):row.projectId?{id:row.projectId,label:row.projectName}:null;
     if(hasCampaign)await store.fileClient('campaigns',id,campaign?.id??null);
@@ -259,8 +298,24 @@ export function crmRoutes({store,viewer,onReminder}){
   const adminOnly=me=>{if(!me.admin)throw fail(403,'Admin access required');};
   for(const kind of Object.keys(LISTS)){
     const {column,max,pattern,rule}=LISTS[kind];
+    // Admins: every item of the realm, each with the users it is assigned to.
+    // Regular users: only the items assigned to them.
     router.get('/'+kind,run(async(req,res,me)=>{
-      res.json({[kind]:await store.items(kind,me.realm)});
+      if(!me.admin)return res.json({[kind]:await store.items(kind,me.realm,me.id)});
+      const [items,members]=await Promise.all([store.items(kind,me.realm),store.members(kind,me.realm)]);
+      res.json({[kind]:items.map(item=>({...item,users:members[item.id]??[]}))});
+    }));
+    // Admins: assign an item to the regular users of the realm they may see. Body {userIds:[...]}, the full list.
+    router.put('/'+kind+'/:id/users',run(async(req,res,me)=>{
+      adminOnly(me);
+      const id=rowId(req.params.id),ids=req.body?.userIds;
+      if(!Array.isArray(ids) || ids.length>500 || !ids.every(value=>rowId(value)))throw fail(400,'Send userIds as a list of users.');
+      const allowed=new Set(staff(me).map(person=>person.id)),userIds=[...new Set(ids.map(Number))];
+      if(userIds.some(userId=>!allowed.has(userId)))throw fail(400,'Choose regular users from the list.');
+      if(!id || !await store.item(kind,me.realm,id))throw fail(404,'That '+LISTS[kind].noun+' no longer exists.');
+      await store.setMembers(kind,id,userIds,me.id);
+      const members=await store.members(kind,me.realm);
+      res.json({...(await store.items(kind,me.realm)).find(item=>item.id===id),users:members[id]??[]});
     }));
     router.post('/'+kind,run(async(req,res,me)=>{
       adminOnly(me);
@@ -329,6 +384,12 @@ export function crmRoutes({store,viewer,onReminder}){
     if(has('dueDate')){if(!validDate(body.dueDate))throw fail(400,'Choose the date of the reminder.');next.dueDate=body.dueDate;}
     if(has('dueTime')){if(body.dueTime!==null && !validTime(body.dueTime))throw fail(400,'Enter the time as HH:MM, or leave it empty.');next.dueTime=body.dueTime;}
     if(has('done')){if(typeof body.done!=='boolean')throw fail(400,'done must be true or false.');next.done=body.done;}
+    // A regular user's reminder takes its client's project and campaign (see
+    // reminderTag); only admins choose them.
+    if(!me.admin){
+      if(has('projectId') || has('campaignId'))throw fail(403,'A reminder takes its client’s project and campaign; only an admin chooses them.');
+      next.projectId=null;next.campaignId=null;
+    }
     if(has('projectId'))next.projectId=(await pick('projects',body.projectId,me))?.id??null;
     if(has('campaignId'))next.campaignId=(await pick('campaigns',body.campaignId,me))?.id??null;
     if(!next.dueDate)throw fail(400,'Choose the date of the reminder.');
