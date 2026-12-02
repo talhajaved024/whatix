@@ -650,6 +650,8 @@ Still open from the audit, all low: PERF-05 (Excel parsing on the event loop), P
 
 ## Verification and coverage
 
+**2 December 2026, campaign and project are admin-only.** `npm test` passed all 81 tests. `tests/crm.test.js` checks that a regular user gets 403 for a campaign or project on their own client and 404 on someone else's, while admins file clients as before. `tests/realm-isolation.test.js` now files clients as the realm's owner.
+
 **2 December 2026, follow-up info required.** `npm test` passed all 81 tests; `tests/crm.test.js` now checks that a follow-up without what happened is refused (400).
 
 **2 December 2026, shared reminders (schema 16).** `npm test` passed all 81 tests, including the new `tests/reminder-sharing.test.js`. It covers added, updated, re-announced, done, reopened, moved to another client and deleted; the Super Admin and an Outsider as writers; per-person seen; nothing crossing realms; and a user's own reminder staying private. Checked in Chrome on the throwaway stack (see the frontend document).
@@ -741,7 +743,7 @@ Update the affected sections alongside changes to backend behavior, permissions,
 |---|---|
 | `GET /api/crm/clients[?user=ID][&campaign=ID\|none][&project=ID\|none]` | `{clients:[{id,phoneNumber,stage,stageAt,assignedAt,session,campaignPhone,userId,username,name,campaignId,campaignCode,projectId,projectName,followUps}],users?}`. `campaign` and `project` keep the clients filed under that item (`none`: under none); 400 for anything else. `users` (admins only) are the regular users for the filter. |
 | `GET /api/crm/summary[?user=ID][&campaign=ID\|none][&project=ID\|none]` | `{totals:{total,new,interested,closed,waste},byUser:[{userId,username,name,...counts}],byNumber:[{session,phone,...counts}],users?}`, largest first. |
-| `PATCH /api/crm/clients/:id` | Body: any of `{stage}`, `{campaignId}`, `{projectId}` (an item of the caller's realm, or null for none). The client's own user, or an admin who may see it. Returns `{id,stage,stageAt,campaignId,campaignCode,projectId,projectName}`; 400 for an unknown stage or a malformed ID, 422 for an item that does not exist in this realm, 404 when the client is not theirs. |
+| `PATCH /api/crm/clients/:id` | Body: any of `{stage}`, `{campaignId}`, `{projectId}` (an item of the caller's realm, or null for none). The client's own user (**stage only**: a campaign or project from a regular user is refused with 403, even alongside a stage), or an admin who may see it (anything). Returns `{id,stage,stageAt,campaignId,campaignCode,projectId,projectName}`; 400 for an unknown stage or a malformed ID, 422 for an item that does not exist in this realm, 404 when the client is not theirs. |
 | `GET /api/crm/campaigns`, `GET /api/crm/projects` | `{campaigns:[{id,code,description,createdAt,createdBy,clients,reminders}]}` or `{projects:[{id,name,…same}]}`: the items of the caller's realm, for everyone in it. `clients` and `reminders` count what is filed under each. |
 | `POST /api/crm/campaigns`, `POST /api/crm/projects` | Admins only (403 otherwise). Body `{code,description?}` or `{name,description?}` (rules above; 400 when broken, 409 when taken). Returns the new item (201). |
 | `DELETE /api/crm/campaigns/:id`, `DELETE /api/crm/projects/:id` | Admins only. Removes the item; its clients and reminders stay, under none. 404 for another realm's item. |

@@ -12,7 +12,8 @@ import './crm.css';
 // follows it. A regular user moves their own clients; an admin sees everyone's
 // in their realm, can narrow the board to one user, and can move any card.
 // Cards show the user's own name for a client when they have set one.
-// Each card is filed under a project and a campaign (its two pickers), and its
+// Each card is filed under a project and a campaign (two pickers for admins; a
+// regular user sees them as fixed labels and only moves the card), and its
 // bulb button opens the reminder window with that client already chosen.
 // The board can be narrowed to one project.
 const POLL=30000,SHOWN=60;
@@ -152,7 +153,11 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
                 <span title="On WhatsApp number"><Icon name="phone" size={13}/>+{client.campaignPhone}</span>
                 {client.followUps>0&&<span className="crm-fu-badge" title="Follow-ups with this client"><Icon name="check" size={12}/>{client.followUps} follow-up{client.followUps===1?'':'s'}</span>}</p>
               <div className="crm-tags">
-                {['campaigns','projects'].map(kind=>{const k=LIST_KINDS[kind],value=client[k.clientKey];return <label key={kind} className={'crm-campaign '+kind+(value?' set':'')} title={k.Noun}>
+                {['campaigns','projects'].map(kind=>{const k=LIST_KINDS[kind],value=client[k.clientKey];
+                  // A regular user sees what the client is filed under; only admins change it (the server refuses otherwise).
+                  if(!admin)return <span key={kind} className={'crm-campaign fixed '+kind+(value?' set':'')} title={k.Noun+' (set by an admin)'}>
+                    <Icon name={k.icon} size={13}/><span className="idle-sr">{k.Noun}: </span><span className="crm-campaign-text">{value?client[k.clientLabel]:k.none}</span></span>;
+                  return <label key={kind} className={'crm-campaign '+kind+(value?' set':'')} title={k.Noun}>
                   <Icon name={k.icon} size={13}/><span className="idle-sr">{k.Noun} for +{client.phoneNumber}</span>
                   <select value={value??''} onChange={e=>file(client,kind,e.target.value)}>
                     <option value="">{k.none}</option>

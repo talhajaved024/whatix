@@ -97,7 +97,8 @@ test('realms share features, never numbers, people or records', {timeout:90000},
     r.client=await ok(r.owner,'POST',r.inbox+'/campaign-contacts',{phoneNumber:customer,username:r.user.name},numbers[r.session]);
     r.project=await ok(r.owner,'POST','/crm/projects',{name:'Shared Project'});
     r.campaign=await ok(r.owner,'POST','/crm/campaigns',{code:'SHARED'});
-    await ok(r.user,'PATCH','/crm/clients/'+r.client.id,{stage:'interested',projectId:r.project.id,campaignId:r.campaign.id});
+    await ok(r.user,'PATCH','/crm/clients/'+r.client.id,{stage:'interested'});
+    await ok(r.owner,'PATCH','/crm/clients/'+r.client.id,{projectId:r.project.id,campaignId:r.campaign.id});   // only admins file clients
     r.reminder=await ok(r.user,'POST','/crm/reminders',{phoneNumber:customer,note:key+' note',dueDate:receivedDate(Date.now()),projectId:r.project.id,campaignId:r.campaign.id});
     r.followUps=await ok(r.user,'POST','/crm/followups',{session:r.session,phoneNumber:customer,action:'call',note:key+' call'});
     r.task=await ok(r.owner,'POST','/tasks',{title:key+' task',assigneeId:r.userRow.id});
@@ -134,7 +135,7 @@ test('realms share features, never numbers, people or records', {timeout:90000},
         const against=label+' against realm '+o.key;
         // Another realm's records cannot be read or changed, even knowing their IDs.
         assert.equal((await call(who,'PATCH','/crm/clients/'+o.client.id,{stage:'waste'})).status,404,against+': client');
-        assert.equal((await call(who,'PATCH','/crm/clients/'+r.client.id,{projectId:o.project.id})).status,admin||who===r.user?422:404,against+': project');
+        assert.equal((await call(who,'PATCH','/crm/clients/'+r.client.id,{projectId:o.project.id})).status,admin?422:403,against+': project');
         assert.equal((await call(who,'POST','/crm/reminders',{note:'x',dueDate:day,campaignId:o.campaign.id})).status,422,against+': campaign tag');
         assert.equal((await call(who,'DELETE','/crm/projects/'+o.project.id)).status,admin?404:403,against+': remove project');
         assert.equal((await call(who,'PATCH','/crm/reminders/'+o.reminder.id,{note:'x'})).status,404,against+': reminder');

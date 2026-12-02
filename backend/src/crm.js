@@ -234,6 +234,7 @@ export function crmRoutes({store,viewer,onReminder}){
   }
   router.patch('/clients/:id',run(async(req,res,me)=>{
     // Body: stage, campaignId and/or projectId (an item of this realm, or null for none).
+    // Regular users may send the stage only.
     const id=rowId(req.params.id),body=req.body??{},stage=body.stage??undefined;
     const hasCampaign=Object.hasOwn(body,'campaignId'),hasProject=Object.hasOwn(body,'projectId');
     if(!id)throw fail(400,'Invalid client');
@@ -241,6 +242,9 @@ export function crmRoutes({store,viewer,onReminder}){
     if(stage!==undefined && !STAGES.includes(stage))throw fail(400,'Choose New, Interested, Closed or Waste.');
     const row=await store.client(id);
     if(!mayChange(row,me))throw fail(404,'This client is no longer assigned.');
+    // Which campaign and project a client is filed under is an admin's choice;
+    // a regular user only moves their own clients between stages.
+    if(!me.admin && (hasCampaign || hasProject))throw fail(403,'Only an admin can change the campaign or project of a client.');
     const campaign=hasCampaign?await pick('campaigns',body.campaignId,me):row.campaignId?{id:row.campaignId,label:row.campaignCode}:null;
     const project=hasProject?await pick('projects',body.projectId,me):row.projectId?{id:row.projectId,label:row.projectName}:null;
     if(hasCampaign)await store.fileClient('campaigns',id,campaign?.id??null);

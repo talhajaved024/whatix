@@ -396,3 +396,6 @@
 @keyframes crm-note-sync{0%{box-shadow:0 0 0 0 #1f8a6666}100%{box-shadow:0 0 0 8px transparent}}
 .crm-note-sync{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:#167456}
 @media(prefers-reduced-motion:reduce){.crm-form textarea.from-follow-up{animation:none}}
+.crm-campaign.fixed{cursor:default;padding-right:10px}
+.crm-campaign.fixed:hover{border-color:#cdd8cf}.crm-campaign.fixed.set:hover{border-color:#a9dcc0}.crm-campaign.fixed.projects.set:hover{border-color:#c5c1f3}
+.crm-campaign-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600}

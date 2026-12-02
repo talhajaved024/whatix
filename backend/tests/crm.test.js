@@ -110,9 +110,13 @@ test('client stages and reminders stay with their user and realm', {timeout:6000
   const theirCode=(await call(outsider,'POST','/crm/campaigns',{code:'EID-26'})).body;                 // each realm has its own codes
   assert.deepEqual((await call(aliS,'GET','/crm/campaigns')).body.campaigns.map(c=>c.code),['EID-26','WINTER']);
   assert.deepEqual((await call(oscarS,'GET','/crm/campaigns')).body.campaigns.map(c=>c.id),[theirCode.id]);
-  const filed=(await call(aliS,'PATCH','/crm/clients/'+a1.id,{campaignId:eid.id})).body;
+  // Only admins file a client under a campaign or project; its user moves it between stages only.
+  assert.equal((await call(aliS,'PATCH','/crm/clients/'+a1.id,{campaignId:eid.id})).status,403);
+  assert.equal((await call(aliS,'PATCH','/crm/clients/'+a1.id,{campaignId:null,stage:'interested'})).status,403);   // not even with a stage
+  assert.equal((await call(aliS,'PATCH','/crm/clients/'+b1.id,{campaignId:eid.id})).status,404);                   // not theirs at all
+  const filed=(await call(adminS,'PATCH','/crm/clients/'+a1.id,{campaignId:eid.id})).body;
   assert.deepEqual([filed.campaignCode,filed.stage],['EID-26','interested']);
-  assert.equal((await call(aliS,'PATCH','/crm/clients/'+a2.id,{campaignId:theirCode.id})).status,422);   // another realm's code
+  assert.equal((await call(adminS,'PATCH','/crm/clients/'+a2.id,{campaignId:theirCode.id})).status,422);   // another realm's code
   assert.equal((await call(aliS,'PATCH','/crm/clients/'+a2.id,{})).status,400);
   assert.equal((await call(adminS,'PATCH','/crm/clients/'+b1.id,{campaignId:winter.id,stage:'closed'})).body.campaignCode,'WINTER');
   assert.deepEqual(await ids(boss,'?campaign='+eid.id),[a1.id]);
@@ -163,7 +167,7 @@ test('client stages and reminders stay with their user and realm', {timeout:6000
   // Progress outlives the assignment. Taking the number away from a user hides
   // their clients; giving it back with the same clients restores each stage and
   // campaign code, and their reminders were never touched.
-  assert.equal((await call(beaS,'PATCH','/crm/clients/'+moved.id,{campaignId:winter.id})).body.campaignCode,'WINTER');
+  assert.equal((await call(adminS,'PATCH','/crm/clients/'+moved.id,{campaignId:winter.id})).body.campaignCode,'WINTER');
   const beaNote=(await call(beaS,'POST','/crm/reminders',{phoneNumber:923000000001,note:'Follow up',dueDate:day(2)})).body;
   assert.equal(beaNote.session,'realm-main');
   assert.equal((await call(boss,'DELETE','/campaign-grants/'+bea.id,undefined,main)).status,204);
@@ -208,10 +212,11 @@ test('client stages and reminders stay with their user and realm', {timeout:6000
   const theirProject=(await call(outsider,'POST','/crm/projects',{name:'Gaza Water'})).body;          // each realm has its own
   assert.deepEqual((await call(aliS,'GET','/crm/projects')).body.projects.map(p=>p.name),['Food (Ramadan)','Gaza Water']);
   assert.deepEqual((await call(oscarS,'GET','/crm/projects')).body.projects.map(p=>p.id),[theirProject.id]);
-  const inWater=(await call(aliS,'PATCH','/crm/clients/'+a2.id,{projectId:water.id})).body;
+  assert.equal((await call(aliS,'PATCH','/crm/clients/'+a2.id,{projectId:water.id})).status,403);   // a regular user cannot
+  const inWater=(await call(adminS,'PATCH','/crm/clients/'+a2.id,{projectId:water.id})).body;
   assert.deepEqual([inWater.projectName,inWater.campaignCode,inWater.stage],['Gaza Water',null,'new']);
-  assert.equal((await call(aliS,'PATCH','/crm/clients/'+a2.id,{projectId:theirProject.id})).status,422);  // another realm's project
-  assert.equal((await call(aliS,'PATCH','/crm/clients/'+a2.id,{projectId:'x'})).status,400);
+  assert.equal((await call(adminS,'PATCH','/crm/clients/'+a2.id,{projectId:theirProject.id})).status,422);  // another realm's project
+  assert.equal((await call(adminS,'PATCH','/crm/clients/'+a2.id,{projectId:'x'})).status,400);
   assert.deepEqual(await ids(aliS,'?project='+water.id),[a2.id]);
   assert.ok(!(await ids(aliS,'?project=none')).includes(a2.id));
   assert.deepEqual((await call(boss,'GET','/crm/summary?project='+water.id+'&campaign=none')).body.totals,{total:1,new:1,interested:0,closed:0,waste:0});
