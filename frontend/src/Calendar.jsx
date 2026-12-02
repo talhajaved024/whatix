@@ -5,7 +5,7 @@ import Icon from './components/Icon.jsx';
 import ReminderDialog,{blankReminder,reminderDraft} from './components/ReminderDialog.jsx';
 import StageSwitch from './components/StageSwitch.jsx';
 import {authorizedFetch} from './auth.js';
-import {ACTIONS,REMINDERS_CHANGED,actionLabel,announceReminders,clientFor,crmApi,filterLabel,filterOptions,fromDate,localDate,useCrmLists,userOptions} from './crm.js';
+import {ACTIONS,REMINDERS_CHANGED,actionLabel,announceReminders,clientFor,crmApi,filterLabel,filterOptions,fromDate,lastAnswer,localDate,useCrmLists,userOptions} from './crm.js';
 import './crm.css';
 
 // Calendar: one month at a time, with each user's reminders as sticky notes on
@@ -35,7 +35,8 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   // Narrow the month to the reminders filed under one project or campaign ('none': under none).
   const [project,setProject]=useState('');const[campaign,setCampaign]=useState('');
   const lists=useCrmLists();
-  const [data,setData]=useState(null);const[error,setError]=useState('');
+  // Opened again: this month as it showed last, at once (refreshed right after).
+  const [data,setData]=useState(()=>{const grid=gridDays(monthStart(new Date()));return lastAnswer('/reminders?'+new URLSearchParams({from:localDate(grid[0]),to:localDate(grid[41])}));});const[error,setError]=useState('');
   const [draft,setDraft]=useState(null);
   const [clients,setClients]=useState([]);const[aliases,setAliases]=useState({});
   const [flash,setFlash]=useState(null);

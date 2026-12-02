@@ -1036,3 +1036,30 @@ body{overflow-x:clip}
 @media(min-width:1080px) and (max-width:1699px){.mast>.mast-tabs:has(button:nth-child(8)) button svg{display:none}}
 /* A due calendar reminder in the bell. */
 .waiting-reminder .waiting-item strong{color:#7a5a00}
+
+/* Tab switches (transitions.js): one card that morphs, never a page closing and another opening.
+   The chat area and every admin panel share one view-transition name, so the browser morphs the
+   card from the old screen's size and place to the new one's while the contents cross-fade. The
+   selected tab's pill (header and CRM/Users sub-tabs) slides across in the same motion. Only one
+   element may hold each name at a time: hidden screens are display:none, so they never count. */
+main:not(.auth-screen),.admin-panel{view-transition-name:workspace}
+/* Only the card and the tab pills are photographed and animated: the rest of the page (header,
+   background) is not captured at all, which keeps every switch cheap. */
+:root{view-transition-name:none}
+.mast-tabs button[aria-selected=true]{view-transition-name:active-tab}
+.um-scope [aria-selected=true]{view-transition-name:active-subtab}
+::view-transition-group(workspace),::view-transition-group(active-tab),::view-transition-group(active-subtab){animation-duration:.28s;animation-timing-function:cubic-bezier(.22,.8,.24,1)}
+/* Keep each screen's snapshot at its own proportions (pinned to the top) while the card resizes, so text never stretches. */
+::view-transition-old(workspace),::view-transition-new(workspace){height:100%;object-fit:cover;object-position:50% 0}
+::view-transition-old(workspace){animation:vt-fade-out .15s ease both}
+::view-transition-new(workspace){animation:vt-fade-in .22s ease .04s both}
+@keyframes vt-fade-out{to{opacity:0}}
+@keyframes vt-fade-in{from{opacity:0}}
+/* After the first switch, screens appear in place: no rise-and-fade of the card, no rows popping in. */
+:root[data-panels-settled] .admin-panel,:root[data-panels-settled] .admin-table tbody tr{animation:none}
+@media(prefers-reduced-motion:reduce){::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}}
+/* Lite mode (slow machines): a shorter plain cross-fade of the card only; the tab pills switch at once. */
+:root[data-perf=lite] :is(.mast-tabs button[aria-selected=true],.um-scope [aria-selected=true]){view-transition-name:none}
+:root[data-perf=lite]::view-transition-group(workspace){animation-duration:.2s}
+:root[data-perf=lite]::view-transition-old(workspace){animation-duration:.1s}
+:root[data-perf=lite]::view-transition-new(workspace){animation-duration:.16s;animation-delay:0s}

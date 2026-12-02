@@ -17,6 +17,7 @@ import IdleGuard from './IdleGuard.jsx';
 import PasswordSetup from './PasswordSetup.jsx';
 import {useMyCampaigns} from './campaign-directory.js';
 import {lazyComponent,whenIdle} from './lazy.js';
+import {smoothly} from './transitions.js';
 // Admin screens download on demand, so regular users (and slow laptops) load
 // only the chat. Admins fetch them in the background right after signing in.
 const Users=lazyComponent(()=>import('./Users.jsx'));
@@ -32,6 +33,8 @@ const Campaigns=lazyComponent(()=>import('./Campaigns.jsx'));
 // Tasks an admin gives to regular users (tasks.js).
 const Tasks=lazyComponent(()=>import('./Tasks.jsx'));
 const adminScreens=[Users,Register,AssignedNumbers,AssignCampaigns,OfflineRequirements];
+// Everyone's screens besides Chat: fetched in the background too, so switching to one never shows "Loading…" for its code.
+const sharedScreens=[Dashboard,Kanban,Calendar,Tasks];
 function PanelLoading(){
  return <section className="admin-panel"><div className="admin-empty" role="status"><span className="admin-spin" aria-hidden="true"/>Loading…</div></section>;
 }
@@ -165,10 +168,12 @@ function AuthGate(){
  // everyone else's. The owner of a realm (the Super Admin for his own) registers its admins.
  const realmOwner=!!user?.realmOwner;
  const tabs=superUser?TABS:admin?ADMIN_TABS:USER_TABS;
- // Warm the admin screens while the browser is idle, one at a time.
+ // Warm the other screens while the browser is idle, one at a time: everyone's
+ // first, then (for admins) the admin screens.
  useEffect(()=>{
-  if(!admin)return;
-  let cancel=()=>{};const queue=[...adminScreens];
+  // Not on a data-saving connection or a very small device: each screen then loads when first opened.
+  if(navigator.connection?.saveData || (navigator.deviceMemory||8)<=2)return;
+  let cancel=()=>{};const queue=admin?[...sharedScreens,Campaigns,...adminScreens]:[...sharedScreens];
   const next=()=>{const screen=queue.shift();if(!screen)return;screen.preload();cancel=whenIdle(next);};
   cancel=whenIdle(next,8000);
   return ()=>cancel();
@@ -200,6 +205,8 @@ function AuthGate(){
   return ()=>window.removeEventListener('hashchange',readLocation);
  },[user?.username,state,selectTab]);
  const toChat=useCallback(()=>selectTab('chat'),[selectTab]);
+ // A tab chosen by the user: switched as one fluid motion (transitions.js).
+ const changeTab=useCallback(next=>{if(next!==tab)smoothly(()=>selectTab(next));},[selectTab,tab]);
  useEffect(()=>{
   const show=event=>{setReminderFocus({...event.detail});setCrmView('calendar');selectTab('crm');};
   const showTask=event=>{setTaskFocus({...event.detail});selectTab('tasks');};
@@ -237,7 +244,7 @@ function AuthGate(){
  let panel=null;
  if(tab==='dashboard')panel=<Boundary key="dashboard" name="dashboard"><Suspense fallback={<PanelLoading/>}><Dashboard id="panel-dashboard" labelledBy="tab-dashboard" admin={admin}/></Suspense></Boundary>;
  const crmTabs=<div className="um-scope crm-subtabs" role="tablist" aria-label="CRM views">
-  {CRM_VIEWS.filter(([key])=>admin||!ADMIN_CRM_VIEWS.includes(key)).map(([key,label,icon])=><button key={key} type="button" role="tab" aria-selected={crmView===key} onClick={()=>{setReminderFocus(null);setCrmView(key);}}><Icon name={icon} size={15}/>{label}</button>)}
+  {CRM_VIEWS.filter(([key])=>admin||!ADMIN_CRM_VIEWS.includes(key)).map(([key,label,icon])=><button key={key} type="button" role="tab" aria-selected={crmView===key} onClick={()=>{if(key!==crmView)smoothly(()=>{setReminderFocus(null);setCrmView(key);});}}><Icon name={icon} size={15}/>{label}</button>)}
  </div>;
  if(tab==='crm')panel=openChat=><Boundary key={'crm-'+crmView} name={crmView==='board'?'CRM board':crmView==='calendar'?'calendar':crmView}><Suspense fallback={<PanelLoading/>}>
   {admin&&ADMIN_CRM_VIEWS.includes(crmView)?<Campaigns key={crmView} kind={crmView} id="panel-crm" labelledBy="tab-crm" subtabs={crmTabs} onForbidden={()=>setCrmView('board')}/>
@@ -265,7 +272,7 @@ function AuthGate(){
   {switchedTo && <div className="app-alert app-notice" role="status"><span>This browser is now signed in as <strong>{switchedTo}</strong>, because that account signed in in another tab. One browser holds one Whatix account at a time. Use a separate browser profile or a private window for a second account.</span>
    <button type="button" aria-label="Dismiss" onClick={()=>setSwitchedTo('')}><Icon name="close" size={16}/></button></div>}
   <Boundary name="chat workspace"><Workspace key={user.username} user={user} admin={admin} superUser={superUser} impersonating={impersonating} tab={tab}
-    onLogout={signOut} onShowChat={toChat} nav={<Tabs tabs={tabs} tab={tab} onChange={selectTab}/>} panel={panel}/></Boundary>
-  <Boundary name="phone navigation" quiet><MobileTabs tabs={tabs} primary={admin?PHONE_TABS:USER_TAB_IDS} tab={tab} onChange={selectTab}/></Boundary></>;
+    onLogout={signOut} onShowChat={toChat} nav={<Tabs tabs={tabs} tab={tab} onChange={changeTab}/>} panel={panel}/></Boundary>
+  <Boundary name="phone navigation" quiet><MobileTabs tabs={tabs} primary={admin?PHONE_TABS:USER_TAB_IDS} tab={tab} onChange={changeTab}/></Boundary></>;
 }
 createRoot(document.getElementById('root')).render(<AuthGate/>);

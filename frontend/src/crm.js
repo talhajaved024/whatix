@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useState} from 'react';
-import {authorizedFetch} from './auth.js';
+import {authorizedFetch,onAuthChange} from './auth.js';
 
 // Shared by the Dashboard, Kanban and Calendar tabs (server: backend/src/crm.js).
 // A client is a customer assigned to a user; its stage is how far that user got.
@@ -14,6 +14,13 @@ export const stageOf=key=>STAGES.find(stage=>stage.key===key)??STAGES[0];
 export const ACTIONS=[{key:'call',label:'Call'},{key:'message',label:'Message'},{key:'other',label:'Other'}];
 export const actionLabel=key=>ACTIONS.find(action=>action.key===key)?.label??'Reminder';
 
+// The latest answer to each CRM read, kept in memory for this tab: a screen
+// opened again shows what it showed last at once, and refreshes behind it, so
+// switching tabs never flashes "Loading…". Wiped at sign-out, so the next
+// person on this browser never sees it.
+const remembered=new Map();
+onAuthChange(signedIn=>{if(!signedIn)remembered.clear();});
+export const lastAnswer=path=>remembered.get(path)??null;
 export async function crmApi(path,{method='GET',body}={}){
   let response;
   try{
@@ -23,6 +30,7 @@ export async function crmApi(path,{method='GET',body}={}){
   if(response.status===204)return null;
   const data=await response.json().catch(()=>null);
   if(!response.ok)throw Object.assign(new Error(typeof data?.error==='string'?data.error:'Something went wrong (HTTP '+response.status+').'),{status:response.status});
+  if(method==='GET'){remembered.delete(path);remembered.set(path,data);if(remembered.size>30)remembered.delete(remembered.keys().next().value);}
   return data;
 }
 const two=n=>String(n).padStart(2,'0');

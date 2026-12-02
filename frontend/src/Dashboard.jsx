@@ -2,7 +2,7 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import Dropdown from './components/Dropdown.jsx';
 import MyTags from './components/MyTags.jsx';
 import Icon from './components/Icon.jsx';
-import {STAGES,crmApi,filterLabel,filterOptions,percent,useCrmLists,userOptions} from './crm.js';
+import {STAGES,crmApi,filterLabel,filterOptions,lastAnswer,percent,useCrmLists,userOptions} from './crm.js';
 import './crm.css';
 
 // Dashboard: how many clients are assigned and how far they have got (New,
@@ -61,7 +61,8 @@ export default function Dashboard({id,labelledBy,admin}){
   // Everyone: to the clients filed under one project.
   const [campaign,setCampaign]=useState('');const[project,setProject]=useState('');
   const lists=useCrmLists(),campaigns=lists.campaigns;
-  const [data,setData]=useState(null);const[error,setError]=useState('');const[updated,setUpdated]=useState(0);
+  // Opened again: what it showed last, at once (refreshed right after).
+  const [data,setData]=useState(()=>lastAnswer('/summary'));const[error,setError]=useState('');const[updated,setUpdated]=useState(0);
   const [active,setActive]=useState(null);
   const seq=useRef(0);
   const load=useCallback(async()=>{

@@ -4,7 +4,7 @@ import Dropdown from './components/Dropdown.jsx';
 import MyTags from './components/MyTags.jsx';
 import Icon from './components/Icon.jsx';
 import ReminderDialog,{blankReminder} from './components/ReminderDialog.jsx';
-import {LIST_KINDS,STAGES,announceReminders,crmApi,filterLabel,filterOptions,fromDate,localDate,percent,stageOf,useCrmLists,userOptions} from './crm.js';
+import {LIST_KINDS,STAGES,announceReminders,crmApi,filterLabel,filterOptions,fromDate,lastAnswer,localDate,percent,stageOf,useCrmLists,userOptions} from './crm.js';
 import './crm.css';
 
 // Board (CRM tab): every assigned client is a card in the column of its stage.
@@ -26,7 +26,8 @@ const since=iso=>{
 };
 export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
   const [user,setUser]=useState('');const[project,setProject]=useState('');const[campaign,setCampaign]=useState('');
-  const [data,setData]=useState(null);const[error,setError]=useState('');const[search,setSearch]=useState('');
+  // Opened again: what it showed last, at once (refreshed right after).
+  const [data,setData]=useState(()=>lastAnswer('/clients'));const[error,setError]=useState('');const[search,setSearch]=useState('');
   const [dragging,setDragging]=useState(null);const[over,setOver]=useState(null);
   const [more,setMore]=useState({});
   // The card that just changed column (it pops in), and the move that can be undone.

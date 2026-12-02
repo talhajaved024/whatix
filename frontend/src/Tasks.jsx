@@ -2,7 +2,7 @@ import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import Dropdown from './components/Dropdown.jsx';
 import Icon from './components/Icon.jsx';
 import {localDate,percent,userOptions} from './crm.js';
-import {PRIORITIES,STATUSES,announceTasks,checklistProgress,dueInfo,priorityOf,statusOf,tasksApi} from './tasks.js';
+import {PRIORITIES,STATUSES,announceTasks,checklistProgress,dueInfo,lastTasks,priorityOf,statusOf,tasksApi} from './tasks.js';
 import './crm.css';
 import './tasks.css';
 
@@ -181,7 +181,8 @@ function TaskDrawer({taskId,admin,onClose,onChanged,onEdit,onRemoved,version}){
 export default function Tasks({id,labelledBy,admin,focus}){
   const today=localDate();
   const [user,setUser]=useState('');
-  const [data,setData]=useState(null);const[error,setError]=useState('');
+  // Opened again: the list as it showed last, at once (refreshed right after).
+  const [data,setData]=useState(()=>lastTasks(''));const[error,setError]=useState('');
   const [search,setSearch]=useState('');const[quick,setQuick]=useState('');
   const [view,setView]=useState(savedView);
   const [folded,setFolded]=useState(()=>new Set());

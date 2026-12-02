@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useState} from 'react';
-import {authorizedFetch} from './auth.js';
+import {authorizedFetch,onAuthChange} from './auth.js';
 import {localDate} from './crm.js';
 
 // Shared by the Tasks tab and the notification bell (server: backend/src/tasks.js).
@@ -20,6 +20,11 @@ export const PRIORITIES=[
 ];
 export const priorityOf=key=>PRIORITIES.find(priority=>priority.key===key)??PRIORITIES[2];
 
+// The latest answer to each task read, kept in memory for this tab, so the Tasks
+// tab opened again shows its list at once and refreshes behind it. Wiped at sign-out.
+const remembered=new Map();
+onAuthChange(signedIn=>{if(!signedIn)remembered.clear();});
+export const lastTasks=path=>remembered.get(path)??null;
 export async function tasksApi(path='',{method='GET',body}={}){
   let response;
   try{
@@ -29,6 +34,7 @@ export async function tasksApi(path='',{method='GET',body}={}){
   if(response.status===204)return null;
   const data=await response.json().catch(()=>null);
   if(!response.ok)throw Object.assign(new Error(typeof data?.error==='string'?data.error:'Something went wrong (HTTP '+response.status+').'),{status:response.status});
+  if(method==='GET'){remembered.delete(path);remembered.set(path,data);if(remembered.size>30)remembered.delete(remembered.keys().next().value);}
   return data;
 }
 // How a due date reads next to today: {label, tone} with tone late, today, soon or ''.
