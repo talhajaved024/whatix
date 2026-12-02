@@ -4,19 +4,26 @@ import {Router} from 'express';
 // - A client is an assigned customer (a campaign_contacts row). Its stage is
 //   where the user has got with it: new, interested, closed or waste.
 // - A reminder is a user's own sticky note for a date (call or message a
-//   client). On that date it shows in the user's notification bell.
+//   client). On that date it shows in the user's notification bell. It can be
+//   tagged with a project and a campaign.
 // Regular users work with their own clients and reminders. Admins see those of
 // the people in their realm (viewer.people), on the numbers they may open.
-// - A campaign code is a label admins add for their realm (the Add Campaign
-//   tab). A client can be filed under one code, and the dashboard filtered by it.
+// - Campaign codes and projects are lists admins keep for their realm (the Add
+//   Campaign and Add Project tabs). A client can be filed under one of each, and
+//   the dashboard, board and calendar filtered by them.
 // - Progress outlives the assignment: when a client is unassigned or the user
-//   loses the number, its stage and code are kept (crm_progress) and return
-//   when that client is assigned on that number again. Reminders stay too.
+//   loses the number, its stage, campaign and project are kept (crm_progress)
+//   and return when that client is assigned on that number again. Reminders stay too.
 //   Everything goes only when the number itself leaves Whatix.
-// Tables: campaign_contacts.stage/stage_at/crm_campaign_id, reminders,
-// crm_campaigns, crm_progress (sqlite.js, versions 10 to 12).
+// - A follow-up is one contact made with a client (a call, a message, a
+//   meeting), logged with a note. They are counted per client: per customer on
+//   one of our WhatsApp numbers, whoever holds it.
+// Tables: campaign_contacts.stage/stage_at/crm_campaign_id/crm_project_id,
+// reminders, crm_campaigns, crm_projects, crm_progress, crm_followups
+// (sqlite.js, versions 10 to 12 and 15).
 export const STAGES=['new','interested','closed','waste'];
 const ACTIONS=['call','message','other'];
+export const FOLLOW_UPS=['call','message','meeting','other'];
 const fail=(status,message)=>Object.assign(Error(message),{status});
 const validPhone=value=>Number.isSafeInteger(value) && value>0 && value<=999999999999999;
 const validDate=value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value+'T00:00:00Z')) &&
@@ -24,20 +31,41 @@ const validDate=value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(val
 const validTime=value=>typeof value==='string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 const text=(value,max)=>typeof value==='string' && value.length<=max;
 const rowId=value=>/^[1-9]\d{0,15}$/.test(String(value))?Number(value):null;
+const cleanText=value=>typeof value==='string'?value.replace(/\s+/g,' ').trim():null;
+
+// The two lists admins keep for their realm. `column` is the item's own name
+// ("code" for a campaign, "name" for a project); `contact` and `reminder` are the
+// columns that file a client or a reminder under it.
+export const LISTS={
+  campaigns:{table:'crm_campaigns',column:'code',contact:'crm_campaign_id',reminder:'campaign_id',noun:'campaign',
+    max:40,pattern:/^[\p{L}\p{N}][\p{L}\p{N} ._\/#-]*$/u,rule:'a campaign code of up to 40 letters, digits, spaces or . _ - / #',
+    taken:'That campaign code already exists.'},
+  projects:{table:'crm_projects',column:'name',contact:'crm_project_id',reminder:'project_id',noun:'project',
+    max:60,pattern:/^[\p{L}\p{N}][\p{L}\p{N} ._\/#&()+,'-]*$/u,rule:'a project name of up to 60 letters, digits, spaces or . _ - / # & ( ) + , \'',
+    taken:'A project with that name already exists.'}
+};
 
 const clientSelect=`SELECT c.ID AS id,c.phone_number AS phoneNumber,c.stage,c.stage_at AS stageAt,c.assigned_at AS assignedAt,
  g.session,g.campaign_phone AS campaignPhone,u.ID AS userId,u.USER_NAME AS username,u.NAME AS name,u.REALM AS realm,
- k.ID AS campaignId,k.code AS campaignCode
+ k.ID AS campaignId,k.code AS campaignCode,q.ID AS projectId,q.name AS projectName,
+ (SELECT COUNT(*) FROM crm_followups f WHERE f.session=g.session AND f.campaign_phone=g.campaign_phone
+   AND f.phone_number=c.phone_number AND f.realm=u.REALM) AS followUps
  FROM campaign_contacts c JOIN campaign_grants g ON g.ID=c.grant_id JOIN users u ON u.ID=g.user_id
- LEFT JOIN crm_campaigns k ON k.ID=c.crm_campaign_id AND k.realm=u.REALM`;
-const cleanCode=value=>typeof value==='string'?value.replace(/\s+/g,' ').trim():null;
+ LEFT JOIN crm_campaigns k ON k.ID=c.crm_campaign_id AND k.realm=u.REALM
+ LEFT JOIN crm_projects q ON q.ID=c.crm_project_id AND q.realm=u.REALM`;
 const reminderSelect=`SELECT r.ID AS id,r.user_id AS userId,u.USER_NAME AS username,u.NAME AS name,r.session,r.phone_number AS phoneNumber,
- r.client_details AS clientDetails,r.action,r.note,r.due_date AS dueDate,r.due_time AS dueTime,r.done,r.seen,r.created_at AS createdAt
- FROM reminders r JOIN users u ON u.ID=r.user_id`;
+ r.client_details AS clientDetails,r.action,r.note,r.due_date AS dueDate,r.due_time AS dueTime,r.done,r.seen,r.created_at AS createdAt,
+ q.ID AS projectId,q.name AS projectName,k.ID AS campaignId,k.code AS campaignCode
+ FROM reminders r JOIN users u ON u.ID=r.user_id
+ LEFT JOIN crm_projects q ON q.ID=r.project_id AND q.realm=u.REALM
+ LEFT JOIN crm_campaigns k ON k.ID=r.campaign_id AND k.realm=u.REALM`;
 const reminder=row=>row && {...row,done:!!row.done,seen:!!row.seen};
+const followUpSelect=`SELECT f.ID AS id,f.session,f.phone_number AS phoneNumber,f.action,f.note,f.created_at AS at,
+ f.user_id AS userId,u.USER_NAME AS username,u.NAME AS name FROM crm_followups f LEFT JOIN users u ON u.ID=f.user_id`;
 
 export function crmStore(db){
   const marks=ids=>ids.map(()=>'?').join(',');
+  const list=kind=>LISTS[kind];
   return {
     // The clients of the given users (every one of a realm when userIds is null).
     clients:(realm,userIds=null)=>db.use(s=>userIds && !userIds.length?[]:s.all(clientSelect+' WHERE u.REALM=?'+
@@ -48,35 +76,66 @@ export function crmStore(db){
       await s.run('UPDATE campaign_contacts SET stage=?,stage_at=? WHERE ID=?',[stage,at,id]);
       return at;
     }),
-    // Campaign codes of one realm, with how many clients are filed under each.
-    campaigns:realm=>db.use(s=>s.all(`SELECT k.ID AS id,k.code,k.description,k.created_at AS createdAt,a.USER_NAME AS createdBy,
-      (SELECT COUNT(*) FROM campaign_contacts c WHERE c.crm_campaign_id=k.ID) AS clients
-      FROM crm_campaigns k LEFT JOIN users a ON a.ID=k.created_by WHERE k.realm=? ORDER BY k.code`,[realm])),
-    campaign:(realm,id)=>db.use(s=>s.get('SELECT ID AS id,code FROM crm_campaigns WHERE realm=? AND ID=?',[realm,id])),
-    addCampaign:(realm,code,description,actor)=>db.use(async s=>{
-      try{return (await s.run('INSERT INTO crm_campaigns(realm,code,description,created_by,created_at) VALUES(?,?,?,?,?)',[realm,code,description,actor,new Date().toISOString()])).id;}
-      catch(error){if(/UNIQUE constraint failed/.test(error?.message))throw fail(409,'That campaign code already exists.');throw error;}
+    // A realm's campaign codes or projects, each with how many clients and reminders are filed under it.
+    items:(kind,realm)=>{
+      const {table,column,contact,reminder:tagged}=list(kind);
+      return db.use(s=>s.all(`SELECT k.ID AS id,k.${column} AS ${column},k.description,k.created_at AS createdAt,a.USER_NAME AS createdBy,
+        (SELECT COUNT(*) FROM campaign_contacts c WHERE c.${contact}=k.ID) AS clients,
+        (SELECT COUNT(*) FROM reminders r WHERE r.${tagged}=k.ID) AS reminders
+        FROM ${table} k LEFT JOIN users a ON a.ID=k.created_by WHERE k.realm=? ORDER BY k.${column}`,[realm]));
+    },
+    item:(kind,realm,id)=>{
+      const {table,column}=list(kind);
+      return db.use(s=>s.get(`SELECT ID AS id,${column} AS label FROM ${table} WHERE realm=? AND ID=?`,[realm,id]));
+    },
+    addItem:(kind,realm,name,description,actor)=>{
+      const {table,column,taken}=list(kind);
+      return db.use(async s=>{
+        try{return (await s.run(`INSERT INTO ${table}(realm,${column},description,created_by,created_at) VALUES(?,?,?,?,?)`,[realm,name,description,actor,new Date().toISOString()])).id;}
+        catch(error){if(/UNIQUE constraint failed/.test(error?.message))throw fail(409,taken);throw error;}
+      });
+    },
+    removeItem:(kind,realm,id)=>db.use(async s=>(await s.run(`DELETE FROM ${list(kind).table} WHERE realm=? AND ID=?`,[realm,id])).changes),
+    // File a client under a campaign code or project (null for none).
+    fileClient:(kind,id,itemId)=>db.use(s=>s.run(`UPDATE campaign_contacts SET ${list(kind).contact}=? WHERE ID=?`,[itemId,id])),
+    // An Outsider was deleted: their realm's campaign codes, projects and follow-ups go with them.
+    removeRealm:realm=>db.use(async s=>{
+      await s.run('DELETE FROM crm_campaigns WHERE realm=?',[realm]);
+      await s.run('DELETE FROM crm_projects WHERE realm=?',[realm]);
+      await s.run('DELETE FROM crm_followups WHERE realm=?',[realm]);
     }),
-    removeCampaign:(realm,id)=>db.use(async s=>(await s.run('DELETE FROM crm_campaigns WHERE realm=? AND ID=?',[realm,id])).changes),
-    setCampaign:(id,campaignId)=>db.use(s=>s.run('UPDATE campaign_contacts SET crm_campaign_id=? WHERE ID=?',[campaignId,id])),
-    // An Outsider was deleted: their realm's campaign codes go with them.
-    removeRealm:realm=>db.use(s=>s.run('DELETE FROM crm_campaigns WHERE realm=?',[realm])),
     reminders:(userIds,from,to)=>db.use(async s=>!userIds.length?[]:(await s.all(reminderSelect+' WHERE r.user_id IN ('+marks(userIds)+
       ') AND r.due_date BETWEEN ? AND ? ORDER BY r.due_date,COALESCE(r.due_time,\'99:99\'),r.ID',[...userIds,from,to])).map(reminder)),
     reminder:id=>db.use(async s=>reminder(await s.get(reminderSelect+' WHERE r.ID=?',[id]))),
+    // One user's reminders about one client: open ones first, soonest first.
+    clientReminders:(userId,phone)=>db.use(async s=>(await s.all(reminderSelect+` WHERE r.user_id=? AND r.phone_number=?
+      ORDER BY r.done,r.due_date,COALESCE(r.due_time,'99:99'),r.ID LIMIT 20`,[userId,phone])).map(reminder)),
     // Due and not yet looked at: what the bell shows. date/time: the user's own clock.
     due:(userId,date,time)=>db.use(async s=>(await s.all(reminderSelect+` WHERE r.user_id=? AND r.done=0 AND r.seen=0
       AND (r.due_date<? OR (r.due_date=? AND (r.due_time IS NULL OR r.due_time<=?))) ORDER BY r.due_date DESC,r.due_time DESC,r.ID DESC LIMIT 50`,
       [userId,date,date,time])).map(reminder)),
-    addReminder:(userId,r)=>db.use(async s=>(await s.run(`INSERT INTO reminders(user_id,session,phone_number,client_details,action,note,due_date,due_time,created_at)
-      VALUES(?,?,?,?,?,?,?,?,?)`,[userId,r.session,r.phoneNumber,r.clientDetails,r.action,r.note,r.dueDate,r.dueTime,new Date().toISOString()])).id),
-    updateReminder:(id,r)=>db.use(s=>s.run(`UPDATE reminders SET session=?,phone_number=?,client_details=?,action=?,note=?,due_date=?,due_time=?,done=?,seen=? WHERE ID=?`,
-      [r.session,r.phoneNumber,r.clientDetails,r.action,r.note,r.dueDate,r.dueTime,+r.done,+r.seen,id])),
+    addReminder:(userId,r)=>db.use(async s=>(await s.run(`INSERT INTO reminders(user_id,session,phone_number,client_details,action,note,due_date,due_time,project_id,campaign_id,created_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`,[userId,r.session,r.phoneNumber,r.clientDetails,r.action,r.note,r.dueDate,r.dueTime,r.projectId,r.campaignId,new Date().toISOString()])).id),
+    updateReminder:(id,r)=>db.use(s=>s.run(`UPDATE reminders SET session=?,phone_number=?,client_details=?,action=?,note=?,due_date=?,due_time=?,
+      project_id=?,campaign_id=?,done=?,seen=? WHERE ID=?`,
+      [r.session,r.phoneNumber,r.clientDetails,r.action,r.note,r.dueDate,r.dueTime,r.projectId,r.campaignId,+r.done,+r.seen,id])),
     removeReminder:id=>db.use(s=>s.run('DELETE FROM reminders WHERE ID=?',[id])),
-    // A WhatsApp number left Whatix: the reminders written about its clients go with it.
+    // Follow-ups with one client (a customer on one of our numbers), newest first.
+    followUps:(realm,session,campaignPhone,phone)=>db.use(s=>s.all(followUpSelect+
+      ' WHERE f.realm=? AND f.session=? AND f.campaign_phone=? AND f.phone_number=? ORDER BY f.created_at DESC,f.ID DESC LIMIT 200',
+      [realm,session,campaignPhone,phone])),
+    followUpCount:(realm,session,campaignPhone,phone)=>db.use(async s=>(await s.get(
+      'SELECT COUNT(*) AS n FROM crm_followups WHERE realm=? AND session=? AND campaign_phone=? AND phone_number=?',[realm,session,campaignPhone,phone])).n),
+    followUp:id=>db.use(s=>s.get(followUpSelect.replace('f.created_at AS at','f.created_at AS at,f.realm,f.campaign_phone AS campaignPhone')+' WHERE f.ID=?',[id])),
+    addFollowUp:(f)=>db.use(async s=>(await s.run(`INSERT INTO crm_followups(realm,session,campaign_phone,phone_number,user_id,action,note,created_at)
+      VALUES(?,?,?,?,?,?,?,?)`,[f.realm,f.session,f.campaignPhone,f.phoneNumber,f.userId,f.action,f.note,new Date().toISOString()])).id),
+    removeFollowUp:id=>db.use(s=>s.run('DELETE FROM crm_followups WHERE ID=?',[id])),
+    // A WhatsApp number left Whatix: the reminders written about its clients go with it,
+    // and so do the progress and follow-ups kept for it.
     forgetNumber:session=>db.use(async s=>{
       await s.run('DELETE FROM reminders WHERE session=?',[session]);
       await s.run('DELETE FROM crm_progress WHERE session=?',[session]);
+      await s.run('DELETE FROM crm_followups WHERE session=?',[session]);
     })
   };
 }
@@ -97,20 +156,28 @@ export function crmRoutes({store,viewer}){
     if(!id || !pool.some(person=>person.id===id))throw fail(400,'Choose a user from the list.');
     return [id];
   }
-  async function clientsFor(req,me){
-    const staff=me.people.filter(person=>!person.isAdmin);
-    let rows=await store.clients(me.realm,chosen(req,me,staff));
-    if(me.admin)rows=rows.filter(row=>me.opens(row.session));
-    // ?campaign=ID keeps the clients filed under that code; ?campaign=none those under no code.
-    const campaign=req.query.campaign;
-    if(campaign!==undefined && campaign!==''){
-      if(campaign!=='none' && !rowId(campaign))throw fail(400,'Choose a campaign from the list.');
-      rows=rows.filter(row=>campaign==='none'?row.campaignId===null:row.campaignId===Number(campaign));
+  // ?campaign= and ?project=: an item's ID keeps the rows filed under it, `none`
+  // those under none. Used for clients and reminders alike.
+  function tagged(rows,query){
+    for(const [param,key,noun] of [['campaign','campaignId','campaign'],['project','projectId','project']]){
+      const value=query[param];
+      if(value===undefined || value==='')continue;
+      if(value!=='none' && !rowId(value))throw fail(400,'Choose a '+noun+' from the list.');
+      rows=rows.filter(row=>value==='none'?row[key]===null:row[key]===Number(value));
     }
     return rows;
   }
+  // The clients this person may see: their own, or for an admin the regular users' of their realm.
+  async function visible(me,userIds){
+    let rows=await store.clients(me.realm,userIds);
+    if(me.admin)rows=rows.filter(row=>me.opens(row.session));
+    return rows;
+  }
+  const staff=me=>me.people.filter(person=>!person.isAdmin);
+  const clientsFor=async(req,me)=>tagged(await visible(me,chosen(req,me,staff(me))),req.query);
   const publicClient=({realm,...row})=>row;
-  const users=me=>me.admin?me.people.filter(person=>!person.isAdmin).map(({id,name,username})=>({id,name:name||username,username})):undefined;
+  const users=me=>me.admin?staff(me).map(({id,name,username})=>({id,name:name||username,username})):undefined;
+  const mayChange=(row,me)=>row && (me.admin?row.realm===me.realm && me.opens(row.session) && me.people.some(person=>person.id===row.userId):row.userId===me.id);
 
   router.get('/clients',run(async(req,res,me)=>{
     res.json({clients:(await clientsFor(req,me)).map(publicClient),users:users(me)});
@@ -131,52 +198,62 @@ export function crmRoutes({store,viewer}){
     const sorted=map=>[...map.values()].sort((a,b)=>b.total-a.total);
     res.json({totals,byUser:sorted(byUser),byNumber:sorted(byNumber),users:users(me)});
   }));
+  // An item ID sent in a body: null for none, else one of this realm's (422 when it is gone).
+  async function pick(kind,value,me){
+    if(value===null)return null;
+    if(!rowId(value))throw fail(400,'Choose a '+LISTS[kind].noun+' from the list.');
+    const item=await store.item(kind,me.realm,Number(value));
+    if(!item)throw fail(422,'That '+LISTS[kind].noun+' no longer exists.');
+    return item;
+  }
   router.patch('/clients/:id',run(async(req,res,me)=>{
-    // Body: stage and/or campaignId (a campaign code of this realm, or null for none).
-    const id=rowId(req.params.id),body=req.body??{},stage=body.stage??undefined,has=Object.hasOwn(body,'campaignId');
+    // Body: stage, campaignId and/or projectId (an item of this realm, or null for none).
+    const id=rowId(req.params.id),body=req.body??{},stage=body.stage??undefined;
+    const hasCampaign=Object.hasOwn(body,'campaignId'),hasProject=Object.hasOwn(body,'projectId');
     if(!id)throw fail(400,'Invalid client');
-    if(stage===undefined && !has)throw fail(400,'Send a stage or a campaign.');
+    if(stage===undefined && !hasCampaign && !hasProject)throw fail(400,'Send a stage, a campaign or a project.');
     if(stage!==undefined && !STAGES.includes(stage))throw fail(400,'Choose New, Interested, Closed or Waste.');
-    if(has && body.campaignId!==null && !rowId(body.campaignId))throw fail(400,'Choose a campaign from the list.');
     const row=await store.client(id);
-    const allowed=row && (me.admin?row.realm===me.realm && me.opens(row.session) && me.people.some(person=>person.id===row.userId):row.userId===me.id);
-    if(!allowed)throw fail(404,'This client is no longer assigned.');
-    let campaign=has?null:{id:row.campaignId,code:row.campaignCode};
-    if(has && body.campaignId!==null){
-      campaign=await store.campaign(me.realm,Number(body.campaignId));
-      if(!campaign)throw fail(422,'That campaign no longer exists.');
-    }
-    if(has)await store.setCampaign(id,campaign?.id??null);
+    if(!mayChange(row,me))throw fail(404,'This client is no longer assigned.');
+    const campaign=hasCampaign?await pick('campaigns',body.campaignId,me):row.campaignId?{id:row.campaignId,label:row.campaignCode}:null;
+    const project=hasProject?await pick('projects',body.projectId,me):row.projectId?{id:row.projectId,label:row.projectName}:null;
+    if(hasCampaign)await store.fileClient('campaigns',id,campaign?.id??null);
+    if(hasProject)await store.fileClient('projects',id,project?.id??null);
     const stageAt=stage===undefined || row.stage===stage?row.stageAt:await store.setStage(id,stage);
-    res.json({id,stage:stage??row.stage,stageAt,campaignId:campaign?.id??null,campaignCode:campaign?.code??null});
+    res.json({id,stage:stage??row.stage,stageAt,campaignId:campaign?.id??null,campaignCode:campaign?.label??null,
+      projectId:project?.id??null,projectName:project?.label??null});
   }));
 
-  // Campaign codes: everyone in the realm reads them (the board's list); admins add and remove them.
+  // Campaign codes and projects: everyone in the realm reads them (the board's
+  // lists, the filters); admins add and remove them.
   const adminOnly=me=>{if(!me.admin)throw fail(403,'Admin access required');};
-  router.get('/campaigns',run(async(req,res,me)=>{
-    res.json({campaigns:await store.campaigns(me.realm)});
-  }));
-  router.post('/campaigns',run(async(req,res,me)=>{
-    adminOnly(me);
-    const code=cleanCode(req.body?.code),description=req.body?.description===undefined?'':cleanCode(req.body.description);
-    if(!code || code.length>40 || !/^[\p{L}\p{N}][\p{L}\p{N} ._\/#-]*$/u.test(code))throw fail(400,'Enter a campaign code of up to 40 letters, digits, spaces or . _ - / #.');
-    if(description===null || description.length>200)throw fail(400,'The description can be up to 200 characters.');
-    const id=await store.addCampaign(me.realm,code,description,me.id);
-    res.status(201).json((await store.campaigns(me.realm)).find(campaign=>campaign.id===id));
-  }));
-  // The clients filed under it stay; they are simply under no campaign again.
-  router.delete('/campaigns/:id',run(async(req,res,me)=>{
-    adminOnly(me);
-    const id=rowId(req.params.id);
-    if(!id || !await store.removeCampaign(me.realm,id))throw fail(404,'That campaign no longer exists.');
-    res.sendStatus(204);
-  }));
+  for(const kind of Object.keys(LISTS)){
+    const {column,max,pattern,rule}=LISTS[kind];
+    router.get('/'+kind,run(async(req,res,me)=>{
+      res.json({[kind]:await store.items(kind,me.realm)});
+    }));
+    router.post('/'+kind,run(async(req,res,me)=>{
+      adminOnly(me);
+      const name=cleanText(req.body?.[column]),description=req.body?.description===undefined?'':cleanText(req.body.description);
+      if(!name || name.length>max || !pattern.test(name))throw fail(400,'Enter '+rule+'.');
+      if(description===null || description.length>200)throw fail(400,'The description can be up to 200 characters.');
+      const id=await store.addItem(kind,me.realm,name,description,me.id);
+      res.status(201).json((await store.items(kind,me.realm)).find(item=>item.id===id));
+    }));
+    // The clients and reminders filed under it stay; they are simply under none again.
+    router.delete('/'+kind+'/:id',run(async(req,res,me)=>{
+      adminOnly(me);
+      const id=rowId(req.params.id);
+      if(!id || !await store.removeItem(kind,me.realm,id))throw fail(404,'That '+LISTS[kind].noun+' no longer exists.');
+      res.sendStatus(204);
+    }));
+  }
 
   const shaped=(row,me)=>({...row,mine:row.userId===me.id});
   router.get('/reminders',run(async(req,res,me)=>{
     const {from,to}=req.query;
     if(!validDate(from) || !validDate(to) || from>to || Date.parse(to)-Date.parse(from)>100*86400000)throw fail(400,'Send from and to as dates at most 100 days apart.');
-    const rows=await store.reminders(chosen(req,me,me.people),from,to);
+    const rows=tagged(await store.reminders(chosen(req,me,me.people),from,to),req.query);
     res.json({reminders:rows.map(row=>shaped(row,me)),
       users:me.admin?me.people.map(({id,name,username})=>({id,name:name||username,username})):undefined});
   }));
@@ -186,10 +263,17 @@ export function crmRoutes({store,viewer}){
     if(!validDate(date) || !validTime(time) || Math.abs(Date.parse(date+'T'+time+':00Z')-Date.now())>36*3600000)throw fail(400,'Send at as your local date and time.');
     res.json({reminders:(await store.due(me.id,date,time)).map(row=>shaped(row,me))});
   }));
+  // ?phone=digits: the caller's own reminders about one client, whatever their date
+  // (the reminder window opened from a board card lists them).
+  router.get('/reminders/client',run(async(req,res,me)=>{
+    const phone=rowId(req.query.phone);
+    if(!phone || !validPhone(phone))throw fail(400,'Send the client number, digits only.');
+    res.json({reminders:(await store.clientReminders(me.id,phone)).map(row=>shaped(row,me))});
+  }));
   // The fields of a reminder, checked; previous: the saved one when editing.
   async function fields(body,me,previous){
     if(!body || typeof body!=='object' || Array.isArray(body))throw fail(400,'Send the reminder as an object.');
-    const next={session:null,phoneNumber:null,clientDetails:'',action:'call',note:'',dueTime:null,done:false,seen:false,...previous};
+    const next={session:null,phoneNumber:null,clientDetails:'',action:'call',note:'',dueTime:null,projectId:null,campaignId:null,done:false,seen:false,...previous};
     const has=key=>Object.hasOwn(body,key);
     if(has('phoneNumber')){
       if(body.phoneNumber!==null && !validPhone(body.phoneNumber))throw fail(400,'Enter the client number with its country code, digits only.');
@@ -207,6 +291,8 @@ export function crmRoutes({store,viewer}){
     if(has('dueDate')){if(!validDate(body.dueDate))throw fail(400,'Choose the date of the reminder.');next.dueDate=body.dueDate;}
     if(has('dueTime')){if(body.dueTime!==null && !validTime(body.dueTime))throw fail(400,'Enter the time as HH:MM, or leave it empty.');next.dueTime=body.dueTime;}
     if(has('done')){if(typeof body.done!=='boolean')throw fail(400,'done must be true or false.');next.done=body.done;}
+    if(has('projectId'))next.projectId=(await pick('projects',body.projectId,me))?.id??null;
+    if(has('campaignId'))next.campaignId=(await pick('campaigns',body.campaignId,me))?.id??null;
     if(!next.dueDate)throw fail(400,'Choose the date of the reminder.');
     if(next.phoneNumber===null && !next.clientDetails && !next.note)throw fail(400,'Add a client number, client details or a note.');
     // Moved to another day or time: it is announced again when that comes.
@@ -235,6 +321,45 @@ export function crmRoutes({store,viewer}){
   }));
   router.delete('/reminders/:id',run(async(req,res,me)=>{
     await store.removeReminder((await own(req,me)).id);
+    res.sendStatus(204);
+  }));
+
+  // Follow-ups with a client. The client is a customer on one of our numbers
+  // (session + phoneNumber) that the caller can see: their own client, or for
+  // an admin one of their realm's. Anyone who sees it reads and logs them;
+  // each person removes only their own.
+  async function clientOf(me,session,phone){
+    if(typeof session!=='string' || !session || session.length>100)throw fail(400,'Send the WhatsApp number of the client.');
+    if(!validPhone(phone))throw fail(400,'Send the client number, digits only.');
+    const row=(await visible(me,me.admin?staff(me).map(person=>person.id):[me.id])).find(c=>c.session===session && c.phoneNumber===phone);
+    if(!row)throw fail(404,'This client is no longer assigned.');
+    return row;
+  }
+  const followUpOut=(row,me)=>({id:row.id,action:row.action,note:row.note,at:row.at,mine:row.userId===me.id,
+    by:row.userId?{id:row.userId,username:row.username,name:row.name||row.username}:null});
+  async function followUpList(me,client){
+    const key=[me.realm,client.session,client.campaignPhone,client.phoneNumber];
+    const [rows,count]=await Promise.all([store.followUps(...key),store.followUpCount(...key)]);
+    return {count,followUps:rows.map(row=>followUpOut(row,me))};
+  }
+  router.get('/followups',run(async(req,res,me)=>{
+    const client=await clientOf(me,req.query.session,rowId(req.query.phone));
+    res.json(await followUpList(me,client));
+  }));
+  router.post('/followups',run(async(req,res,me)=>{
+    const body=req.body??{};
+    const client=await clientOf(me,body.session,body.phoneNumber);
+    if(!FOLLOW_UPS.includes(body.action))throw fail(400,'Choose Call, Message, Meeting or Other.');
+    const note=body.note===undefined?'':body.note;
+    if(!text(note,500))throw fail(400,'The note can be up to 500 characters.');
+    await store.addFollowUp({realm:me.realm,session:client.session,campaignPhone:client.campaignPhone,phoneNumber:client.phoneNumber,
+      userId:me.id,action:body.action,note:note.trim()});
+    res.status(201).json(await followUpList(me,client));
+  }));
+  router.delete('/followups/:id',run(async(req,res,me)=>{
+    const id=rowId(req.params.id),row=id && await store.followUp(id);
+    if(!row || row.userId!==me.id || row.realm!==me.realm)throw fail(404,'This follow-up no longer exists.');
+    await store.removeFollowUp(row.id);
     res.sendStatus(204);
   }));
   return router;

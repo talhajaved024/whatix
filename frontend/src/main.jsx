@@ -55,9 +55,10 @@ const PHONE_TABS=['chat','users','campaigns','assigned'];
 // Regular users: the chat, their own clients and reminders, and their tasks.
 const USER_TAB_IDS=['chat','dashboard','crm','tasks'];
 // The CRM tab holds the board and the calendar as sub-tabs, and for admins and
-// the Super Admin a third one, Add Campaign, where they enter campaign codes.
-const CRM_VIEWS=[['board','Board','board'],['calendar','Calendar','calendar'],['campaigns','Add Campaign','tag']];
-const ADMIN_CRM_VIEWS=['campaigns'];
+// the Super Admin two more, Add Campaign and Add Project, where they enter the
+// campaign codes and projects of their realm (one screen, Campaigns.jsx, `kind`).
+const CRM_VIEWS=[['board','Board','board'],['calendar','Calendar','calendar'],['campaigns','Add Campaign','tag'],['projects','Add Project','folder']];
+const ADMIN_CRM_VIEWS=['campaigns','projects'];
 const USER_TABS=TABS.filter(([id])=>USER_TAB_IDS.includes(id));
 // Add Number (pairing, logging out and deleting WhatsApp numbers) is the Super
 // Admin's alone; the server refuses it to everyone else.
@@ -238,8 +239,8 @@ function AuthGate(){
  const crmTabs=<div className="um-scope crm-subtabs" role="tablist" aria-label="CRM views">
   {CRM_VIEWS.filter(([key])=>admin||!ADMIN_CRM_VIEWS.includes(key)).map(([key,label,icon])=><button key={key} type="button" role="tab" aria-selected={crmView===key} onClick={()=>{setReminderFocus(null);setCrmView(key);}}><Icon name={icon} size={15}/>{label}</button>)}
  </div>;
- if(tab==='crm')panel=openChat=><Boundary key={'crm-'+crmView} name={crmView==='board'?'CRM board':crmView==='calendar'?'calendar':'campaigns'}><Suspense fallback={<PanelLoading/>}>
-  {admin&&crmView==='campaigns'?<Campaigns id="panel-crm" labelledBy="tab-crm" subtabs={crmTabs} onForbidden={()=>setCrmView('board')}/>
+ if(tab==='crm')panel=openChat=><Boundary key={'crm-'+crmView} name={crmView==='board'?'CRM board':crmView==='calendar'?'calendar':crmView}><Suspense fallback={<PanelLoading/>}>
+  {admin&&ADMIN_CRM_VIEWS.includes(crmView)?<Campaigns key={crmView} kind={crmView} id="panel-crm" labelledBy="tab-crm" subtabs={crmTabs} onForbidden={()=>setCrmView('board')}/>
    :crmView!=='calendar'
    ?<Kanban id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} onOpenChat={clientChat(openChat)}/>
    :<Calendar id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} focus={reminderFocus} onOpenChat={clientChat(openChat)}/>}

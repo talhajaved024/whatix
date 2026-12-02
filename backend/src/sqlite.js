@@ -220,7 +220,68 @@ CREATE TABLE impersonation_log(ID INTEGER PRIMARY KEY AUTOINCREMENT,
  target_realm INTEGER NOT NULL DEFAULT 0,ip TEXT,started_at TEXT NOT NULL,ended_at TEXT);
 CREATE INDEX impersonation_log_started ON impersonation_log(started_at,ID);
 `;
-export const SCHEMA_VERSION=14;
+// Schema version 15: projects, reminder tags and follow-ups (crm.js).
+// - crm_projects: like campaign codes, a list admins keep for their realm (the
+//   Add Project tab). A client can be filed under one project (crm_project_id),
+//   and the project outlives the assignment like the stage and campaign do, so
+//   crm_progress keeps it and the three progress triggers are rebuilt with it.
+// - reminders carry the project and campaign they belong to.
+// - crm_followups: each follow-up made with a client, kept under our WhatsApp
+//   number (session and the phone it is paired to) and the customer, so it goes
+//   when that number leaves Whatix, like everything else kept per number.
+const untouchedV15=row=>`(${row}.stage='new' AND ${row}.stage_at IS NULL AND ${row}.crm_campaign_id IS NULL AND ${row}.crm_project_id IS NULL)`;
+export const crmProjectSchema=`
+CREATE TABLE crm_projects(ID INTEGER PRIMARY KEY AUTOINCREMENT,realm INTEGER NOT NULL DEFAULT 0 CHECK(realm>=0),
+ name TEXT NOT NULL COLLATE NOCASE CHECK(length(name) BETWEEN 1 AND 60),description TEXT NOT NULL DEFAULT '',
+ created_by INTEGER REFERENCES users(ID) ON DELETE SET NULL,created_at TEXT NOT NULL,UNIQUE(realm,name));
+ALTER TABLE campaign_contacts ADD COLUMN crm_project_id INTEGER REFERENCES crm_projects(ID) ON DELETE SET NULL;
+CREATE INDEX campaign_contacts_crm_project ON campaign_contacts(crm_project_id);
+ALTER TABLE crm_progress ADD COLUMN crm_project_id INTEGER REFERENCES crm_projects(ID) ON DELETE SET NULL;
+CREATE INDEX crm_progress_project ON crm_progress(crm_project_id);
+ALTER TABLE reminders ADD COLUMN project_id INTEGER REFERENCES crm_projects(ID) ON DELETE SET NULL;
+ALTER TABLE reminders ADD COLUMN campaign_id INTEGER REFERENCES crm_campaigns(ID) ON DELETE SET NULL;
+CREATE INDEX reminders_project ON reminders(project_id);
+CREATE INDEX reminders_campaign ON reminders(campaign_id);
+CREATE TABLE crm_followups(ID INTEGER PRIMARY KEY AUTOINCREMENT,realm INTEGER NOT NULL DEFAULT 0 CHECK(realm>=0),
+ session TEXT NOT NULL,campaign_phone TEXT NOT NULL,phone_number INTEGER NOT NULL,
+ user_id INTEGER REFERENCES users(ID) ON DELETE SET NULL,
+ action TEXT NOT NULL CHECK(action IN ('call','message','meeting','other')),note TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL);
+CREATE INDEX crm_followups_client ON crm_followups(session,campaign_phone,phone_number);
+CREATE INDEX crm_followups_user ON crm_followups(user_id);
+CREATE INDEX crm_followups_realm ON crm_followups(realm);
+DROP TRIGGER crm_keep_contact;
+DROP TRIGGER crm_keep_grant;
+DROP TRIGGER crm_restore_contact;
+CREATE TRIGGER crm_keep_contact BEFORE DELETE ON campaign_contacts WHEN NOT ${untouchedV15('OLD')} BEGIN
+ INSERT OR REPLACE INTO crm_progress(session,campaign_phone,phone_number,stage,stage_at,crm_campaign_id,crm_project_id,saved_at)
+  SELECT g.session,g.campaign_phone,OLD.phone_number,OLD.stage,OLD.stage_at,OLD.crm_campaign_id,OLD.crm_project_id,${savedAt}
+  FROM campaign_grants g WHERE g.ID=OLD.grant_id;
+END;
+CREATE TRIGGER crm_keep_grant BEFORE DELETE ON campaign_grants BEGIN
+ INSERT OR REPLACE INTO crm_progress(session,campaign_phone,phone_number,stage,stage_at,crm_campaign_id,crm_project_id,saved_at)
+  SELECT OLD.session,OLD.campaign_phone,c.phone_number,c.stage,c.stage_at,c.crm_campaign_id,c.crm_project_id,${savedAt}
+  FROM campaign_contacts c WHERE c.grant_id=OLD.ID AND NOT ${untouchedV15('c')};
+END;
+CREATE TRIGGER crm_restore_contact AFTER INSERT ON campaign_contacts BEGIN
+ UPDATE campaign_contacts SET
+  stage=(SELECT p.stage FROM crm_progress p JOIN campaign_grants g ON g.session=p.session AND g.campaign_phone=p.campaign_phone
+   WHERE g.ID=NEW.grant_id AND p.phone_number=NEW.phone_number),
+  stage_at=(SELECT p.stage_at FROM crm_progress p JOIN campaign_grants g ON g.session=p.session AND g.campaign_phone=p.campaign_phone
+   WHERE g.ID=NEW.grant_id AND p.phone_number=NEW.phone_number),
+  crm_campaign_id=(SELECT k.ID FROM crm_progress p JOIN campaign_grants g ON g.session=p.session AND g.campaign_phone=p.campaign_phone
+   JOIN users u ON u.ID=g.user_id JOIN crm_campaigns k ON k.ID=p.crm_campaign_id AND k.realm=u.REALM
+   WHERE g.ID=NEW.grant_id AND p.phone_number=NEW.phone_number),
+  crm_project_id=(SELECT q.ID FROM crm_progress p JOIN campaign_grants g ON g.session=p.session AND g.campaign_phone=p.campaign_phone
+   JOIN users u ON u.ID=g.user_id JOIN crm_projects q ON q.ID=p.crm_project_id AND q.realm=u.REALM
+   WHERE g.ID=NEW.grant_id AND p.phone_number=NEW.phone_number)
+  WHERE ID=NEW.ID AND ${untouchedV15('NEW')} AND EXISTS(SELECT 1 FROM crm_progress p JOIN campaign_grants g
+   ON g.session=p.session AND g.campaign_phone=p.campaign_phone WHERE g.ID=NEW.grant_id AND p.phone_number=NEW.phone_number);
+ DELETE FROM crm_progress WHERE phone_number=NEW.phone_number
+  AND session=(SELECT session FROM campaign_grants WHERE ID=NEW.grant_id)
+  AND campaign_phone=(SELECT campaign_phone FROM campaign_grants WHERE ID=NEW.grant_id);
+END;
+`;
+export const SCHEMA_VERSION=15;
 
 export function records(db,namespace){
   return {

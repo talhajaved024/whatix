@@ -1,0 +1,80 @@
+import {useCallback,useEffect,useRef,useState} from 'react';
+import Icon from './Icon.jsx';
+import {FOLLOW_UPS,ago,crmApi,followUpLabel} from '../crm.js';
+
+// The follow-ups made with one client (a customer on one of our WhatsApp
+// numbers): how many, the trail of them, and a quick way to log the next one.
+// Each one is saved the moment it is logged, apart from the reminder around it.
+// Everyone who can see the client sees the same count; each person can take
+// back only their own entries.
+const SHOWN=3,PIPS=12;
+const when=iso=>new Date(iso).toLocaleString([],{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+export default function FollowUps({client,onCount}){
+  const [data,setData]=useState(null);const[error,setError]=useState('');
+  const [adding,setAdding]=useState(false);const[action,setAction]=useState('call');const[note,setNote]=useState('');
+  const [saving,setSaving]=useState(false);const[all,setAll]=useState(false);const[bump,setBump]=useState(0);
+  const input=useRef(null);
+  const query='?session='+encodeURIComponent(client.session)+'&phone='+client.phoneNumber;
+  const take=useCallback(body=>{setData(body);onCount?.(body.count);},[onCount]);
+  useEffect(()=>{
+    let live=true;
+    setData(null);setError('');
+    crmApi('/followups'+query).then(body=>{if(live)take(body);}).catch(err=>{if(live)setError(err.message);});
+    return ()=>{live=false;};
+  },[query,take]);
+  useEffect(()=>{if(adding)input.current?.focus();},[adding]);
+  async function log(){
+    if(saving)return;
+    setSaving(true);setError('');
+    try{
+      take(await crmApi('/followups',{method:'POST',body:{session:client.session,phoneNumber:client.phoneNumber,action,note}}));
+      setNote('');setAdding(false);setBump(n=>n+1);
+    }catch(err){setError(err.message);}
+    finally{setSaving(false);}
+  }
+  async function remove(item){
+    setError('');
+    try{await crmApi('/followups/'+item.id,{method:'DELETE'});}
+    catch(err){if(err.status!==404){setError(err.message);return;}}
+    try{take(await crmApi('/followups'+query));}catch(err){setError(err.message);}
+  }
+  const count=data?.count??0,items=data?.followUps??[],last=items[0];
+  // Oldest to newest, the most recent ones only.
+  const pips=items.slice(0,PIPS).reverse();
+  return <section className="crm-fu" aria-label="Follow-ups">
+    <div className="crm-fu-head">
+      <div key={bump} className={'crm-fu-count'+(bump?' bumped':'')+(count?'':' none')} aria-live="polite">
+        <strong>{data?count:'–'}</strong><span>follow-up{count===1?'':'s'}</span></div>
+      <div className="crm-fu-summary">
+        {!data&&!error?<small>Loading…</small>
+        :last?<><small>Last: <b>{followUpLabel(last.action)}</b> · {ago(last.at)}{last.by?' · '+last.by.name:''}</small>
+          {pips.length>0&&<span className="crm-fu-pips" aria-hidden="true">{pips.map(item=><i key={item.id} className={item.action}/>)}
+            {count>PIPS&&<em>+{count-PIPS}</em>}</span>}</>
+        :<small>No follow-ups with this client yet.</small>}
+      </div>
+      {!adding&&<button type="button" className="crm-fu-add" disabled={!data} onClick={()=>setAdding(true)}><Icon name="plus" size={14}/>Log follow-up</button>}
+    </div>
+    {adding&&<div className="crm-fu-compose">
+      <div className="crm-fu-channels" role="group" aria-label="How you followed up">
+        {FOLLOW_UPS.map(item=><button key={item.key} type="button" className={item.key} aria-pressed={action===item.key} onClick={()=>setAction(item.key)}>
+          <i aria-hidden="true"/>{item.label}</button>)}
+      </div>
+      <div className="crm-fu-line">
+        <input ref={input} type="text" maxLength={500} value={note} placeholder="What happened? (optional)" aria-label="Follow-up note"
+          onChange={e=>setNote(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();log();}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setAdding(false);}}}/>
+        <button type="button" className="crm-fu-save" disabled={saving} onClick={log}>{saving?'Saving…':'Log'}</button>
+        <button type="button" className="crm-fu-cancel" disabled={saving} aria-label="Cancel" onClick={()=>setAdding(false)}><Icon name="close" size={14}/></button>
+      </div>
+    </div>}
+    {error&&<p className="crm-fu-error" role="alert">{error}</p>}
+    {items.length>0&&<ol className="crm-fu-list">
+      {(all?items:items.slice(0,SHOWN)).map((item,i)=><li key={item.id} className={item.action}>
+        <span className="crm-fu-dot" aria-hidden="true"/>
+        <div><p><b>{followUpLabel(item.action)}</b><span>#{count-i}</span><time dateTime={item.at}>{when(item.at)}</time></p>
+          <small>{item.by?item.by.name:'Former user'}{item.note?' — ':''}{item.note&&<q>{item.note}</q>}</small></div>
+        {item.mine&&<button type="button" className="crm-fu-remove" title="Remove this follow-up" aria-label={'Remove follow-up #'+(count-i)} onClick={()=>remove(item)}><Icon name="close" size={12}/></button>}
+      </li>)}
+    </ol>}
+    {items.length>SHOWN&&<button type="button" className="crm-fu-more" onClick={()=>setAll(v=>!v)}>{all?'Show fewer':'Show all '+items.length}</button>}
+  </section>;
+}

@@ -1,8 +1,10 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import Dropdown from './components/Dropdown.jsx';
 import Icon from './components/Icon.jsx';
+import ReminderDialog,{blankReminder,reminderDraft} from './components/ReminderDialog.jsx';
+import StageSwitch from './components/StageSwitch.jsx';
 import {authorizedFetch} from './auth.js';
-import {ACTIONS,actionLabel,announceReminders,crmApi,fromDate,localDate,userOptions} from './crm.js';
+import {ACTIONS,actionLabel,announceReminders,clientFor,crmApi,filterLabel,filterOptions,fromDate,localDate,useCrmLists,userOptions} from './crm.js';
 import './crm.css';
 
 // Calendar: one month at a time, with each user's reminders as sticky notes on
@@ -11,6 +13,9 @@ import './crm.css';
 // notification bell, which opens this tab on that note (`focus`).
 // A regular user sees their own notes. An admin sees everyone's in their realm
 // (read-only for other people's) and can narrow the month to one user.
+// Everyone can narrow it to one project or campaign (the reminder's own tags).
+// A note about a client also shows that client's board stage, which can be
+// switched right there, and how many follow-ups were made with it.
 const WEEKDAYS=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const monthStart=d=>new Date(d.getFullYear(),d.getMonth(),1);
 const addDays=(d,n)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()+n);
@@ -19,71 +24,16 @@ function gridDays(month){
   const first=monthStart(month),lead=(first.getDay()+6)%7;
   return Array.from({length:42},(_,i)=>addDays(first,i-lead));
 }
-const blank=date=>({phoneNumber:'',clientDetails:'',action:'call',note:'',dueDate:date,dueTime:''});
 const longDate=text=>fromDate(text).toLocaleDateString([],{weekday:'long',day:'numeric',month:'long',year:'numeric'});
 
-// The client choices for a reminder: the numbers assigned to this user (for an
-// admin, the clients they can see), each under the user's own name for it when
-// they have set one. A number saved earlier that is no longer assigned stays listed.
-function clientOptions(clients,aliases,admin,current){
-  const seen=new Set(),options=[{value:'',label:'No client',description:'A reminder without a client number'}];
-  for(const c of clients){
-    const phone=String(c.phoneNumber);
-    if(seen.has(phone))continue;
-    seen.add(phone);
-    const name=aliases[phone];
-    options.push({value:phone,label:name||'+'+phone,description:[name?'+'+phone:null,admin?'assigned to '+(c.name||c.username):null].filter(Boolean).join(' · ')||undefined});
-  }
-  if(current && !seen.has(current))options.push({value:current,label:aliases[current]||'+'+current,description:(aliases[current]?'+'+current+' · ':'')+'not assigned now'});
-  return options;
-}
-function ReminderDialog({draft,clients,aliases,admin,onClose,onSaved}){
-  const dialog=useRef(null);
-  const [form,setForm]=useState(draft);const[saving,setSaving]=useState(false);const[error,setError]=useState('');
-  useEffect(()=>{const d=dialog.current;if(d&&!d.open)d.showModal();},[]);
-  const edit=(key,value)=>setForm(f=>({...f,[key]:value}));
-  const options=useMemo(()=>clientOptions(clients,aliases,admin,draft.phoneNumber),[clients,aliases,admin,draft.phoneNumber]);
-  async function save(event){
-    event.preventDefault();
-    if(saving)return;
-    const digits=form.phoneNumber;
-    setSaving(true);setError('');
-    const body={phoneNumber:digits?Number(digits):null,clientDetails:form.clientDetails,action:form.action,note:form.note,dueDate:form.dueDate,dueTime:form.dueTime||null};
-    try{onSaved(await crmApi(draft.id?'/reminders/'+draft.id:'/reminders',{method:draft.id?'PATCH':'POST',body}));}
-    catch(err){setError(err.message);setSaving(false);}
-  }
-  return <dialog ref={dialog} className="idle-dialog crm-dialog" aria-labelledby="crm-reminder-title" onCancel={e=>{if(saving)e.preventDefault();}} onClose={onClose}>
-    <form onSubmit={save}>
-      <h2 id="crm-reminder-title">{draft.id?'Edit reminder':'New reminder'}</h2>
-      <div className="crm-form">
-        <fieldset className="crm-actions"><legend>Remind me to</legend>
-          {ACTIONS.map(action=><label key={action.key} className={form.action===action.key?'on':undefined}>
-            <input type="radio" name="crm-action" value={action.key} checked={form.action===action.key} onChange={()=>edit('action',action.key)}/>{action.label}</label>)}
-        </fieldset>
-        <div className="crm-field"><span id="crm-client-label">Client number</span>
-          <Dropdown label="Client number" value={form.phoneNumber} options={options} onChange={value=>edit('phoneNumber',value)} searchable={options.length>6}
-            searchPlaceholder="Search number or name" emptyText="No client matches" placeholder="Choose a client"/>
-          {options.length<2&&<small>{admin?'No clients are assigned yet.':'No clients are assigned to you yet. You can still write a reminder without a number.'}</small>}</div>
-        <label>Client details<textarea rows={2} maxLength={500} value={form.clientDetails} placeholder="Name, what they want, where things stand" onChange={e=>edit('clientDetails',e.target.value)}/></label>
-        <label>Note<textarea rows={3} maxLength={1000} value={form.note} placeholder="What to say or check" onChange={e=>edit('note',e.target.value)}/></label>
-        <div className="crm-when">
-          <label>Date<input type="date" required value={form.dueDate} onChange={e=>edit('dueDate',e.target.value)}/></label>
-          <label><span>Time <small>(optional)</small></span><input type="time" value={form.dueTime} onChange={e=>edit('dueTime',e.target.value)}/></label>
-        </div>
-      </div>
-      {error&&<p className="idle-error" role="alert">{error}</p>}
-      <div className="idle-actions">
-        <button type="button" className="idle-leave" disabled={saving} onClick={()=>dialog.current?.close()}>Cancel</button>
-        <button type="submit" className="idle-keep" disabled={saving}>{saving?'Saving…':draft.id?'Save changes':'Add reminder'}</button>
-      </div>
-    </form>
-  </dialog>;
-}
 export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat}){
   const today=localDate();
   const [month,setMonth]=useState(()=>monthStart(new Date()));
   const [selected,setSelected]=useState(today);
   const [user,setUser]=useState('');
+  // Narrow the month to the reminders filed under one project or campaign ('none': under none).
+  const [project,setProject]=useState('');const[campaign,setCampaign]=useState('');
+  const lists=useCrmLists();
   const [data,setData]=useState(null);const[error,setError]=useState('');
   const [draft,setDraft]=useState(null);
   const [clients,setClients]=useState([]);const[aliases,setAliases]=useState({});
@@ -97,32 +47,54 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   const load=useCallback(async()=>{
     const mine=++seq.current;
     try{
-      const body=await crmApi('/reminders?from='+localDate(days[0])+'&to='+localDate(days[41])+(user?'&user='+user:''));
+      const query=new URLSearchParams({from:localDate(days[0]),to:localDate(days[41])});
+      if(user)query.set('user',user);
+      if(project)query.set('project',project);
+      if(campaign)query.set('campaign',campaign);
+      const body=await crmApi('/reminders?'+query);
       if(mine!==seq.current)return;
       setData(body);setError('');
     }catch(err){
       if(mine!==seq.current)return;
-      if(err.status===400&&user){setUser('');return;}
+      // The chosen user, project or campaign was removed: back to everything.
+      if(err.status===400&&(user||project||campaign)){setUser('');setProject('');setCampaign('');return;}
       setError(err.message);
     }
-  },[days,user]);
+  },[days,user,project,campaign]);
   useEffect(()=>{
     load();
     const poll=setInterval(()=>{if(document.visibilityState==='visible')load();},60000);
     return ()=>clearInterval(poll);
   },[load]);
-  // The user's clients, offered while typing a client number.
-  // Reloaded whenever the form opens, with the user's own names for customers.
+  // The clients this person may see: offered in the reminder form, and matched to
+  // notes for their board stage and follow-ups. Reread every minute, whenever the
+  // form opens, and after a stage changes; the user's own names come with them.
   const formOpen=!!draft;
+  const loadClients=useCallback(()=>crmApi('/clients').then(body=>setClients(body.clients)).catch(()=>{}),[]);
   useEffect(()=>{
-    crmApi('/clients').then(body=>setClients(body.clients)).catch(()=>{});
+    loadClients();
     authorizedFetch('/api/contact-aliases',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(body=>{if(body?.aliases)setAliases(body.aliases);}).catch(()=>{});
-  },[formOpen]);
+  },[formOpen,loadClients]);
+  useEffect(()=>{
+    const poll=setInterval(()=>{if(document.visibilityState==='visible')loadClients();},60000);
+    return ()=>clearInterval(poll);
+  },[loadClients]);
+  // A note's board stage, switched from the note itself.
+  const [staging,setStaging]=useState(null);
+  async function moveStage(client,stage){
+    setStaging(client.id);setError('');
+    setClients(list=>list.map(c=>c.id===client.id?{...c,stage}:c));
+    try{await crmApi('/clients/'+client.id,{method:'PATCH',body:{stage}});}
+    catch(err){setError(err.message);}
+    finally{setStaging(null);loadClients();}
+  }
+  // A new reminder starts under the project and campaign the month is narrowed to.
+  const blank=date=>blankReminder(date,{projectId:/^\d+$/.test(project)?project:'',campaignId:/^\d+$/.test(campaign)?campaign:''});
   const nameOf=phone=>aliases[String(phone)];
   // Opened from the bell: show that reminder's month and day, and point at the note.
   useEffect(()=>{
     if(!focus)return;
-    setUser('');setMonth(monthStart(fromDate(focus.dueDate)));setSelected(focus.dueDate);setFlash(focus.id);
+    setUser('');setProject('');setCampaign('');setMonth(monthStart(fromDate(focus.dueDate)));setSelected(focus.dueDate);setFlash(focus.id);
     const timer=setTimeout(()=>setFlash(null),4000);
     return ()=>clearTimeout(timer);
   },[focus]);
@@ -176,9 +148,12 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel">
     {subtabs}
     <header className="admin-head">
-      <div><h1>Calendar</h1><p>{admin?'Reminders of everyone you manage. Yours can be edited here.':'Your reminders. On its date, a reminder shows in the notification bell.'}</p></div>
+      <div><h1>Calendar</h1><p>{admin?'Reminders of everyone you manage. Yours can be edited here.':'Your reminders. On its date, a reminder shows in the notification bell.'}
+        {(project||campaign)&&<span className="crm-narrowed"> · Showing {[project&&filterLabel('projects',lists.projects,project),campaign&&filterLabel('campaigns',lists.campaigns,campaign)].filter(Boolean).join(' · ')}</span>}</p></div>
       <div className="crm-filters">
         {admin&&<Dropdown variant="pill" icon="users" label="Show reminders of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
+        <Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>
+        <Dropdown variant="pill" icon="tag" label="Campaign" value={campaign} options={filterOptions('campaigns',lists.campaigns)} onChange={setCampaign}/>
         <button type="button" className="crm-add" onClick={()=>setDraft(blank(selected<today?today:selected))}><Icon name="plus" size={16}/>Add reminder</button>
       </div>
     </header>
@@ -233,22 +208,28 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
           <div><h2>{selected===today?'Today':fromDate(selected).toLocaleDateString([],{weekday:'long'})}</h2><p>{notes.length?notes.length+' reminder'+(notes.length===1?'':'s'):'No reminders'}</p></div>
           <button type="button" className="row-icon" title="Add a reminder on this day" aria-label={'Add a reminder on '+longDate(selected)} onClick={()=>setDraft(blank(selected))}><Icon name="plus" size={17}/></button></div>
         <div className="crm-notes">
-          {notes.map((r,i)=><article key={r.id} id={'crm-note-'+r.id} className={'crm-note '+r.action+(r.done?' done':'')+(flash===r.id?' flash':'')+(dragging?.id===r.id?' dragging':'')} style={{'--tilt':(i%2?.8:-.8)+'deg','--i':i}} {...dragProps(r)}>
+          {notes.map((r,i)=>{const client=clientFor(clients,r.phoneNumber,{userId:r.userId});return <article key={r.id} id={'crm-note-'+r.id} className={'crm-note '+r.action+(r.done?' done':'')+(flash===r.id?' flash':'')+(dragging?.id===r.id?' dragging':'')} style={{'--tilt':(i%2?.8:-.8)+'deg','--i':i}} {...dragProps(r)}>
             <header><strong>{actionLabel(r.action)}{r.phoneNumber?' '+(nameOf(r.phoneNumber)||'+'+r.phoneNumber):''}</strong>
               {!r.done&&r.dueDate<today?<em className="crm-late">Overdue</em>:r.dueTime&&<time>{r.dueTime}</time>}</header>
             {r.phoneNumber&&nameOf(r.phoneNumber)&&<p className="crm-note-number">+{r.phoneNumber}</p>}
+            {(r.projectName||r.campaignCode||client?.followUps>0)&&<p className="crm-note-tags">
+              {r.projectName&&<span className="crm-tag project" title="Project"><Icon name="folder" size={11}/>{r.projectName}</span>}
+              {r.campaignCode&&<span className="crm-tag campaign" title="Campaign"><Icon name="tag" size={11}/>{r.campaignCode}</span>}
+              {client?.followUps>0&&<span className="crm-tag follow" title="Follow-ups with this client">{client.followUps} follow-up{client.followUps===1?'':'s'}</span>}</p>}
             {r.clientDetails&&<p className="crm-note-client">{r.clientDetails}</p>}
             {r.note&&<p>{r.note}</p>}
+            {client&&<div className="crm-note-stage"><small>Board{client.stage==='new'?' · New':''}</small>
+              <StageSwitch compact stage={client.stage} busy={staging===client.id} onChange={next=>moveStage(client,next)} label={'Board stage of +'+r.phoneNumber}/></div>}
             {!r.mine&&<small className="crm-note-owner"><Icon name="person" size={12}/>{r.name||r.username}</small>}
             <footer>
               {r.mine?<label className="crm-done"><input type="checkbox" checked={r.done} onChange={e=>patch(r,{done:e.target.checked})}/><span className="crm-check" aria-hidden="true"><Icon name="check" size={13}/></span>Done</label>:<span className="crm-done">{r.done?'Done':'Open'}</span>}
               <span className="row-actions">
                 {r.phoneNumber&&r.session&&onOpenChat&&<button type="button" className="row-icon" title="Open chat" aria-label={'Open chat with +'+r.phoneNumber} onClick={()=>onOpenChat(r)}><Icon name="chat" size={15}/></button>}
-                {r.mine&&<button type="button" className="row-icon" title="Edit" aria-label="Edit reminder" onClick={()=>setDraft({id:r.id,phoneNumber:r.phoneNumber?String(r.phoneNumber):'',clientDetails:r.clientDetails,action:r.action,note:r.note,dueDate:r.dueDate,dueTime:r.dueTime??''})}><Icon name="edit" size={15}/></button>}
+                {r.mine&&<button type="button" className="row-icon" title="Edit" aria-label="Edit reminder" onClick={()=>setDraft(reminderDraft(r))}><Icon name="edit" size={15}/></button>}
                 {r.mine&&<button type="button" className="row-icon danger" title="Delete" aria-label="Delete reminder" onClick={()=>remove(r)}><Icon name="trash" size={15}/></button>}
               </span>
             </footer>
-          </article>)}
+          </article>;})}
           {!notes.length&&<button type="button" className="crm-note empty" onClick={()=>setDraft(blank(selected))}><Icon name="plus" size={18}/>Stick a reminder on this day</button>}
           {upcoming.length>0&&<div className="crm-upcoming"><h3>Coming up</h3>
             {upcoming.map(r=><button key={r.id} type="button" className={'crm-upcoming-item '+r.action} onClick={()=>{setMonth(monthStart(fromDate(r.dueDate)));setSelected(r.dueDate);setFlash(r.id);}}>
@@ -257,7 +238,7 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
         </div>
       </aside>
     </div>
-    {draft&&<ReminderDialog key={draft.id??'new'} draft={draft} clients={clients} aliases={aliases} admin={admin} onClose={()=>setDraft(null)}
+    {draft&&<ReminderDialog key={draft.id??'new'} draft={draft} clients={clients} aliases={aliases} admin={admin} lists={lists} onClose={()=>setDraft(null)} onClientChanged={loadClients}
       onSaved={saved=>{setDraft(null);setSelected(saved.dueDate);setMonth(monthStart(fromDate(saved.dueDate)));changed();}}/>}
   </section>;
 }

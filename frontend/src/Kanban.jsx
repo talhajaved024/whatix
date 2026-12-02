@@ -2,7 +2,8 @@ import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {authorizedFetch} from './auth.js';
 import Dropdown from './components/Dropdown.jsx';
 import Icon from './components/Icon.jsx';
-import {STAGES,crmApi,percent,stageOf,userOptions} from './crm.js';
+import ReminderDialog,{blankReminder} from './components/ReminderDialog.jsx';
+import {LIST_KINDS,STAGES,announceReminders,crmApi,filterLabel,filterOptions,fromDate,localDate,percent,stageOf,useCrmLists,userOptions} from './crm.js';
 import './crm.css';
 
 // Board (CRM tab): every assigned client is a card in the column of its stage.
@@ -11,6 +12,9 @@ import './crm.css';
 // follows it. A regular user moves their own clients; an admin sees everyone's
 // in their realm, can narrow the board to one user, and can move any card.
 // Cards show the user's own name for a client when they have set one.
+// Each card is filed under a project and a campaign (its two pickers), and its
+// bulb button opens the reminder window with that client already chosen.
+// The board can be narrowed to one project.
 const POLL=30000,SHOWN=60;
 const since=iso=>{
   if(!iso)return '';
@@ -18,36 +22,39 @@ const since=iso=>{
   return days<1?'today':days===1?'yesterday':days<30?days+' days ago':new Date(iso).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'});
 };
 export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
-  const [user,setUser]=useState('');
+  const [user,setUser]=useState('');const[project,setProject]=useState('');
   const [data,setData]=useState(null);const[error,setError]=useState('');const[search,setSearch]=useState('');
   const [dragging,setDragging]=useState(null);const[over,setOver]=useState(null);
   const [more,setMore]=useState({});
   // The card that just changed column (it pops in), and the move that can be undone.
   const [landed,setLanded]=useState(null);const[undo,setUndo]=useState(null);
   const [aliases,setAliases]=useState({});
-  // The campaign codes of this realm (added by admins on the Add Campaign tab).
-  const [campaigns,setCampaigns]=useState([]);
+  // The campaign codes and projects of this realm (the Add Campaign and Add Project tabs).
+  const lists=useCrmLists();
   useEffect(()=>{
-    const read=()=>crmApi('/campaigns').then(body=>setCampaigns(body.campaigns)).catch(()=>{});
-    read();
     authorizedFetch('/api/contact-aliases',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(body=>{if(body?.aliases)setAliases(body.aliases);}).catch(()=>{});
-    const poll=setInterval(()=>{if(document.visibilityState==='visible')read();},60000);
-    return ()=>clearInterval(poll);
   },[]);
+  // The reminder window, opened from a card's bulb, and the note shown once one is saved.
+  const [reminder,setReminder]=useState(null);const[saved,setSaved]=useState(null);
+  useEffect(()=>{if(!saved)return;const timer=setTimeout(()=>setSaved(null),5000);return ()=>clearTimeout(timer);},[saved]);
   const seq=useRef(0),moving=useRef(0);
   const load=useCallback(async()=>{
     const mine=++seq.current;
     try{
-      const body=await crmApi('/clients'+(user?'?user='+user:''));
+      const query=new URLSearchParams();
+      if(user)query.set('user',user);
+      if(project)query.set('project',project);
+      const body=await crmApi('/clients'+(query.size?'?'+query:''));
       // A move that is still saving would be undone on screen by an older answer.
       if(mine!==seq.current||moving.current)return;
       setData(body);setError('');
     }catch(err){
       if(mine!==seq.current)return;
-      if(err.status===400&&user){setUser('');return;}
+      // The chosen user or project was removed: back to everything.
+      if(err.status===400&&(user||project)){setUser('');setProject('');return;}
       setError(err.message);
     }
-  },[user]);
+  },[user,project]);
   useEffect(()=>{
     load();
     const poll=setInterval(()=>{if(document.visibilityState==='visible')load();},POLL);
@@ -65,21 +72,27 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
     catch(err){put(before,client.stageAt);setUndo(null);setError(err.message);if(err.status===404)load();}
     finally{moving.current--;}
   }
-  // File a client under a campaign code ('' for none).
-  async function file(client,value){
-    const campaignId=value===''?null:Number(value),chosen=campaigns.find(c=>c.id===campaignId);
-    const put=(idValue,codeValue)=>setData(d=>d&&{...d,clients:d.clients.map(c=>c.id===client.id?{...c,campaignId:idValue,campaignCode:codeValue}:c)});
-    put(campaignId,chosen?.code??null);setError('');moving.current++;
-    try{await crmApi('/clients/'+client.id,{method:'PATCH',body:{campaignId}});}
-    catch(err){put(client.campaignId,client.campaignCode);setError(err.message);if(err.status===404||err.status===422)load();}
+  // File a client under a campaign code or a project ('' for none).
+  async function file(client,kind,value){
+    const {field,clientKey,clientLabel}=LIST_KINDS[kind];
+    const itemId=value===''?null:Number(value),chosen=lists[kind].find(item=>item.id===itemId);
+    const put=(idValue,labelValue)=>setData(d=>d&&{...d,clients:d.clients.map(c=>c.id===client.id?{...c,[clientKey]:idValue,[clientLabel]:labelValue}:c)});
+    put(itemId,chosen?.[field]??null);setError('');moving.current++;
+    try{await crmApi('/clients/'+client.id,{method:'PATCH',body:{[clientKey]:itemId}});}
+    catch(err){put(client[clientKey],client[clientLabel]);setError(err.message);if(err.status===404||err.status===422)load();}
     finally{moving.current--;}
+    // Filed out of the project the board is narrowed to: it leaves the board.
+    if(kind==='projects'&&project)load();
   }
+  // The bulb on a card: a new reminder for this client, under its project and campaign.
+  const remind=client=>setReminder(blankReminder(localDate(),{phoneNumber:String(client.phoneNumber),clientId:client.id,ownerId:client.userId,fromBoard:true,
+    projectId:client.projectId?String(client.projectId):'',campaignId:client.campaignId?String(client.campaignId):''}));
   const nameOf=client=>aliases[String(client.phoneNumber)];
   const digits=search.replace(/\D/g,''),needle=search.trim().toLowerCase();
   const columns=useMemo(()=>{
     const map=Object.fromEntries(STAGES.map(stage=>[stage.key,[]]));
     for(const client of data?.clients??[]){
-      if(needle&&!((digits&&String(client.phoneNumber).includes(digits))||[client.name,client.username,client.campaignCode,aliases[String(client.phoneNumber)]].some(v=>String(v??'').toLowerCase().includes(needle))))continue;
+      if(needle&&!((digits&&String(client.phoneNumber).includes(digits))||[client.name,client.username,client.campaignCode,client.projectName,aliases[String(client.phoneNumber)]].some(v=>String(v??'').toLowerCase().includes(needle))))continue;
       map[client.stage]?.push(client);
     }
     return map;
@@ -89,15 +102,17 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
   return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel crm-board-panel">
     {subtabs}
     <header className="admin-head">
-      <div><h1>Board</h1><p>{!data?'Loading…':total+' client'+(total===1?'':'s')+' · drag a card, or press a stage dot on it'}</p></div>
+      <div><h1>Board</h1><p>{!data?'Loading…':total+' client'+(total===1?'':'s')+(project?' in '+filterLabel('projects',lists.projects,project):'')+' · drag a card, or press a stage dot on it'}</p></div>
       <div className="crm-filters">
         {admin&&<Dropdown variant="pill" icon="users" label="Show clients of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
+        <Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>
         <label className="cp-search"><Icon name="search" size={16}/><span className="idle-sr">Search clients</span>
-          <input type="search" value={search} placeholder={admin?'Search number, name, user or campaign':'Search number, name or campaign'} onChange={e=>setSearch(e.target.value)}/></label>
+          <input type="search" value={search} placeholder={admin?'Search number, name, user, project or campaign':'Search number, name, project or campaign'} onChange={e=>setSearch(e.target.value)}/></label>
       </div>
     </header>
     {error&&<div className="admin-msg error" role="alert">{error}</div>}
     {!data?<div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>
+    :!total&&project?<div className="admin-empty"><h2>No clients in this project</h2><p>File clients under it with the project picker on their cards, or choose another project.</p></div>
     :!total?<div className="admin-empty"><h2>No clients yet</h2><p>{admin?'Assign customers to users on the Assign Contacts tab or from the chat list. Each one appears here as a card.':'Customers an admin assigns to you appear here as cards.'}</p></div>
     :<>
     {/* The whole pipeline at a glance: one strip, each stage's share. */}
@@ -128,16 +143,23 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
               <div className="crm-client-top">
                 <span className="crm-avatar" aria-hidden="true">{name?name.slice(0,1).toUpperCase():<Icon name="person" size={16}/>}</span>
                 <div className="crm-client-id"><strong>{name||'+'+client.phoneNumber}</strong>{name&&<small>+{client.phoneNumber}</small>}</div>
-                {onOpenChat&&<button type="button" className="crm-chat" title="Open chat" aria-label={'Open chat with +'+client.phoneNumber} onClick={()=>onOpenChat(client)}><Icon name="chat" size={16}/></button>}
+                <div className="crm-client-tools">
+                  {onOpenChat&&<button type="button" className="crm-chat" title="Open chat" aria-label={'Open chat with +'+client.phoneNumber} onClick={()=>onOpenChat(client)}><Icon name="chat" size={16}/></button>}
+                  <button type="button" className="crm-chat crm-bulb" title="Reminders for this client" aria-label={'Reminder for +'+client.phoneNumber} onClick={()=>remind(client)}><Icon name="bulb" size={16}/></button>
+                </div>
               </div>
               <p className="crm-client-meta">{admin&&<span title="Assigned to"><Icon name="person" size={13}/>{client.name||client.username}</span>}
-                <span title="On WhatsApp number"><Icon name="phone" size={13}/>+{client.campaignPhone}</span></p>
-              <label className={'crm-campaign'+(client.campaignId?' set':'')}><Icon name="tag" size={13}/><span className="idle-sr">Campaign for +{client.phoneNumber}</span>
-                <select value={client.campaignId??''} onChange={e=>file(client,e.target.value)}>
-                  <option value="">No campaign</option>
-                  {campaigns.map(c=><option key={c.id} value={c.id}>{c.code}</option>)}
-                  {client.campaignId&&!campaigns.some(c=>c.id===client.campaignId)&&<option value={client.campaignId}>{client.campaignCode}</option>}
-                </select></label>
+                <span title="On WhatsApp number"><Icon name="phone" size={13}/>+{client.campaignPhone}</span>
+                {client.followUps>0&&<span className="crm-fu-badge" title="Follow-ups with this client"><Icon name="check" size={12}/>{client.followUps} follow-up{client.followUps===1?'':'s'}</span>}</p>
+              <div className="crm-tags">
+                {['campaigns','projects'].map(kind=>{const k=LIST_KINDS[kind],value=client[k.clientKey];return <label key={kind} className={'crm-campaign '+kind+(value?' set':'')} title={k.Noun}>
+                  <Icon name={k.icon} size={13}/><span className="idle-sr">{k.Noun} for +{client.phoneNumber}</span>
+                  <select value={value??''} onChange={e=>file(client,kind,e.target.value)}>
+                    <option value="">{k.none}</option>
+                    {lists[kind].map(item=><option key={item.id} value={item.id}>{item[k.field]}</option>)}
+                    {value&&!lists[kind].some(item=>item.id===value)&&<option value={value}>{client[k.clientLabel]}</option>}
+                  </select></label>;})}
+              </div>
               <div className="crm-client-foot">
                 <small>{client.stageAt?stage.label+' since '+since(client.stageAt):'Assigned '+since(client.assignedAt)}</small>
                 <div className="crm-steps" role="group" aria-label={'Stage of +'+client.phoneNumber}>
@@ -152,6 +174,14 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
         </section>;
       })}
     </div></>}
+    {reminder&&<ReminderDialog key={reminder.clientId} draft={reminder} aliases={aliases} admin={admin} lists={lists}
+      onClose={()=>setReminder(null)} onClientChanged={load}
+      onSaved={r=>{setReminder(null);setSaved(r);announceReminders();}}/>}
+    {saved&&!undo&&<div className="crm-toast" role="status">
+      <Icon name="bulb" size={16}/>
+      <span>Reminder set for <strong>{fromDate(saved.dueDate).toLocaleDateString([],{weekday:'short',day:'numeric',month:'short'})}{saved.dueTime?' '+saved.dueTime:''}</strong></span>
+      <button type="button" className="crm-toast-close" aria-label="Dismiss" onClick={()=>setSaved(null)}><Icon name="close" size={14}/></button>
+    </div>}
     {undo&&<div className="crm-toast" role="status">
       <i className="crm-dot" style={{background:stageOf(undo.to).color}}/>
       <span><strong>{nameOf(undo.client)||'+'+undo.client.phoneNumber}</strong> moved to {stageOf(undo.to).label}</span>

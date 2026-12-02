@@ -2,6 +2,7 @@
 .crm-panel{max-width:1320px}
 .crm-filters{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .crm-filters .cp-search{flex:0 1 300px}
+.crm-filters>.dd{flex:none}
 @media(min-width:681px){.crm-filters{flex-wrap:nowrap}.crm-filters .cp-search{min-width:250px}}
 .crm-dot{display:inline-block;flex:none;width:10px;height:10px;border-radius:50%}
 
@@ -255,3 +256,134 @@
 @media(max-width:680px){.crm-campaign-form{grid-template-columns:1fr}}
 /* The chat composer styles every bare <form>; a dialog form is plain. */
 .crm-dialog>form{border:0;padding:0;background:none}
+
+/* Projects (alongside campaign codes). A project is blue-violet wherever it shows; a campaign stays green. */
+.crm-code{display:inline-flex;align-items:center;gap:5px}
+.crm-code.project{color:#33307a;background:#e4e2fb}
+.crm-tags{display:flex;gap:6px;margin:0 0 10px}
+.crm-tags .crm-campaign{margin:0;flex:1 1 0;min-width:0}
+.crm-tags .crm-campaign select{flex:1;width:100%;min-width:0;max-width:none;text-overflow:ellipsis}
+.crm-campaign.projects.set{color:#33307a;border-color:#c5c1f3;background:#ecebfd}
+.crm-campaign.projects:hover,.crm-campaign.projects:focus-within{border-color:#5b54c9}
+.crm-narrowed{font-weight:600;color:#3d5a4f}
+
+/* Board card: the chat and reminder buttons stacked at the top right. */
+.crm-client-tools{flex:none;display:grid;gap:5px}
+.crm-bulb{color:#8a5a00;background:#fff3cc}
+.crm-bulb:hover{color:#3b2300;background:#f5c542}
+.crm-bulb:focus-visible{outline-color:#b07a00}
+.crm-client:hover .crm-bulb{opacity:1}
+.crm-fu-badge{color:#174d3d;font-weight:600}
+
+/* Stage switch: Interested / Closed / Waste, a thumb in the stage's colour slides to the lit one. */
+.crm-switch{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:3px;border-radius:999px;background:#eef3ef;box-shadow:inset 0 1px 3px #183a341f}
+.crm-switch-thumb{position:absolute;top:3px;bottom:3px;left:3px;width:calc((100% - 6px)/3);border-radius:999px;background:var(--on);
+  box-shadow:0 3px 10px color-mix(in srgb,var(--on) 45%,transparent);transform:translateX(calc(var(--at)*100%));transition:transform .35s cubic-bezier(.2,.9,.3,1.25),background .3s,opacity .2s}
+.crm-switch.is-new .crm-switch-thumb{opacity:0;transform:translateX(calc(var(--at)*100%)) scale(.6)}
+.crm-switch button{position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:0;padding:7px 10px;font:inherit;font-size:12.5px;font-weight:700;
+  color:#3d5a4f;border:0;border-radius:999px;background:transparent;cursor:pointer;white-space:nowrap;transition:color .2s}
+.crm-switch button:not([aria-pressed=true]):hover{color:#183a34;background:#ffffffb3}
+.crm-switch button:focus-visible{outline:2px solid #183a34;outline-offset:1px}
+.crm-switch button i{flex:none;width:8px;height:8px;border-radius:50%;transition:background .2s,box-shadow .2s}
+.crm-switch button[aria-pressed=true]{color:#fff}
+.crm-switch button[aria-pressed=true] i{background:#fff!important;box-shadow:0 0 0 2px #ffffff66}
+.crm-switch[data-stage=waste] button[aria-pressed=true]{color:#3b2300}
+.crm-switch[data-stage=waste] button[aria-pressed=true] i{background:#3b2300!important}
+.crm-switch.busy{opacity:.7}.crm-switch button:disabled{cursor:progress}
+.crm-switch.compact{padding:2px;background:#ffffff8c;box-shadow:inset 0 1px 2px #0000001f}
+.crm-switch.compact .crm-switch-thumb{top:2px;bottom:2px;left:2px;width:calc((100% - 4px)/3)}
+.crm-switch.compact button{gap:4px;padding:4px 6px;font-size:11px}
+.crm-switch.compact button i{width:6px;height:6px}
+
+/* Sticky note: its project and campaign, the client's follow-ups, and the board switch. */
+.crm-note p.crm-note-tags{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 7px}
+.crm-tag{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#ffffffa6}
+.crm-tag.project{color:#33307a}.crm-tag.campaign{color:#174d3d}.crm-tag.follow{color:inherit;background:#0000000f}
+.crm-note-stage{display:grid;gap:4px;margin:2px 0 6px}
+.crm-note-stage small{font-size:11px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;opacity:.7}
+
+/* The reminder window (Calendar and Board). */
+.crm-reminder-dialog{width:min(calc(100% - 32px),600px);max-height:calc(100dvh - 32px);overflow-y:auto;overscroll-behavior:contain}
+.crm-dialog-head{display:flex;align-items:center;gap:12px}
+.crm-dialog-head>div{flex:1;min-width:0}
+.crm-dialog-head h2{margin:0}
+.crm-dialog-head p{margin:2px 0 0;font-size:13px;color:#52675e;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crm-dialog-icon{flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:13px;color:#8a5a00;background:linear-gradient(135deg,#fff3cc,#ffe08a);box-shadow:0 4px 12px #b07a0029}
+.crm-dialog-close{flex:none;display:grid;place-items:center;width:32px;height:32px;padding:0;color:#52675e;border:0;border-radius:10px;background:#eef3ef;cursor:pointer}
+.crm-dialog-close:hover{color:#183a34;background:#e1ebe4}
+.crm-others{display:grid;gap:6px;margin-top:14px;padding:10px 12px;border-radius:14px;background:#f6f9f7;border:1px solid #e3eae5}
+.crm-others>small{font-size:11.5px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:#6a7f75}
+.crm-others>div{display:flex;flex-wrap:wrap;gap:6px}
+.crm-other{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;font:inherit;font-size:12.5px;font-weight:600;color:#183a34;border:1px solid #d5ded7;border-radius:999px;background:#fff;cursor:pointer;transition:background .15s,border-color .15s}
+.crm-other i{flex:none;width:8px;height:8px;border-radius:3px;background:#e9b90c}
+.crm-other.message i{background:#2a9bd8}.crm-other.other i{background:#d6589f}
+.crm-other.done{opacity:.6;text-decoration:line-through}
+.crm-other:hover{border-color:#a9dcc0;background:#f3fbf6}
+.crm-other.on{color:#fff;border-color:#167456;background:#167456}.crm-other.on i{background:#fff}
+.crm-other:focus-visible{outline:2px solid #167456;outline-offset:2px}
+.crm-field>span{display:inline-flex;align-items:center;gap:5px}
+.crm-tags-pick{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.crm-client-card{display:grid;gap:10px;padding:12px;border-radius:16px;border:1px solid #dfe8e2;background:linear-gradient(180deg,#f8fbf9,#f1f6f3);animation:crm-card-in .25s ease both}
+@keyframes crm-card-in{from{opacity:0;transform:translateY(-4px)}}
+.crm-client-card-row{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px}
+.crm-client-card-label{font-size:13px;font-weight:600;color:#3d5a4f;white-space:nowrap}
+.crm-client-card-label em{font-style:normal;font-weight:700;color:#6f5fd0}
+.crm-stage-note{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:#167456}
+
+/* Follow-ups: a count that pops when one is logged, a strip of pips (one per follow-up, coloured
+   by how), a quick composer and the trail. Call yellow, Message blue, Meeting green, Other pink. */
+.crm-fu{display:grid;gap:10px;padding-top:10px;border-top:1px dashed #cfdcd3}
+.crm-fu-head{display:flex;align-items:center;gap:12px}
+.crm-fu-count{flex:none;display:grid;place-items:center;align-content:center;width:66px;height:58px;border-radius:18px;color:#fff;background:linear-gradient(135deg,#1f8a66,#12614a);box-shadow:0 6px 16px #16745640;text-align:center}
+.crm-fu-count strong{font-size:22px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.crm-fu-count span{font-size:8.5px;font-weight:700;letter-spacing:0;text-transform:uppercase;white-space:nowrap;opacity:.85}
+.crm-fu-count.none{color:#52675e;background:#e7eee9;box-shadow:none}
+.crm-fu-count.bumped{animation:crm-fu-pop .5s cubic-bezier(.2,.9,.3,1.6) both}
+@keyframes crm-fu-pop{0%{transform:scale(.8)}60%{transform:scale(1.12)}100%{transform:none}}
+.crm-fu-summary{flex:1;min-width:0;display:grid;gap:6px}
+.crm-fu-summary small{font-size:12.5px;color:#52675e;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crm-fu-summary b{color:#183a34}
+.crm-fu-pips{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.crm-fu-pips i{width:14px;height:6px;border-radius:999px;background:#e9b90c;animation:crm-pip-in .3s ease both}
+.crm-fu-pips i.message{background:#2a9bd8}.crm-fu-pips i.meeting{background:#1f8a66}.crm-fu-pips i.other{background:#d6589f}
+.crm-fu-pips em{font-style:normal;font-size:11px;font-weight:700;color:#6a7f75}
+@keyframes crm-pip-in{from{opacity:0;transform:scaleX(.2)}}
+.crm-fu-add{flex:none;display:inline-flex;align-items:center;gap:5px;padding:7px 12px;font:inherit;font-size:12.5px;font-weight:700;color:#167456;border:1px solid #a9dcc0;border-radius:999px;background:#fff;cursor:pointer}
+.crm-fu-add:not(:disabled):hover{color:#fff;background:#167456;border-color:#167456}
+.crm-fu-add:disabled{opacity:.5;cursor:default}
+.crm-fu-compose{display:grid;gap:8px;padding:10px;border-radius:12px;background:#fff;border:1px solid #dfe8e2;animation:crm-card-in .2s ease both}
+.crm-fu-channels{display:flex;flex-wrap:wrap;gap:6px}
+.crm-fu-channels button{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;font:inherit;font-size:12.5px;font-weight:600;color:#183a34;border:1px solid #d5ded7;border-radius:999px;background:#fff;cursor:pointer}
+.crm-fu-channels button i{width:8px;height:8px;border-radius:50%;background:#e9b90c}
+.crm-fu-channels .message i{background:#2a9bd8}.crm-fu-channels .meeting i{background:#1f8a66}.crm-fu-channels .other i{background:#d6589f}
+.crm-fu-channels button[aria-pressed=true]{color:#fff;border-color:#183a34;background:#183a34}
+.crm-fu-channels button:focus-visible{outline:2px solid #167456;outline-offset:2px}
+.crm-fu-line{display:flex;gap:6px}
+.crm-form .crm-fu-line input{flex:1;min-width:0;padding:8px 11px;font:inherit;font-size:13.5px;color:#183a34;border:1px solid #cdd8cf;border-radius:10px;background:#fff}
+.crm-fu-line input:focus-visible{outline:2px solid #167456;outline-offset:1px}
+.crm-fu-save{padding:0 16px;font:inherit;font-size:13px;font-weight:700;color:#fff;border:0;border-radius:10px;background:#167456;cursor:pointer}
+.crm-fu-save:disabled{opacity:.6;cursor:progress}
+.crm-fu-cancel{display:grid;place-items:center;width:36px;padding:0;color:#52675e;border:1px solid #d5ded7;border-radius:10px;background:#fff;cursor:pointer}
+.crm-fu-error{margin:0;font-size:12.5px;color:#8f2c22}
+.crm-fu-list{display:grid;gap:0;margin:0;padding:0;list-style:none}
+.crm-fu-list li{position:relative;display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:10px;align-items:start;padding:6px 0 8px}
+.crm-fu-list li:not(:last-child)::after{content:"";position:absolute;left:6px;top:20px;bottom:-4px;width:2px;background:#dfe8e2}
+.crm-fu-dot{width:14px;height:14px;margin-top:2px;border-radius:50%;border:3px solid #fff;background:#e9b90c;box-shadow:0 0 0 1px #d5ded7}
+.crm-fu-list .message .crm-fu-dot{background:#2a9bd8}.crm-fu-list .meeting .crm-fu-dot{background:#1f8a66}.crm-fu-list .other .crm-fu-dot{background:#d6589f}
+.crm-fu-list p{display:flex;align-items:baseline;gap:8px;margin:0;font-size:13px}
+.crm-fu-list p span{font-size:11px;font-weight:700;color:#8a9b93}
+.crm-fu-list time{margin-left:auto;font-size:11.5px;color:#6a7f75;white-space:nowrap}
+.crm-fu-list small{display:block;font-size:12px;color:#52675e;overflow-wrap:anywhere}
+.crm-fu-list q{quotes:none;color:#183a34}
+.crm-fu-remove{display:grid;place-items:center;width:22px;height:22px;padding:0;color:#8a9b93;border:0;border-radius:7px;background:transparent;cursor:pointer;opacity:.6}
+.crm-fu-list li:hover .crm-fu-remove,.crm-fu-remove:focus-visible{opacity:1}
+.crm-fu-remove:hover{color:#8f2c22;background:#ffe3de}
+.crm-fu-more{justify-self:start;padding:4px 0;font:inherit;font-size:12.5px;font-weight:700;color:#167456;border:0;background:none;cursor:pointer}
+.crm-fu-more:hover{text-decoration:underline}
+@media(max-width:680px){
+  .crm-tags-pick{grid-template-columns:1fr}
+  .crm-client-card-row{grid-template-columns:1fr}
+  .crm-fu-head{flex-wrap:wrap}.crm-fu-add{margin-left:auto}
+  .crm-switch button{padding:7px 6px;font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){.crm-switch-thumb,.crm-fu-count.bumped,.crm-fu-pips i,.crm-client-card,.crm-fu-compose{transition:none;animation:none}}

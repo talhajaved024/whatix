@@ -35,6 +35,8 @@ const icons = {
   calendar: "M4 6h16v15H4z M4 10h16 M8 3v5 M16 3v5 M8 14h2 M14 14h2 M8 17.5h2",
   tasks: "M4 6.5l1.5 1.5L8 5 M4 12.5l1.5 1.5L8 11 M4 18.5l1.5 1.5L8 17 M11 6.5h9 M11 12.5h9 M11 18.5h9",
   flag: "M6 21V4 M6 5h11l-2.2 3.5L17 12H6",
+  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M3 10h18",
+  bulb: "M9 18h6 M10 21h4 M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.1V16h5v-.1c0-.8.4-1.6 1.1-2.1A6 6 0 0 0 12 3Z",
   list: "M4 6h1 M4 12h1 M4 18h1 M9 6h11 M9 12h11 M9 18h11",
 };
 export default function Icon({name,size=21}) {

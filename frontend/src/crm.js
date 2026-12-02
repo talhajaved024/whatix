@@ -65,3 +65,69 @@ export function useDueReminders(){
 }
 // The "whose data" choices for an admin's filter.
 export const userOptions=users=>[{value:'',label:'All users'},...(users??[]).map(user=>({value:String(user.id),label:user.name,description:'@'+user.username}))];
+
+// The two lists admins keep for their realm (the Add Campaign and Add Project
+// tabs). A client, and a reminder, can be filed under one of each.
+export const LIST_KINDS={
+  campaigns:{field:'code',noun:'campaign',Noun:'Campaign',icon:'tag',all:'All campaigns',none:'No campaign',noneHint:'Not filed under a campaign',
+    clientKey:'campaignId',clientLabel:'campaignCode'},
+  projects:{field:'name',noun:'project',Noun:'Project',icon:'folder',all:'All projects',none:'No project',noneHint:'Not filed under a project',
+    clientKey:'projectId',clientLabel:'projectName'}
+};
+// Told when an admin adds or removes a campaign or project, so every open list rereads.
+export const LISTS_CHANGED='whatix:crm-lists-changed';
+export const announceLists=()=>window.dispatchEvent(new Event(LISTS_CHANGED));
+// The campaign codes and projects of this realm, for pickers and filters. Reread
+// every minute while the page is visible, and at once when one is added or removed.
+export function useCrmLists(){
+  const [lists,setLists]=useState({campaigns:[],projects:[]});
+  useEffect(()=>{
+    let live=true;
+    const read=()=>Promise.all([crmApi('/campaigns'),crmApi('/projects')])
+      .then(([a,b])=>{if(live)setLists({campaigns:a.campaigns,projects:b.projects});}).catch(()=>{});
+    read();
+    const poll=setInterval(()=>{if(document.visibilityState==='visible')read();},60000);
+    window.addEventListener(LISTS_CHANGED,read);
+    return ()=>{live=false;clearInterval(poll);window.removeEventListener(LISTS_CHANGED,read);};
+  },[]);
+  return lists;
+}
+// Filter choices: everything, each item, or the rows under none.
+export function filterOptions(kind,items){
+  const k=LIST_KINDS[kind];
+  return [{value:'',label:k.all},...items.map(item=>({value:String(item.id),label:item[k.field],description:item.description||undefined})),
+    {value:'none',label:k.none,description:k.noneHint}];
+}
+// Picker choices for filing something: none, or one item. `current` ({id,label})
+// keeps a saved choice listed after its item was removed elsewhere.
+export function pickOptions(kind,items,current){
+  const k=LIST_KINDS[kind];
+  const options=[{value:'',label:k.none},...items.map(item=>({value:String(item.id),label:item[k.field],description:item.description||undefined}))];
+  if(current?.id && !items.some(item=>item.id===current.id))options.push({value:String(current.id),label:current.label||k.Noun});
+  return options;
+}
+export const filterLabel=(kind,items,value)=>value==='none'?LIST_KINDS[kind].none:items.find(item=>String(item.id)===value)?.[LIST_KINDS[kind].field]??LIST_KINDS[kind].Noun;
+
+// Follow-ups: one contact made with a client, logged with a note (server: crm.js FOLLOW_UPS).
+export const FOLLOW_UPS=[{key:'call',label:'Call'},{key:'message',label:'Message'},{key:'meeting',label:'Meeting'},{key:'other',label:'Other'}];
+export const followUpLabel=key=>FOLLOW_UPS.find(item=>item.key===key)?.label??'Follow-up';
+// "just now", "5 min ago", "3 h ago", "yesterday", "4 days ago", then the date.
+export function ago(iso){
+  const ms=Date.now()-Date.parse(iso);
+  if(!(ms>=0))return '';
+  const min=Math.floor(ms/60000);
+  if(min<1)return 'just now';
+  if(min<60)return min+' min ago';
+  const hours=Math.floor(min/60);
+  if(hours<24)return hours+' h ago';
+  const days=Math.floor(hours/24);
+  return days===1?'yesterday':days<30?days+' days ago':new Date(iso).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'});
+}
+// The client a reminder is about, among the clients this person may see: the
+// reminder owner's own client when there is one (a customer can sit with
+// several users on several numbers), else any client with that number.
+export function clientFor(clients,phone,{id,userId}={}){
+  if(!phone)return null;
+  const same=(clients??[]).filter(client=>String(client.phoneNumber)===String(phone));
+  return same.find(client=>client.id===id)??same.find(client=>client.userId===userId)??same[0]??null;
+}

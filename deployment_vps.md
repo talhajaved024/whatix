@@ -2,6 +2,8 @@
 
 Last updated 2026-11-26 (Asia/Karachi). Use this as a handoff for the next deployment conversation. The VPS observations below came from commands the operator ran. Recheck live state before changing services.
 
+> **Note added 2026-12-02: this file is older than the current code.** Realms and Outsiders, CRM, Tasks, impersonation and number retirement all arrived later, and the database schema is now **v15** (projects, reminder tags and follow-ups were added on 2 December) (this file's cutover installed a v1 database). The backend upgrades the schema on start and writes a `whatix.db.pre-v15-<time>.bak` copy first. `deploy/stage-users-only.py` still accepts only v1 databases. Nothing below was rechecked against the VPS for this note. See `backend/app_context.md` and `frontend/claude_context.md` for current behaviour.
+
 ## Where the conversation stopped
 
 The operator changed the WhatsApp number and requested a clean live ERP while retaining all existing user accounts. The cutover reached these milestones:

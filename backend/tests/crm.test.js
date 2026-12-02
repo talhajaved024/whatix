@@ -198,6 +198,64 @@ test('client stages and reminders stay with their user and realm', {timeout:6000
   assert.equal((await call(boss,'DELETE','/campaign-contacts/'+fresh.id,undefined,main)).status,204);
   assert.equal((await assign(boss,'',923000000077,'ali',main)).username,'ali');
   assert.equal((await call(aliS,'GET','/crm/clients')).body.clients.find(c=>c.phoneNumber===923000000077).stage,'new');
+  // Projects: like campaign codes, a list per realm; a client can be filed under one.
+  assert.equal((await call(aliS,'POST','/crm/projects',{name:'Water'})).status,403);
+  assert.equal((await call(boss,'POST','/crm/projects',{name:'  '})).status,400);
+  const water=(await call(adminS,'POST','/crm/projects',{name:' Gaza  Water ',description:'Tanks'})).body;
+  assert.deepEqual([water.name,water.description,water.clients,water.reminders,water.createdBy],['Gaza Water','Tanks',0,0,'hadmin']);
+  assert.equal((await call(boss,'POST','/crm/projects',{name:'gaza water'})).status,409);              // same name, whatever the case
+  const food=(await call(boss,'POST','/crm/projects',{name:'Food (Ramadan)'})).body;
+  const theirProject=(await call(outsider,'POST','/crm/projects',{name:'Gaza Water'})).body;          // each realm has its own
+  assert.deepEqual((await call(aliS,'GET','/crm/projects')).body.projects.map(p=>p.name),['Food (Ramadan)','Gaza Water']);
+  assert.deepEqual((await call(oscarS,'GET','/crm/projects')).body.projects.map(p=>p.id),[theirProject.id]);
+  const inWater=(await call(aliS,'PATCH','/crm/clients/'+a2.id,{projectId:water.id})).body;
+  assert.deepEqual([inWater.projectName,inWater.campaignCode,inWater.stage],['Gaza Water',null,'new']);
+  assert.equal((await call(aliS,'PATCH','/crm/clients/'+a2.id,{projectId:theirProject.id})).status,422);  // another realm's project
+  assert.equal((await call(aliS,'PATCH','/crm/clients/'+a2.id,{projectId:'x'})).status,400);
+  assert.deepEqual(await ids(aliS,'?project='+water.id),[a2.id]);
+  assert.ok(!(await ids(aliS,'?project=none')).includes(a2.id));
+  assert.deepEqual((await call(boss,'GET','/crm/summary?project='+water.id+'&campaign=none')).body.totals,{total:1,new:1,interested:0,closed:0,waste:0});
+  assert.equal((await call(boss,'GET','/crm/summary?project='+food.id)).body.totals.total,0);
+  assert.equal((await call(boss,'GET','/crm/clients?project=x')).status,400);
+  // The project outlives the assignment, like the stage and campaign.
+  assert.equal((await call(boss,'DELETE','/campaign-contacts/'+a2.id,undefined,main)).status,204);
+  const a2back=await assign(boss,'',923000000002,'ali',main);
+  assert.equal((await mineOf(aliS,923000000002)).projectName,'Gaza Water');
+  // Reminders carry a project and a campaign, and the calendar filters by them.
+  const taggedNote=(await call(aliS,'POST','/crm/reminders',{phoneNumber:923000000002,note:'Send the quote',dueDate:day(1),projectId:water.id,campaignId:winter.id})).body;
+  assert.deepEqual([taggedNote.projectName,taggedNote.campaignCode],['Gaza Water','WINTER']);
+  assert.equal((await call(aliS,'POST','/crm/reminders',{note:'x',dueDate:day(1),projectId:theirProject.id})).status,422);
+  assert.deepEqual((await month(aliS,'&project='+water.id)).body.reminders.map(r=>r.id),[taggedNote.id]);
+  assert.deepEqual((await month(aliS,'&campaign='+winter.id)).body.reminders.map(r=>r.id),[taggedNote.id]);
+  assert.deepEqual((await month(aliS,'&campaign='+winter.id+'&project='+food.id)).body.reminders,[]);
+  assert.ok(!(await month(aliS,'&project=none')).body.reminders.some(r=>r.id===taggedNote.id));
+  const untag=(await call(aliS,'PATCH','/crm/reminders/'+taggedNote.id,{campaignId:null})).body;
+  assert.deepEqual([untag.projectName,untag.campaignCode],['Gaza Water',null]);
+  // A user's reminders about one client, whatever their date (the board's reminder window).
+  assert.deepEqual((await call(aliS,'GET','/crm/reminders/client?phone=923000000002')).body.reminders.map(r=>r.id),[call1.id,taggedNote.id]);
+  assert.deepEqual((await call(beaS,'GET','/crm/reminders/client?phone=923000000002')).body.reminders,[]);
+  assert.equal((await call(aliS,'GET','/crm/reminders/client?phone=abc')).status,400);
+  // Follow-ups: counted per client; whoever sees the client logs them, each removes only their own.
+  const followUp=(who,body)=>call(who,'POST','/crm/followups',body);
+  const client2={session:'realm-main',phoneNumber:923000000002};
+  const first=(await followUp(aliS,{...client2,action:'call',note:'Talked about the price'})).body;
+  assert.deepEqual([first.count,first.followUps[0].mine,first.followUps[0].by.username,first.followUps[0].note],[1,true,'ali','Talked about the price']);
+  assert.equal((await followUp(boss,{...client2,action:'meeting'})).body.count,2);                       // an admin of the realm sees ali's client
+  assert.equal((await followUp(beaS,{...client2,action:'call'})).status,404);                          // not bea's client
+  assert.equal((await followUp(outsider,{...client2,action:'call'})).status,404);                      // another realm
+  assert.equal((await followUp(aliS,{...client2,action:'visit'})).status,400);
+  assert.equal((await followUp(aliS,{...client2,action:'call',note:'x'.repeat(501)})).status,400);
+  assert.equal((await mineOf(aliS,923000000002)).followUps,2);
+  const thread=(await call(aliS,'GET','/crm/followups?session=realm-main&phone=923000000002')).body;
+  assert.deepEqual(thread.followUps.map(f=>[f.action,f.mine]),[['meeting',false],['call',true]]);   // newest first
+  assert.equal((await call(aliS,'DELETE','/crm/followups/'+thread.followUps[0].id)).status,404);
+  assert.equal((await call(aliS,'DELETE','/crm/followups/'+thread.followUps[1].id)).status,204);
+  assert.equal((await call(aliS,'GET','/crm/followups?session=realm-main&phone=923000000002')).body.count,1);
+  // Removing a project leaves its clients and reminders under none.
+  assert.equal((await call(boss,'DELETE','/crm/projects/'+water.id)).status,204);
+  assert.equal((await mineOf(aliS,923000000002)).projectId,null);
+  assert.equal((await call(aliS,'GET','/crm/reminders/client?phone=923000000002')).body.reminders.find(r=>r.id===taggedNote.id).projectId,null);
+  assert.equal(a2back.username,'ali');
   // Deleting the account removes its reminders.
   assert.equal((await call(boss,'DELETE','/admin/users/'+ali.id)).status,204);
   assert.deepEqual((await month(boss)).body.reminders.map(r=>r.username),['bea']);

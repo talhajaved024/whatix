@@ -106,14 +106,14 @@ export function campaignStore(db){
         [name,phone,phoneNumber,grant])).map(row=>row.username);
       // The client's progress (crm.js) moves with the client. (Without a holder now,
       // the progress kept from its last assignment is taken back by the insert.)
-      const progress=await s.get(`SELECT stage,stage_at,crm_campaign_id FROM campaign_contacts WHERE phone_number=? AND grant_id<>?
+      const progress=await s.get(`SELECT stage,stage_at,crm_campaign_id,crm_project_id FROM campaign_contacts WHERE phone_number=? AND grant_id<>?
         AND grant_id IN (SELECT ID FROM campaign_grants WHERE session=? AND campaign_phone=?) ORDER BY stage_at DESC LIMIT 1`,[phoneNumber,grant,name,phone]);
       await s.run(`DELETE FROM campaign_contacts WHERE phone_number=? AND grant_id<>?
         AND grant_id IN (SELECT ID FROM campaign_grants WHERE session=? AND campaign_phone=?)`,[phoneNumber,grant,name,phone]);
       const kept=await s.get('SELECT ID,assigned_at FROM campaign_contacts WHERE grant_id=? AND phone_number=?',[grant,phoneNumber]);
       const at=now();
-      const id=kept?kept.ID:(await s.run('INSERT INTO campaign_contacts(grant_id,phone_number,assigned_at,assigned_by,stage,stage_at,crm_campaign_id) VALUES(?,?,?,?,?,?,?)',
-        [grant,phoneNumber,at,actor,progress?.stage??'new',progress?.stage_at??null,progress?.crm_campaign_id??null])).id;
+      const id=kept?kept.ID:(await s.run('INSERT INTO campaign_contacts(grant_id,phone_number,assigned_at,assigned_by,stage,stage_at,crm_campaign_id,crm_project_id) VALUES(?,?,?,?,?,?,?,?)',
+        [grant,phoneNumber,at,actor,progress?.stage??'new',progress?.stage_at??null,progress?.crm_campaign_id??null,progress?.crm_project_id??null])).id;
       changed();
       // fresh: the user did not have this customer before (told to the user, not sent to the browser).
       return {id,phoneNumber,username,assignedAt:kept?kept.assigned_at:at,removedFrom:previous,fresh:!kept};
@@ -121,15 +121,16 @@ export function campaignStore(db){
     // The number left this session (number-retirement.js): every grant on it goes,
     // with its labels and customers. keep: the phone paired now, whose grants stay.
     // The client progress kept for that number (crm_progress) goes too, after the
-    // grants, whose removal files it.
+    // grants, whose removal files it, and so do the follow-ups logged on it.
     retire:(name,keep=null)=>db.transaction(async s=>{
       const where=' WHERE session=?'+(keep?' AND campaign_phone<>?':''),params=keep?[name,keep]:[name];
       const {changes}=await s.run('DELETE FROM campaign_grants'+where,params);
       await s.run('DELETE FROM crm_progress'+where,params);
+      await s.run('DELETE FROM crm_followups'+where,params);
       return changed(changes);
     }),
     // Removing a grant also removes its labels and assigned customers. Their
-    // progress (stage, campaign code) is kept for the next assignment (crm_progress).
+    // progress (stage, campaign code, project) is kept for the next assignment (crm_progress).
     revoke:(name,phone,userId)=>db.use(async s=>changed((await s.run('DELETE FROM campaign_grants WHERE session=? AND campaign_phone=? AND user_id=?',[name,phone,userId])).changes)),
     contact:(name,phone,method,id,body,actor=null)=>db.transaction(async s=>{
       if(body.username!==undefined && typeof body.username!=='string')throw fail(400,'Choose a user');

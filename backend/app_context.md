@@ -1,6 +1,6 @@
 # WAHA backend application context
 
-Updated 30 November 2026.
+Updated 2 December 2026.
 
 This Node.js service connects a browser frontend to WhatsApp through WAHA (WhatsApp HTTP API). WAHA can hold several sessions, each paired to one of the business's WhatsApp numbers. The **main number** is the session named by `WAHA_SESSION`; every other connected session is a further inbox the frontend can switch to. The backend authenticates a configured super user, delegated admins and regular chat users, forwards selected requests with a server-held WAHA API key, and converts live WAHA events into a browser-readable stream. WAHA owns the WhatsApp sessions, messages, labels and files. The backend stores accounts, number assignments, requirements and large outbound broadcasts in SQLite, and runs a single background broadcast worker per process.
 
@@ -49,12 +49,26 @@ For a VPS cutover, stop the old Whatix backend before taking the final copy of `
 | 5 | `labels_limited` on grants: 0 means the user sees every label on that number, 1 limits them to `campaign_grant_labels`. |
 | 6 | `RECEIVED_SESSION` and `RECEIVED_BY` on `"offline requirements"`: which of our numbers received the requirement (session name and its phone at the time), with an index. |
 | 7 | `MUST_CHANGE_PASSWORD` on `users` (0 or 1, default 0): the account must choose its own password at the next sign-in. Existing accounts keep 0. |
+| 8 | Realms: `REALM` on `users` (0 for the super user's own organisation, otherwise the ID of the Outsider who owns the realm) and the table `realm_numbers (session, realm, allotted_at)`. Existing accounts and numbers stay in realm 0. See [Outsiders and realms](#outsiders-and-realms). |
 | 9 | Numbers allotted to admins: `admin_numbers (user_id, session, allotted_at)`. `REALM` on `"offline requirements"`: the realm a requirement belongs to (existing rows get the realm of the number that received them). |
+| 10 | Client progress and reminders: `stage` and `stage_at` on `campaign_contacts`; the `reminders` table (see "Client progress and reminders"). |
 | 11 | Campaign codes: the `crm_campaigns (ID, realm, code, description, created_by, created_at)` table, unique per realm, and `crm_campaign_id` on `campaign_contacts`. A reassigned client keeps its code; deleting an Outsider removes their realm's codes. |
 | 12 | Client progress outlives the assignment: the `crm_progress (session, campaign_phone, phone_number, stage, stage_at, crm_campaign_id, saved_at)` table and three triggers. `crm_keep_contact` and `crm_keep_grant` file a client's stage and code when its assignment or the user's grant is deleted; `crm_restore_contact` gives them to the next assignment of that customer on that number and removes the filed row. |
 | 13 | Tasks: `tasks (ID, realm, title, description, status, priority, due_date, assignee_id, created_by, created_at, updated_at, done_at, checklist, seen)` and `task_comments (ID, task_id, user_id, body, created_at)`. `checklist` is a JSON list of `{id,text,done}`. A task is deleted with its assignee's account. |
-| 10 | Client progress and reminders: `stage` and `stage_at` on `campaign_contacts`; the `reminders` table (see "Client progress and reminders"). |
-| 8 | Realms: `REALM` on `users` (0 for the super user's own organisation, otherwise the ID of the Outsider who owns the realm) and the table `realm_numbers (session, realm, allotted_at)`. Existing accounts and numbers stay in realm 0. See [Outsiders and realms](#outsiders-and-realms). |
+| 14 | Impersonation audit log: `impersonation_log (ID, actor_id, actor_name, target_id, target_name, target_realm, ip, started_at, ended_at)`, indexed on `started_at`. Both account IDs are `ON DELETE SET NULL`, and the names are kept as text, so the record outlives either account. See [Impersonation](#impersonation-super-admin-only). |
+
+| 15 | Projects, reminder tags and follow-ups (`crmProjectSchema`): the `crm_projects (ID, realm, name, description, created_by, created_at)` table (name unique per realm whatever the case); `crm_project_id` on `campaign_contacts` and on `crm_progress`; `project_id` and `campaign_id` on `reminders`; the `crm_followups (ID, realm, session, campaign_phone, phone_number, user_id, action, note, created_at)` table. The three progress triggers are dropped and rebuilt so a client's project outlives its assignment like its stage and campaign. See [Client progress and reminders](#client-progress-and-reminders-dashboard-kanban-calendar). |
+
+`SCHEMA_VERSION` in `src/sqlite.js` is currently **15**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
+
+**Other per-user and per-number state in `app_records`** (key-value rows, `namespace` + `record_key`; no schema change):
+
+| Namespace | Holds |
+| --- | --- |
+| `assignment-notices` | Per username: the "assigned to you" notices (see [Assignment notifications](#assignment-notifications)). |
+| `contact-aliases` | Per username: that user's own names for customers (see [Personal customer names](#personal-customer-names)). |
+| `number-state` | Per session name: `{phone, generation}`, the phone last seen paired and how many numbers have left that session name (see [When a number leaves](#when-a-number-leaves)). |
+| `sent`, `personal:<hash>`, `labels:<hash>`, `broadcasts:<hash>` | Sent-message ownership, hidden chats, label deletions and broadcast jobs (described in their own sections). `<hash>` is the SHA-256 of the session name. |
 
 Before upgrading an existing file, the backend writes a consistent copy beside it with `VACUUM INTO`, named `whatix.db.pre-v<N>-<time>.bak`. A database newer than this code refuses to start. On the VPS, `deploy/backup.sh` (run nightly at 02:30 by `whatix-backup.timer`) takes an integrity-checked online copy of the database, compresses it, can encrypt it with `age` and copy it off the server, and prunes old copies (14 days by default). It can also back up the WAHA session volume so paired numbers survive a rebuild. Settings go in `/etc/whatix-backup.env`.
 
@@ -130,6 +144,28 @@ Profiles carry `realm` and `isOutsider`. `GET /api/admin/users/:id` adds the sam
 - **The WhatsApp chats themselves live in WhatsApp.** Erasing a realm removes what Whatix kept; whoever is later allotted the number sees that number's chats again.
 - **Editing `users.REALM`, `realm_numbers` or `admin_numbers` directly** needs a backend restart, as for grants.
 
+## Impersonation (Super Admin only)
+
+Added 1 December 2026. The super user can open any other account, in any realm (Outsiders' included), in a new browser tab **as that user**, to check on their work. The code is in `src/server.js` (`beginImpersonation`, `claimImpersonation`, `impIdentity`) and `src/impersonation.js` (the log). `tests/impersonation.test.js` covers it.
+
+> **The audit log is a deliberate safeguard; keep it.** The owner originally asked for impersonation with "no trace". The log was kept as the accountability record that protects the business if anything done in such a session is ever disputed. Do not remove it or make it skippable without the owner's explicit, informed confirmation. Opening an **Outsider's** private chats without their knowledge also carries legal exposure (privacy and interception law); flag this again if asked to extend covert monitoring.
+
+**How a session works.**
+1. `POST /api/admin/users/:id/impersonate` (super user only). Writes a row to `impersonation_log` (who, whom, the target's realm, client IP, start time) and returns `{code}`: 32 random bytes, single-use, valid for 30 seconds. It refuses the super user's own account (400), an unknown account (404) and a bad ID (400). `superUserOnly` also stops an impersonation session from starting another, because its role is always the target's.
+2. The browser opens a new tab at `/?imp=<code>`. That tab calls `POST /api/auth/impersonation/claim` with `{code}` and receives `{access, …identity}`. **No cookies are set.** The tab keeps the bearer token in its own `sessionStorage` and sends every request with `credentials:'omit'`. So the super user's own cookie session in the same browser, and the target's own live session if they are signed in, are both untouched.
+3. The session lives in the `sessions` map under the sentinel key `imp <uuid>`. A space is not allowed in usernames, so this never collides with a real account. `roleOf`, `realmOf`, `canOpen` and `isOwner` resolve it to the **target's** role, realm and numbers, never the super user's.
+4. The token lasts **30 minutes** and is never refreshed; the normal 5 + 2 minute idle timeout applies. `/api/auth/me` and the claim report the target's identity with `impersonating:true` and `actor` (the super user's username), which the tab uses to show its "Viewing as" bar. The impersonated user is told nothing.
+5. `POST /api/auth/impersonation/stop` (from the impersonation tab) ends it. The session also ends on expiry, idle timeout or a 401. Ending it stamps `ended_at` on the log row (best effort; a lost close leaves it null).
+
+**What differs from a real sign-in.**
+- **Activity counts for the opener too.** Activity in the impersonation tab also extends the super user session that opened it (`impersonatorSession`), so the super user is not idled out while working in the other tab. A later sign-in of the super user is not extended.
+- **Hidden from the active-users list** and excluded from chat coverage and automatic replies: it is the super user watching, not that account signing in.
+- **Team chat is off** in the impersonation tab. Its WebSocket can only authenticate by cookie, which would be the super user.
+- **Assignments made while impersonating** show the real target as the assigner in notifications (`assigner()` in `server.js`), never the sentinel key.
+- **Known open issue:** the tab's live SSE stream (`/api/incoming-text`) authenticates with the super user's cookie, because `EventSource` cannot send a bearer header.
+
+**The log.** `GET /api/admin/impersonation-log?page=N` (super user only) returns `{log, page, pages, total}`, 50 rows per page, newest first. There is no route that edits or deletes rows.
+
 ## WhatsApp numbers and who can use them
 
 **Connected numbers.** Every WAHA session is one of the business's WhatsApp numbers. `src/numbers.js` reads them from WAHA (`/api/sessions?all=true`) as `{name,status,me}`. `src/session-phones.js` caches which phone each session is paired to, briefly and shared by all requests, and drops the cached answer when WAHA reports a session status change.
@@ -164,6 +200,30 @@ Writes must send header `X-Campaign-Phone` with the phone the admin was looking 
 **Older per-user numbers.** `src/assigned-numbers.js` still serves the original `assigned_numbers` table (`ID, phone_number, user_name`, unique per user, renamed and deleted with the account) through `/api/assigned-numbers` and `/api/admin/assigned-numbers`. The first time a user is granted the main number, their rows there move into that grant's contacts and are deleted from `assigned_numbers`. New assignments go through campaign contacts.
 
 **Removing access directly in the database** (for example during support) bypasses the cached grants. Restart the backend afterwards, or the user can keep access until the cache is refreshed by a write through the app.
+
+### When a number leaves
+
+`src/number-retirement.js`. **Strict rule from the owner:** contacts and chats of one number never appear under another, and a removed number's data is gone for good, on the server, in every browser and on every phone.
+
+A number leaves in one of two ways: the super user deletes its session on the Add Number tab, or the session name gets paired to a **different phone**. Either way the backend erases everything Whatix kept for it, so nothing can show up under the number that replaces it:
+- **Grants and assignments:** which users held it, their label limits and the customers assigned to them (`campaigns.retire`).
+- **Per-number records:** queued broadcasts, hidden chats and label deletions (the `personal:`, `labels:` and `broadcasts:` namespaces).
+- **CRM data:** stages, campaign codes and projects filed for that number, reminders tied to it, and the follow-ups logged on it (`crm.forgetNumber`, `campaigns.retire`).
+- **Saved chat history on devices:** handled through account IDs (below).
+
+**Whatix AI requirements are kept.** They are business records. This was my choice; the owner has been told but has not confirmed it.
+
+**How it is tracked.**
+- The `number-state` records hold `{phone, generation}` per session name. `observe(name, phone)` runs whenever a number is seen connected. If the phone differs from the one recorded, the old number is retired and `generation` goes up by 1. `remove(name)` runs when the session is deleted.
+- The first time a session name is seen (or the first number after a deletion), nothing is known to have left. Grants filed under any other phone are still removed as leftovers.
+- Work is serialized per session name. The record is written **last**, so an erasure that fails part-way runs again in full the next time the number is seen.
+
+**Saved history on devices (`GET /api/history-accounts`).** Browsers and phones keep chat history in one store per **account ID**: an HMAC over the session, its current phone, the user and (for regular users) their grant, plus the session's `generation` once it is above 0. So a retired number's ID is never issued again.
+- The route returns `{accounts, pending}`. `accounts` lists the IDs still valid for the signed-in user. `pending` lists numbers they may open that are not `WORKING` right now; nothing can be concluded about those.
+- A device deletes every store it holds for this user under any other ID, unless that store's number is listed in `pending`. For regular users, only numbers they hold a grant on count.
+- `Cache-Control: no-store`; 503 if the list cannot be built. The browser side is `sweepHistory` in `frontend/src/history.js`.
+
+`tests/number-retirement.test.js` covers it.
 
 ## Request and data flow
 
@@ -451,6 +511,60 @@ For read receipts, the server keeps an in-memory map of message ID to sender and
 - refusal of regular-to-regular messages (including to offline users), regular multi-sends and group sends that include an admin
 - logout closing the socket with 4000
 
+### Assignment notifications
+
+`src/assignment-notices.js`. When an admin or the super user assigns something to a regular user, the user gets a notice in the header bell. The notices are saved, so a user who was signed out finds them at their next sign-in. There are three kinds (`type`):
+
+| Type | Written when | Fields beyond `{id, type, session, campaignPhone, assignedBy:{username,name,role}, at}` |
+| --- | --- | --- |
+| `contact.assigned` | A customer is assigned on a number (Assign Contacts or the chat's assignee menu). | `phoneNumber` |
+| `number.assigned` | The user is granted a WhatsApp number (Assign WA Num). | none |
+| `requirement.assigned` | The user is added to a Whatix AI requirement's assignees. | `requirementId`, `name`, `phoneNumber` (the customer); `session` is the number that received it |
+
+**Lifecycle.**
+- A notice **about a customer** (`contact.assigned`, `requirement.assigned`) has two lives. It shows in the bell until the user dismisses it there; after that it is kept as `hidden:true`. It also shows as the chat's **"New"** tag until the user opens that customer's chat on that number, which removes it for good.
+- A `number.assigned` notice is removed when dismissed.
+- The same subject assigned again (`noticeSubject`: type, session and requirement ID or phone) replaces its earlier notice, so the list never repeats one subject.
+- A notice that no longer holds is dropped when the list is next read (`currentNotices` in `server.js`): the customer was moved or unassigned, the grant was taken away, or the user was removed from the requirement.
+- Storage: per username in the `assignment-notices` namespace of `app_records`, as a JSON list, newest first, at most 300 per user.
+
+**Delivery.** Notices belong to the user, not to one number, so every open `/api/incoming-text` stream of that user carries them, whichever number it shows:
+- `assignment.snapshot`: the current list, right after the stream connects
+- `assignment.added`: a new notice
+- `assignment.hidden`: `{ids}` dismissed in the bell (in this tab or another)
+- `assignment.removed`: `{ids}` gone for good
+
+| Endpoint | Contract |
+| --- | --- |
+| `DELETE /api/assignment-notices/:id` | Dismiss one notice. 204. |
+| `DELETE /api/assignment-notices` | Body `{ids:[…]}` (1 to 200 UUIDs) dismisses a group; with no body, all of the caller's notices. 400 for invalid IDs, 503 if it cannot be saved. |
+| `POST /api/assignment-notices/opened` | Body `{session, phoneNumber}` (phone as a digit string). The user opened that customer's chat: its "New" tag and bell entry go. 204, 400 for invalid input. |
+
+`tests/assignment-notices.test.js` covers it.
+
+### Personal customer names
+
+`src/contact-aliases.js`. A user can give customers their own names ("Hassan - website") to tell their chats apart. The names are **private to that user**: nobody else sees them, and nothing is sent to WhatsApp or changed for other staff. A customer is the same person on every number, so a name is kept per phone, not per number.
+- Storage: per username in the `contact-aliases` namespace of `app_records`, as a JSON object `{phone digits: name}`. At most 2,000 names per user and 60 characters per name. Control characters become spaces and runs of spaces collapse.
+- `GET /api/contact-aliases` returns `{aliases}` (`no-store`).
+- `PUT /api/contact-aliases/:phone` with body `{name}` saves a name, and an empty name removes it. Returns the full `{aliases}`. 400 for a bad phone or name, 409 at the 2,000 limit, 503 if it cannot be saved.
+- The server accepts any signed-in user. The frontend currently uses the names for regular users only: the chat list, the chat header (rename button), Kanban cards and the Calendar's client picker.
+
+`tests/contact-aliases.test.js` covers it.
+
+### Admin chat list in one request
+
+`src/chat-list.js`, served per inbox as `GET /api/chat-list` (and `/api/inboxes/:name/api/chat-list`), admin roles only. The browser used to build the chat list itself: the overview 50 rows at a time, then one request per chat whose newest row is a system notice, then one per linked ID. On a number with about 230 chats that was over 100 requests and about 11 s. The backend now makes the same calls next to WAHA, up to 6 at a time, and answers once:
+- `chats`: WAHA's `chats/overview` rows, unchanged (up to 10,000).
+- `recent`: for each chat whose newest row is a system notice (`isSystemRow`, the same list as the browser's `waha-history.js`), its newest 10 rows, without media. A chat missing here could not be read, and the browser keeps it.
+- `phones` (only with `?phones=1`): linked-ID digits → phone digits for direct chats known only by `@lid`. These are cached in memory, up to 5,000.
+
+**Caching.** A build is reused for 15 s unless a message arrived since (`invalidate()`), and concurrent requests share one build. `?stale=1` (the Assign Contacts list, which only needs who the contacts are) accepts a build up to 10 minutes old.
+
+**Number isolation.** A build belongs to the phone the session is paired to and is never answered for another phone. The route checks the paired phone before and after reading. If the number was re-paired meanwhile, the cache is dropped and the route answers 409 "This WhatsApp number changed. Try again." A disconnected number answers 409, and a WAHA failure 502.
+
+`tests/chat-list.test.js` covers it.
+
 ### API reference
 
 Signed-in users can create shared WhatsApp Business labels through `POST /api/business-labels` with `{name,color}` (integer color 0–19, default 0). A 201 response contains the WAHA label with a string ID. Use `POST /api/business-labels/:id/contacts` with `{contactId}` once per selected direct chat or international phone number. A 200 response reports `added` or `already_added`. The backend reads and merges existing labels before writing, resolves phone numbers through WAHA check-exists, and serializes additions under the returned chat ID (which can be an @lid). An unregistered phone returns 422. After a write, it rechecks chat labels with short delays and falls back to the label member list before reporting an unconfirmed assignment. WAHA stores the labels. Refresh the existing label and membership endpoints after changes. External edits from another WhatsApp client during the read/write interval can still race.
@@ -484,6 +598,10 @@ Signed-in users can create shared WhatsApp Business labels through `POST /api/bu
 | `GET /api/incoming-text` | Opens an authenticated Server-Sent Events (SSE) stream. All streams of an inbox share one upstream WAHA WebSocket (`src/upstream-hub.js`): `ready` is sent once it is open, and a dropped socket ends every stream so browsers reconnect and resync. At most 8 streams per user per inbox: a ninth closes the oldest. For regular users, events are filtered to their contacts. Emits `ready`, incoming direct messages with optional attachment metadata, `receipt` events for outgoing acknowledgements, named `call.received` and `call.ended` notifications, and the waiting-client notifications `client.waiting.snapshot`, `client.waiting` and `client.attended`. Sends heartbeats every 20 seconds and requests a three-second client reconnect delay. There is no replay buffer. |
 | `PUT /api/reaction` | Body `{messageId, reaction}`, where `messageId` is a direct-chat WAHA message ID and `reaction` is an emoji of up to 32 characters (an empty string removes it). Regular users can react only in chats they can see (403 otherwise). Returns 204, 400 for invalid input and 502 when WAHA declines or cannot be reached. |
 | `GET /api/contacts/name?contactId=…` | `contactId` must be a direct chat ID ending in `@c.us` or `@lid`. Returns `{name}`, the contact's saved or push name, or null. Values that only look like a phone number count as no name. Regular users get 403 for chats they cannot see. 400 for an invalid ID, 502 when the lookup fails. |
+| `GET /api/chat-list` | Admin roles only, per inbox. The whole chat list in one answer; see [Admin chat list in one request](#admin-chat-list-in-one-request). |
+| `GET /api/history-accounts` | Any signed-in user. The device-history account IDs still valid for the caller; see [When a number leaves](#when-a-number-leaves). |
+| `/api/assignment-notices…`, `/api/contact-aliases…` | See [Assignment notifications](#assignment-notifications) and [Personal customer names](#personal-customer-names). |
+| `POST /api/admin/users/:id/impersonate`, `/api/auth/impersonation/claim`, `/api/auth/impersonation/stop`, `GET /api/admin/impersonation-log` | See [Impersonation](#impersonation-super-admin-only). |
 | `GET /api/session-identity` | Admin roles only. Returns `{session, number, lid}` for the connected WhatsApp account: the WAHA session name, its number as `+digits` (or null) and its linked ID ending in `@lid` (or null, looked up from the number when WAHA does not report it). 502 when WAHA is unavailable. |
 | `DELETE /api/chats/:id/from-my-list` | Admin roles only. Hides a direct chat from the caller's own chat list without touching WhatsApp. `:id` and an optional body `alias` (the same chat's other ID) must match `digits@c.us` or `digits@lid`. The removal is stored per account and session and is returned to browsers as `personalChats` by the history-changes endpoint. Returns `{personalChats:{chatId:timestamp}}`, 400 for other IDs and 503 if it cannot be saved. |
 | `POST /api/business-labels/import-preview`, `GET /api/business-labels/history-changes`, `GET /api/business-labels/:id/deletion-preview`, `DELETE /api/business-labels/:id` | See [WhatsApp Business labels](#whatsapp-business-labels). |
@@ -502,7 +620,7 @@ A full security, architecture, database and performance audit ran on 27 November
 - **Media links (SSRF):** `src/media-fetch.js` downloads "media link" attachments itself, never WAHA: public addresses only, ports 80 and 443, redirects re-checked, the address actually connected to checked (no DNS rebinding), at most 37 MB.
 - **Headers:** helmet on every response; API responses carry a deny-everything Content-Security-Policy (except the proxied WAHA dashboard under `/api/admin/waha-ui`). The built frontend carries its own CSP meta tag. `deploy/reference/Caddyfile` adds `nosniff`, framing protection (`frame-ancestors 'self'`, `X-Frame-Options`) and the other edge headers, and caps request bodies at 60 MB.
 - **Origins:** state-changing requests from a foreign `Origin` get 403.
-- **Rate limits:** login per IP and per account; 10 password changes per 15 minutes; 120 sends and 60 label additions per minute per user per number; 3 active broadcasts per user, 5,000 recipients each; 8 live streams per user per inbox.
+- **Rate limits:** login per IP and per account; 10 password changes per 15 minutes; 120 sends and 60 label additions per minute per user per number; 3 active broadcasts per user, 5,000 recipients each; 8 live streams per user per inbox. The password, send and label limits use `windowLimiter` in `src/rate-limits.js`, an in-memory sliding window per key that also computes `Retry-After`. It is in memory because the backend is a single process.
 - **Sessions:** refresh-token rotation with replay detection, a 30-second grace for lost responses, sign-in takeover, and sessions ended on password change, ban, rename or admin-flag change.
 - **Regular users:** default deny on every inbox; see [WhatsApp numbers](#whatsapp-numbers-and-who-can-use-them).
 
@@ -526,7 +644,11 @@ Still open from the audit, all low: PERF-05 (Excel parsing on the event loop), P
 
 ## Verification and coverage
 
-**30 November 2026 (latest).** `npm test` passed all 78 tests. `tests/auto-replies.test.js` (new) checks the per-number automatic replies: at the store, that one number's intake does not adopt another realm's requirement for the same phone and that new requirements carry the right session, receiving phone and realm; and with the real server, a mock WAHA event socket and `BUSY_REPLIES_ENABLED=true`, that both numbers listen without being opened, that with only an Outsider signed in their number sends the holding reply (from itself) while the main number stays silent, and the reverse with only the Super Admin signed in. The AI intake itself was not run against a model for this change; `tests/away-intent.test.js` still covers its conversation logic with a fake model.
+**2 December 2026, later: projects, reminder tags and follow-ups (schema 15).** `npm test` passed all 79 tests; `tests/crm.test.js` grew to cover the new endpoints. The schema steps 8 to 15 were also applied to a copy of the local development database (then at schema 7): integrity and foreign-key checks passed, and the rebuilt triggers filed and restored a client's project. The screens were checked in Chrome on a throwaway stack (see the frontend document). Nothing was checked against the live server.
+
+**2 December 2026.** `npm test` passed all 79 tests (28 test files). Files not described elsewhere in this section: `tests/impersonation.test.js`, `tests/assignment-notices.test.js`, `tests/contact-aliases.test.js`, `tests/chat-list.test.js` and `tests/number-retirement.test.js`. Each is listed with its feature above. All of them run against a mock WAHA.
+
+**30 November 2026.** `npm test` passed all 78 tests. `tests/auto-replies.test.js` (new) checks the per-number automatic replies: at the store, that one number's intake does not adopt another realm's requirement for the same phone and that new requirements carry the right session, receiving phone and realm; and with the real server, a mock WAHA event socket and `BUSY_REPLIES_ENABLED=true`, that both numbers listen without being opened, that with only an Outsider signed in their number sends the holding reply (from itself) while the main number stays silent, and the reverse with only the Super Admin signed in. The AI intake itself was not run against a model for this change; `tests/away-intent.test.js` still covers its conversation logic with a fake model.
 
 **30 November 2026 (later the same day).** `npm test` passed all 76 tests. Added or extended since the 74-test run below:
 - `tests/crm.test.js`: client visibility per user and realm, stages, the summary, campaign codes, reminders and the bell. It also covers progress outliving the assignment: a number taken from a user and given back with the same clients restores each stage and campaign code, a client unassigned from one user and assigned to another carries them, two clients swapped between users in Assign Contacts keep their own, an assignment edited to another customer does not hand over the old one's progress, and reminders are untouched throughout.
@@ -586,30 +708,36 @@ A subsequent live check traced label and history HTTP 502 responses to an outdat
 
 ## Maintaining this document
 
-Update the affected sections alongside changes to backend behavior, permissions, configuration, storage, API contracts, and test coverage. The two newest sections, "Client progress and reminders" and "Tasks", are at the end of this file. Distinguish mock tests from live checks and keep credentials and message contents out of examples.
+Update the affected sections alongside changes to backend behavior, permissions, configuration, storage, API contracts, and test coverage. The two newest sections, "Client progress and reminders" and "Tasks", are at the end of this file. Impersonation follows "Outsiders and realms"; "When a number leaves" is under "WhatsApp numbers"; assignment notifications, personal customer names and the admin chat list come just before the API reference. When you add a schema version, add its row to the table under "SQLite storage" and update `SCHEMA_VERSION` there. Distinguish mock tests from live checks and keep credentials and message contents out of examples.
 
 ## Client progress and reminders (Dashboard, Kanban, Calendar)
 
-`backend/src/crm.js`, mounted at `/api/crm` (global routes, not per inbox). Schema version 10 (`crmSchema`).
+`backend/src/crm.js`, mounted at `/api/crm` (global routes, not per inbox). Schema versions 10 to 12 and 15.
 
-- A **client** is an assigned customer, a `campaign_contacts` row. It carries `stage` (`new`, `interested`, `closed`, `waste`; `new` by default) and `stage_at`. A client moved to another user from the chat list (`reassign`) keeps its stage. **Progress outlives the assignment.** When a client is unassigned (Assign Contacts, the chat's assignee menu) or the user loses the number (grant revoked, account deleted), the stage and campaign code are filed in `crm_progress` under the session, its phone and the customer, by database triggers, so every path is covered. A client never moved from New and under no code files nothing. While filed, the progress is invisible: it is on nobody's board and in no dashboard count. The next assignment of that customer on that number, to the same user or another, takes it back (a code only when it belongs to the new holder's realm). A client given to another user (the chat's assignee menu, or editing the user in Assign Contacts, as when two users' clients are swapped) carries its stage and code. Editing an assignment to a different customer replaces the row, so the old customer's progress is filed and not handed to the new one. Reminders are not touched by any of this: they stay with the user who wrote them. All of it is erased only when the number itself leaves Whatix or is paired to another phone (`campaigns.retire`, `crm.forgetNumber`), or changes realm (`realms.js`).
+- A **client** is an assigned customer, a `campaign_contacts` row. It carries `stage` (`new`, `interested`, `closed`, `waste`; `new` by default) and `stage_at`, and can be filed under one campaign code and one project. A client moved to another user from the chat list (`reassign`) keeps its stage, campaign and project. **Progress outlives the assignment.** When a client is unassigned (Assign Contacts, the chat's assignee menu) or the user loses the number (grant revoked, account deleted), the stage, campaign code and project are filed in `crm_progress` under the session, its phone and the customer, by database triggers, so every path is covered. A client never moved from New and under no code or project files nothing. While filed, the progress is invisible: it is on nobody's board and in no dashboard count. The next assignment of that customer on that number, to the same user or another, takes it back (a code only when it belongs to the new holder's realm). A client given to another user (the chat's assignee menu, or editing the user in Assign Contacts, as when two users' clients are swapped) carries its stage and code. Editing an assignment to a different customer replaces the row, so the old customer's progress is filed and not handed to the new one. Reminders are not touched by any of this: they stay with the user who wrote them. All of it is erased only when the number itself leaves Whatix or is paired to another phone (`campaigns.retire`, `crm.forgetNumber`), or changes realm (`realms.js`).
+- **Campaign codes and projects** are two lists admins keep for their realm (Add Campaign and Add Project tabs). They are built from one definition, `LISTS` in `crm.js`: a campaign has a `code` (up to 40 letters, digits, spaces or `. _ - / #`), a project a `name` (up to 60, also `& ( ) + , '`). Both are unique per realm whatever the case, take an optional description of up to 200 characters, and are erased with an Outsider's realm (`crm.removeRealm`). Removing one leaves its clients and reminders under none (`ON DELETE SET NULL`).
+- A **follow-up** (`crm_followups`) is one contact made with a client: `action` (`call`, `message`, `meeting`, `other`), an optional note of up to 500 characters, who logged it and when. Follow-ups are counted per client: per customer on one of our numbers (`session`, the `campaign_phone` it is paired to, and the customer's phone), whoever holds the client, so the count survives reassignment. Anyone who can see the client reads and logs them; each person removes only their own. They are erased with the number (retirement, realm change) and with an Outsider's realm. Each `/clients` row carries `followUps`, the count.
 - A **reminder** (`reminders` table) is one user's own sticky note for a date: `phone_number` (optional client), `client_details`, `action` (`call`, `message`, `other`), `note`, `due_date` (`YYYY-MM-DD`), `due_time` (`HH:MM`, optional), `done`, `seen`. When the client number is one of the user's own clients, `session` records that client's WhatsApp number, and the reminder is erased when that number leaves Whatix (`crm.forgetNumber`, called from the number-retirement `forget`). Reminders go with their account (`ON DELETE CASCADE`), so deleting an Outsider removes the realm's reminders too.
 - **Who sees what** (`viewer` in `server.js`): a regular user works with their own clients and reminders; `?user=` is ignored for them. An admin (Super Admin, Admin, Outsider, Sub-Admin) sees the people of their own realm that the Users tab shows them (so a Sub-Admin never sees the Outsider's, and no admin sees the Super Admin's), limited to clients on WhatsApp numbers they may open. `?user=ID` narrows to one person; an ID outside that set is 400. Nothing crosses realms: another realm's client or reminder answers 404.
 
 | Endpoint | Contract |
 |---|---|
-| `GET /api/crm/clients[?user=ID][&campaign=ID\|none]` | `{clients:[{id,phoneNumber,stage,stageAt,assignedAt,session,campaignPhone,userId,username,name,campaignId,campaignCode}],users?}`. `campaign` keeps the clients filed under that code (`none`: under no code). `users` (admins only) are the regular users for the filter. |
-| `GET /api/crm/summary[?user=ID][&campaign=ID\|none]` | `{totals:{total,new,interested,closed,waste},byUser:[{userId,username,name,...counts}],byNumber:[{session,phone,...counts}],users?}`, largest first. |
-| `PATCH /api/crm/clients/:id` | Body `{stage}` and/or `{campaignId}` (a campaign code of the caller's realm, or null for none). The client's own user, or an admin who may see it. Returns `{id,stage,stageAt,campaignId,campaignCode}`; 400 for an unknown stage, 422 for a code that does not exist in this realm, 404 when the client is not theirs. |
-| `GET /api/crm/campaigns` | `{campaigns:[{id,code,description,createdAt,createdBy,clients}]}`: the campaign codes of the caller's realm, for everyone in it. |
-| `POST /api/crm/campaigns` | Admins only. Body `{code,description?}`; the code is up to 40 letters, digits, spaces or `. _ - / #`, unique in the realm whatever the case (409). Returns the new code (201). |
-| `DELETE /api/crm/campaigns/:id` | Admins only. Removes the code; its clients stay and are under no campaign (`ON DELETE SET NULL`). 404 for another realm's code. |
-| `GET /api/crm/reminders?from=&to=[&user=ID]` | Reminders due in the range (at most 100 days), each with `mine`; `users` for admins (everyone they may see, admins included). |
-| `POST /api/crm/reminders`, `PATCH /api/crm/reminders/:id`, `DELETE /api/crm/reminders/:id` | The owner only (an admin reads other people's but cannot change them; 404). A reminder needs a `dueDate` and at least one of client number, client details or note. Changing the date or time, or reopening a done reminder, clears `seen` so it is announced again. |
+| `GET /api/crm/clients[?user=ID][&campaign=ID\|none][&project=ID\|none]` | `{clients:[{id,phoneNumber,stage,stageAt,assignedAt,session,campaignPhone,userId,username,name,campaignId,campaignCode,projectId,projectName,followUps}],users?}`. `campaign` and `project` keep the clients filed under that item (`none`: under none); 400 for anything else. `users` (admins only) are the regular users for the filter. |
+| `GET /api/crm/summary[?user=ID][&campaign=ID\|none][&project=ID\|none]` | `{totals:{total,new,interested,closed,waste},byUser:[{userId,username,name,...counts}],byNumber:[{session,phone,...counts}],users?}`, largest first. |
+| `PATCH /api/crm/clients/:id` | Body: any of `{stage}`, `{campaignId}`, `{projectId}` (an item of the caller's realm, or null for none). The client's own user, or an admin who may see it. Returns `{id,stage,stageAt,campaignId,campaignCode,projectId,projectName}`; 400 for an unknown stage or a malformed ID, 422 for an item that does not exist in this realm, 404 when the client is not theirs. |
+| `GET /api/crm/campaigns`, `GET /api/crm/projects` | `{campaigns:[{id,code,description,createdAt,createdBy,clients,reminders}]}` or `{projects:[{id,name,…same}]}`: the items of the caller's realm, for everyone in it. `clients` and `reminders` count what is filed under each. |
+| `POST /api/crm/campaigns`, `POST /api/crm/projects` | Admins only (403 otherwise). Body `{code,description?}` or `{name,description?}` (rules above; 400 when broken, 409 when taken). Returns the new item (201). |
+| `DELETE /api/crm/campaigns/:id`, `DELETE /api/crm/projects/:id` | Admins only. Removes the item; its clients and reminders stay, under none. 404 for another realm's item. |
+| `GET /api/crm/reminders?from=&to=[&user=ID][&project=ID\|none][&campaign=ID\|none]` | Reminders due in the range (at most 100 days), each with `mine`, `projectId`, `projectName`, `campaignId` and `campaignCode`; `project` and `campaign` filter by the reminder's own tags. `users` for admins (everyone they may see, admins included). |
+| `GET /api/crm/reminders/client?phone=digits` | The caller's own reminders about one client, whatever their date: open ones first, soonest first, at most 20 (the reminder window opened from a board card). |
+| `POST /api/crm/reminders`, `PATCH /api/crm/reminders/:id`, `DELETE /api/crm/reminders/:id` | The owner only (an admin reads other people's but cannot change them; 404). A reminder needs a `dueDate` and at least one of client number, client details or note. Optional `projectId` and `campaignId` tag it (an item of the caller's realm, or null; 422 when gone). Changing the date or time, or reopening a done reminder, clears `seen` so it is announced again. |
 | `GET /api/crm/reminders/due?at=YYYY-MM-DDTHH:MM` | The caller's own reminders that have come due on their own clock (`at` must be within 36 hours of the server's) and are neither done nor seen: what the notification bell shows. |
 | `POST /api/crm/reminders/:id/seen` | Marks it looked at (opened or dismissed in the bell). It stays on the calendar. |
+| `GET /api/crm/followups?session=&phone=` | The follow-ups with one client the caller can see: `{count, followUps:[{id,action,note,at,mine,by:{id,username,name}\|null}]}`, newest first, at most 200 (`count` is the full number). 404 when the caller cannot see that client. |
+| `POST /api/crm/followups` | Body `{session, phoneNumber, action, note?}`. Logs one and returns the same shape as GET (201). 400 for a bad action or a note over 500 characters, 404 as above. |
+| `DELETE /api/crm/followups/:id` | The person who logged it only (404 otherwise). 204. |
 
-Tests: `backend/tests/crm.test.js`.
+Tests: `backend/tests/crm.test.js` (projects, filters, reminder tags, the client-reminders list and follow-ups were added on 2 December 2026).
 
 ## Tasks
 
