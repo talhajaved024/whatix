@@ -1221,6 +1221,11 @@ async function currentNotices(username,userId){
       }
       const customers=grants.get(key);
       holds=row.type==='number.assigned'?!!customers:!!customers?.has(row.phoneNumber);
+      // A reminder notice holds while the reminder exists and is still about this customer.
+      if(holds && row.type==='reminder.shared'){
+        const saved=await crm.reminder(row.reminder?.id);
+        holds=!!saved && String(saved.phoneNumber)===row.phoneNumber;
+      }
     }
     (holds?kept:stale).push(row);
   }
@@ -1269,7 +1274,23 @@ async function recordViewer(req){
     .map(({id,name,username,isAdmin})=>({id,name,username,isAdmin}));
   return {id:req.userId,admin,realm,people,opens:session=>canOpen(actor,session)};
 }
-app.use('/api/crm',protectedRoute,crmRoutes({store:crm,viewer:recordViewer}));
+// An admin's reminder about a client is shared with the users that client is
+// assigned to (crm.js). Each of them is told who added, changed, completed or
+// reopened it; a removed one takes its notice back.
+async function reminderShared({req,change,reminder,users}){
+  const by=assigner(req);
+  for(const user of users){
+    if(change==='removed'){
+      const ids=await notices.aboutReminder(user.username,reminder.id);
+      if(ids.length)await notices.remove(user.username,ids);
+      continue;
+    }
+    await notices.add(user.username,{type:'reminder.shared',session:user.session,campaignPhone:user.campaignPhone,phoneNumber:reminder.phoneNumber,
+      reminder:{id:reminder.id,change,action:reminder.action,dueDate:reminder.dueDate,dueTime:reminder.dueTime??null,
+        note:String(reminder.note||reminder.clientDetails||'').slice(0,120)},by});
+  }
+}
+app.use('/api/crm',protectedRoute,crmRoutes({store:crm,viewer:recordViewer,onReminder:reminderShared}));
 app.use('/api/tasks',protectedRoute,taskRoutes({store:taskStore(db),viewer:recordViewer}));
 app.get('/api/my-campaigns',protectedRoute,async(req,res)=>{
   try{

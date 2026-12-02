@@ -10,20 +10,25 @@ import {randomUUID} from 'node:crypto';
 //   contact.assigned      a customer (phoneNumber)
 //   number.assigned       one of our WhatsApp numbers (the campaign itself)
 //   requirement.assigned  a Whatix AI requirement (requirementId, name, the customer's phoneNumber)
+//   reminder.shared       an admin added, changed, completed or reopened a reminder
+//                         about the user's client (phoneNumber, reminder:{id, change,
+//                         action, dueDate, dueTime, note}); one notice per reminder,
+//                         the latest change replacing the earlier one
 //
 // A notice about a customer (the first and last kind) has two lives:
 //   - in the bell, until the user dismisses it there (`hidden` from then on);
 //   - as the chat's "New" tag, until the user opens that customer's chat,
 //     which removes it for good (opened()).
-// A number.assigned notice is simply removed when dismissed.
+// A number.assigned or reminder.shared notice is simply removed when dismissed.
 //
 // Stored per username in app_records (namespace chosen by the caller) as a
 // JSON list, newest first, at most `max` per user. The same thing assigned
 // again replaces its earlier notice, so the list never repeats one subject.
 
 // What a notice is about; the browser uses the same rule (WaitingAlerts.jsx).
-export const noticeSubject=notice=>[notice.type,notice.session,notice.requirementId??notice.phoneNumber??''].join('|');
-const aboutCustomer=notice=>notice.type!=='number.assigned';
+export const noticeSubject=notice=>[notice.type,notice.session,notice.reminder?.id??notice.requirementId??notice.phoneNumber??''].join('|');
+// Notices that make a customer "New" (until their chat is opened).
+const aboutCustomer=notice=>notice.type==='contact.assigned' || notice.type==='requirement.assigned';
 
 export function assignmentNotices(store,{now=Date.now,max=300}={}){
   const lists=new Map();      // username -> notices, once read from the store
@@ -58,10 +63,10 @@ export function assignmentNotices(store,{now=Date.now,max=300}={}){
   }
   return {
     // by: {username, name, role} of the admin or super user who assigned it.
-    async add(username,{type='contact.assigned',session,campaignPhone,phoneNumber,requirementId,name,by}){
+    async add(username,{type='contact.assigned',session,campaignPhone,phoneNumber,requirementId,name,reminder,by}){
       await ensure(username);
       const notice={id:randomUUID(),type,session,campaignPhone:String(campaignPhone),
-        ...(phoneNumber===undefined?{}:{phoneNumber:String(phoneNumber)}),...(requirementId===undefined?{}:{requirementId}),...(name?{name:String(name)}:{}),
+        ...(phoneNumber===undefined?{}:{phoneNumber:String(phoneNumber)}),...(requirementId===undefined?{}:{requirementId}),...(name?{name:String(name)}:{}),...(reminder?{reminder}:{}),
         assignedBy:{username:by.username,name:by.name||by.username,role:by.role},at:now()};
       const subject=noticeSubject(notice);
       const rows=[notice,...lists.get(username).filter(row=>noticeSubject(row)!==subject)].slice(0,max);
@@ -90,6 +95,8 @@ export function assignmentNotices(store,{now=Date.now,max=300}={}){
       await ensure(username);
       return drop(username,row=>aboutCustomer(row) && row.session===session && row.phoneNumber===String(phoneNumber));
     },
+    // The ids of this user's notices about one reminder (to take them back when it goes).
+    async aboutReminder(username,reminderId){await ensure(username);return lists.get(username).filter(row=>row.reminder?.id===reminderId).map(row=>row.id);},
     // Notices that no longer hold (the assignment was changed or taken away).
     async remove(username,ids){
       await ensure(username);

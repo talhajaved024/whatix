@@ -15,6 +15,12 @@ import {Router} from 'express';
 //   loses the number, its stage, campaign and project are kept (crm_progress)
 //   and return when that client is assigned on that number again. Reminders stay too.
 //   Everything goes only when the number itself leaves Whatix.
+// - A reminder an admin writes about a client is shared with the regular users
+//   that client is assigned to: they see it on their calendar (read-only), get
+//   it in their bell when it comes due (each marks it seen for themselves,
+//   reminder_seen), and are told at once when the admin adds, changes, completes
+//   or deletes it (onReminder, the "assigned to you" notices). A regular user's
+//   own reminders stay private.
 // - A follow-up is one contact made with a client (a call, a message, a
 //   meeting), logged with a note. They are counted per client: per customer on
 //   one of our WhatsApp numbers, whoever holds it.
@@ -60,6 +66,12 @@ const reminderSelect=`SELECT r.ID AS id,r.user_id AS userId,u.USER_NAME AS usern
  LEFT JOIN crm_projects q ON q.ID=r.project_id AND q.realm=u.REALM
  LEFT JOIN crm_campaigns k ON k.ID=r.campaign_id AND k.realm=u.REALM`;
 const reminder=row=>row && {...row,done:!!row.done,seen:!!row.seen};
+// The same rows seen by a user they are shared with: `seen` is that user's own.
+// Shared: written by an admin of the user's realm (not the user) about one of the user's clients.
+const sharedSelect=reminderSelect.replace('r.done,r.seen,','r.done,(v.user_id IS NOT NULL) AS seen,')
+  +' LEFT JOIN reminder_seen v ON v.reminder_id=r.ID AND v.user_id=?';
+const sharedWhere=phones=>' WHERE u.IS_ADMIN=1 AND u.REALM=? AND r.user_id<>? AND r.phone_number IN ('+phones.map(()=>'?').join(',')+')';
+const dueWhere=` AND r.done=0 AND (r.due_date<? OR (r.due_date=? AND (r.due_time IS NULL OR r.due_time<=?)))`;
 const followUpSelect=`SELECT f.ID AS id,f.session,f.phone_number AS phoneNumber,f.action,f.note,f.created_at AS at,
  f.user_id AS userId,u.USER_NAME AS username,u.NAME AS name FROM crm_followups f LEFT JOIN users u ON u.ID=f.user_id`;
 
@@ -120,6 +132,16 @@ export function crmStore(db){
       project_id=?,campaign_id=?,done=?,seen=? WHERE ID=?`,
       [r.session,r.phoneNumber,r.clientDetails,r.action,r.note,r.dueDate,r.dueTime,r.projectId,r.campaignId,+r.done,+r.seen,id])),
     removeReminder:id=>db.use(s=>s.run('DELETE FROM reminders WHERE ID=?',[id])),
+    // Reminders shared with a user (see the top of this file). phones: the user's clients' numbers.
+    sharedReminders:(realm,userId,phones,from,to)=>db.use(async s=>!phones.length?[]:(await s.all(sharedSelect+sharedWhere(phones)+
+      ' AND r.due_date BETWEEN ? AND ?',[userId,realm,userId,...phones,from,to])).map(reminder)),
+    sharedReminder:(realm,userId,phones,id)=>db.use(async s=>!phones.length?null:reminder(await s.get(sharedSelect+sharedWhere(phones)+' AND r.ID=?',
+      [userId,realm,userId,...phones,id]))),
+    sharedDue:(realm,userId,phones,date,time)=>db.use(async s=>!phones.length?[]:(await s.all(sharedSelect+sharedWhere(phones)+dueWhere+
+      ' AND v.user_id IS NULL ORDER BY r.due_date DESC,r.due_time DESC,r.ID DESC LIMIT 50',[userId,realm,userId,...phones,date,date,time])).map(reminder)),
+    markSeenBy:(id,userId)=>db.use(s=>s.run('INSERT OR IGNORE INTO reminder_seen(reminder_id,user_id) VALUES(?,?)',[id,userId])),
+    // Moved or reopened: everyone it is shared with is told again when it comes due.
+    forgetSeen:id=>db.use(s=>s.run('DELETE FROM reminder_seen WHERE reminder_id=?',[id])),
     // Follow-ups with one client (a customer on one of our numbers), newest first.
     followUps:(realm,session,campaignPhone,phone)=>db.use(s=>s.all(followUpSelect+
       ' WHERE f.realm=? AND f.session=? AND f.campaign_phone=? AND f.phone_number=? ORDER BY f.created_at DESC,f.ID DESC LIMIT 200',
@@ -142,7 +164,11 @@ export function crmStore(db){
 
 // viewer(req) -> {id, admin, realm, people:[{id,name,username,isAdmin}], opens(session)}
 // people: for an admin, the accounts whose data they may see (themselves included).
-export function crmRoutes({store,viewer}){
+// onReminder({req, change, reminder, users}): an admin added, updated, completed,
+// reopened or removed a reminder about a client; users ([{userId, username,
+// session, campaignPhone}]) are the regular users that client is assigned to.
+// change: 'added' | 'updated' | 'done' | 'reopened' | 'removed'.
+export function crmRoutes({store,viewer,onReminder}){
   const router=Router();
   const run=fn=>async(req,res)=>{
     try{await fn(req,res,await viewer(req));}
@@ -250,18 +276,26 @@ export function crmRoutes({store,viewer}){
   }
 
   const shaped=(row,me)=>({...row,mine:row.userId===me.id});
+  const sharedRow=row=>({...row,mine:false,shared:true});
+  // A regular user's clients' numbers: what admins' reminders are shared with them by.
+  const myPhones=async me=>me.admin?[]:[...new Set((await store.clients(me.realm,[me.id])).map(c=>c.phoneNumber))];
+  const byDue=(a,b)=>a.dueDate.localeCompare(b.dueDate)||(a.dueTime??'99:99').localeCompare(b.dueTime??'99:99')||a.id-b.id;
   router.get('/reminders',run(async(req,res,me)=>{
     const {from,to}=req.query;
     if(!validDate(from) || !validDate(to) || from>to || Date.parse(to)-Date.parse(from)>100*86400000)throw fail(400,'Send from and to as dates at most 100 days apart.');
-    const rows=tagged(await store.reminders(chosen(req,me,me.people),from,to),req.query);
-    res.json({reminders:rows.map(row=>shaped(row,me)),
+    const own=(await store.reminders(chosen(req,me,me.people),from,to)).map(row=>shaped(row,me));
+    const shared=(await store.sharedReminders(me.realm,me.id,await myPhones(me),from,to)).map(sharedRow);
+    res.json({reminders:tagged([...own,...shared].sort(byDue),req.query),
       users:me.admin?me.people.map(({id,name,username})=>({id,name:name||username,username})):undefined});
   }));
   // ?at=YYYY-MM-DDTHH:MM, the user's own clock (within a day of the server's).
+  // The user's own reminders that came due, and those shared with them.
   router.get('/reminders/due',run(async(req,res,me)=>{
     const [date,time]=String(req.query.at??'').split('T');
     if(!validDate(date) || !validTime(time) || Math.abs(Date.parse(date+'T'+time+':00Z')-Date.now())>36*3600000)throw fail(400,'Send at as your local date and time.');
-    res.json({reminders:(await store.due(me.id,date,time)).map(row=>shaped(row,me))});
+    const own=(await store.due(me.id,date,time)).map(row=>shaped(row,me));
+    const shared=(await store.sharedDue(me.realm,me.id,await myPhones(me),date,time)).map(sharedRow);
+    res.json({reminders:[...own,...shared].sort((a,b)=>byDue(b,a)).slice(0,50)});
   }));
   // ?phone=digits: the caller's own reminders about one client, whatever their date
   // (the reminder window opened from a board card lists them).
@@ -296,7 +330,7 @@ export function crmRoutes({store,viewer}){
     if(!next.dueDate)throw fail(400,'Choose the date of the reminder.');
     if(next.phoneNumber===null && !next.clientDetails && !next.note)throw fail(400,'Add a client number, client details or a note.');
     // Moved to another day or time: it is announced again when that comes.
-    if(previous && (next.dueDate!==previous.dueDate || next.dueTime!==previous.dueTime || (previous.done && !next.done)))next.seen=false;
+    if(previous && (next.dueDate!==previous.dueDate || next.dueTime!==previous.dueTime || (previous.done && !next.done))){next.seen=false;next.reannounce=true;}
     return next;
   }
   async function own(req,me){
@@ -304,23 +338,55 @@ export function crmRoutes({store,viewer}){
     if(!row || row.userId!==me.id)throw fail(404,'This reminder no longer exists.');
     return row;
   }
+  // The regular users a client is assigned to, when an admin writes about it:
+  // one entry per user (their first client row with that number).
+  async function holders(me,phone){
+    if(!me.admin || !phone)return [];
+    const seen=new Map();
+    for(const c of await visible(me,staff(me).map(person=>person.id)))
+      if(c.phoneNumber===phone && c.userId!==me.id && !seen.has(c.userId))
+        seen.set(c.userId,{userId:c.userId,username:c.username,session:c.session,campaignPhone:c.campaignPhone});
+    return [...seen.values()];
+  }
+  // Telling them must never fail or undo the change itself. It is awaited, so
+  // once the answer arrives the notices are saved and on their way.
+  async function tell(req,change,reminder,users){
+    if(!users.length || !onReminder)return;
+    try{await onReminder({req,change,reminder,users});}catch{ /* the reminder is saved */ }
+  }
   router.post('/reminders',run(async(req,res,me)=>{
     const id=await store.addReminder(me.id,await fields(req.body,me));
-    res.status(201).json(shaped(await store.reminder(id),me));
+    const saved=await store.reminder(id);
+    await tell(req,'added',saved,await holders(me,saved.phoneNumber));
+    res.status(201).json(shaped(saved,me));
   }));
   router.patch('/reminders/:id',run(async(req,res,me)=>{
     const row=await own(req,me);
-    await store.updateReminder(row.id,await fields(req.body,me,row));
-    res.json(shaped(await store.reminder(row.id),me));
+    const next=await fields(req.body,me,row);
+    await store.updateReminder(row.id,next);
+    if(next.reannounce)await store.forgetSeen(row.id);
+    const saved=await store.reminder(row.id);
+    const before=await holders(me,row.phoneNumber),after=await holders(me,saved.phoneNumber);
+    // About another client now: the previous client's users are told it is gone.
+    await tell(req,'removed',saved,before.filter(user=>!after.some(other=>other.userId===user.userId)));
+    await tell(req,row.done!==saved.done?(saved.done?'done':'reopened'):'updated',saved,after);
+    res.json(shaped(saved,me));
   }));
   // Looked at in the bell: it stops being announced, and stays on the calendar.
+  // A reminder shared with this user is marked seen for them alone.
   router.post('/reminders/:id/seen',run(async(req,res,me)=>{
-    const row=await own(req,me);
-    await store.updateReminder(row.id,{...row,seen:true});
+    const id=rowId(req.params.id),row=id && await store.reminder(id);
+    if(row && row.userId===me.id){await store.updateReminder(row.id,{...row,seen:true});return res.sendStatus(204);}
+    const shared=id && await store.sharedReminder(me.realm,me.id,await myPhones(me),id);
+    if(!shared)throw fail(404,'This reminder no longer exists.');
+    await store.markSeenBy(shared.id,me.id);
     res.sendStatus(204);
   }));
   router.delete('/reminders/:id',run(async(req,res,me)=>{
-    await store.removeReminder((await own(req,me)).id);
+    const row=await own(req,me);
+    const users=await holders(me,row.phoneNumber);
+    await store.removeReminder(row.id);
+    await tell(req,'removed',row,users);
     res.sendStatus(204);
   }));
 

@@ -30,7 +30,7 @@ import { businessLabels, labelAudience, labelColor, labelRecipients } from "./bu
 import Dropdown from "./components/Dropdown.jsx";
 import AssignedList from "./components/AssignedList.jsx";
 import WaitingAlerts, {noticeSubject} from "./components/WaitingAlerts.jsx";
-import {openReminder, useDueReminders} from "./crm.js";
+import {announceReminders, openReminder, useDueReminders} from "./crm.js";
 import {openTask, useNewTasks} from "./tasks.js";
 const ManageLabels = lazyComponent(() => import("./components/ManageLabels.jsx"));
 import { lazyComponent } from "./lazy.js";
@@ -266,6 +266,8 @@ function Delivery({item, acknowledgments, active}) {
 // `nav` (super users' tabs) sits in the mast; while `panel` is shown the chat stays mounted but hidden, so drafts,
 // history and the live stream (which carries session-ended) survive switching tabs.
 
+// Notices that make a customer "New" until their chat is opened (the server's rule).
+const aboutCustomer = item => item.type === "contact.assigned" || item.type === "requirement.assigned";
 export default function App({onLogout,nav,panel,role,username,fullName,onShowChat,teamChat,onSendingChange,account}) {
   const [calls, dispatchCall] = useIncomingCalls();
   // Clients who got a holding reply and are still waiting (newest first).
@@ -279,7 +281,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const dismissAssignment = useCallback(target => {
     const ids = Array.isArray(target) ? target : [target];
     if (!ids.length) return;
-    setAssignments(previous => previous.flatMap(item => !ids.includes(item.id) ? [item] : item.type === "number.assigned" ? [] : [{...item,hidden:true}]));
+    setAssignments(previous => previous.flatMap(item => !ids.includes(item.id) ? [item] : aboutCustomer(item) ? [{...item,hidden:true}] : []));
     const request = ids.length === 1 ? authorizedFetch("/api/assignment-notices/" + encodeURIComponent(ids[0]), {method:"DELETE"})
       : authorizedFetch("/api/assignment-notices", {method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids})});
     request.catch(() => {});
@@ -475,13 +477,21 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     });
     // Each new connection starts with the full list, so reconnects and other tabs stay in sync.
     stream.addEventListener("assignment.snapshot", event => {
-      try { const rows = JSON.parse(event.data); if (Array.isArray(rows)) setAssignments(rows); } catch { /* malformed: keep the current list */ }
+      try {
+        const rows = JSON.parse(event.data);
+        if (!Array.isArray(rows)) return;
+        setAssignments(rows);
+        // Reminders shared with this user may have changed while the stream was away.
+        if (rows.some(row => row.type === "reminder.shared")) announceReminders();
+      } catch { /* malformed: keep the current list */ }
     });
     stream.addEventListener("assignment.added", event => {
       try {
         const notice = JSON.parse(event.data);
         // The same thing assigned again replaces its earlier notice, as on the server.
         setAssignments(previous => [notice, ...previous.filter(item => item.id !== notice.id && noticeSubject(item) !== noticeSubject(notice))]);
+        // A reminder shared with this user: the bell's due list and the Calendar reread at once.
+        if (notice.type === "reminder.shared") announceReminders();
       } catch { /* malformed */ }
     });
     // Dismissed in the bell (here or in another tab): out of the bell, still "New" on the chat.
@@ -715,13 +725,13 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   // Assignments still to show in the bell, and the customers of this WhatsApp
   // number whose chat the user has not opened since they were assigned ("New").
   const bellAssignments = useMemo(() => assignments.filter(item => !item.hidden), [assignments]);
-  const newCustomers = useMemo(() => new Set(assignments.filter(item => item.type !== "number.assigned" && item.session === SESSION)
+  const newCustomers = useMemo(() => new Set(assignments.filter(item => aboutCustomer(item) && item.session === SESSION)
     .map(item => item.phoneNumber)), [assignments]);
   // Opening a newly assigned customer's chat (from the list, the bell or
   // anywhere else) ends its "New" tag, here and on the user's other devices.
   useEffect(() => {
     if (panel || !newCustomers.has(activeKey)) return;
-    setAssignments(previous => previous.filter(item => !(item.type !== "number.assigned" && item.session === SESSION && item.phoneNumber === activeKey)));
+    setAssignments(previous => previous.filter(item => !(aboutCustomer(item) && item.session === SESSION && item.phoneNumber === activeKey)));
     authorizedFetch("/api/assignment-notices/opened", {method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({session:SESSION,phoneNumber:activeKey})}).catch(() => {});
   }, [activeKey,newCustomers,panel]);
@@ -941,8 +951,10 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       reminderAlerts={reminders.alerts} onDismissReminder={reminders.dismiss} onOpenReminder={reminder => { reminders.dismiss(reminder.id); openReminder(reminder); }}
       onOpenAssignment={notice => {
         dismissAssignment(notice.id);
+        // A reminder about one of this user's clients: the Calendar opens on it.
+        if (notice.type === "reminder.shared") openReminder({id:notice.reminder.id,dueDate:notice.reminder.dueDate});
         // A WhatsApp number given to this user: open that number's inbox.
-        if (notice.type === "number.assigned") { if (notice.session !== SESSION) openInbox(notice.session); onShowChat?.(); }
+        else if (notice.type === "number.assigned") { if (notice.session !== SESSION) openInbox(notice.session); onShowChat?.(); }
         // A customer (or a requirement's customer), possibly on another of this user's numbers.
         else if (notice.session === SESSION) { onShowChat?.(); openChat(notice.phoneNumber); }
         else { openChatIn(notice.session, notice.phoneNumber); onShowChat?.(); }

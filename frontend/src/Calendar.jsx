@@ -4,7 +4,7 @@ import Icon from './components/Icon.jsx';
 import ReminderDialog,{blankReminder,reminderDraft} from './components/ReminderDialog.jsx';
 import StageSwitch from './components/StageSwitch.jsx';
 import {authorizedFetch} from './auth.js';
-import {ACTIONS,actionLabel,announceReminders,clientFor,crmApi,filterLabel,filterOptions,fromDate,localDate,useCrmLists,userOptions} from './crm.js';
+import {ACTIONS,REMINDERS_CHANGED,actionLabel,announceReminders,clientFor,crmApi,filterLabel,filterOptions,fromDate,localDate,useCrmLists,userOptions} from './crm.js';
 import './crm.css';
 
 // Calendar: one month at a time, with each user's reminders as sticky notes on
@@ -64,7 +64,9 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   useEffect(()=>{
     load();
     const poll=setInterval(()=>{if(document.visibilityState==='visible')load();},60000);
-    return ()=>clearInterval(poll);
+    // A reminder was added or changed (here, on the Board, or by an admin about this user's client).
+    window.addEventListener(REMINDERS_CHANGED,load);
+    return ()=>{clearInterval(poll);window.removeEventListener(REMINDERS_CHANGED,load);};
   },[load]);
   // The clients this person may see: offered in the reminder form, and matched to
   // notes for their board stage and follow-ups. Reread every minute, whenever the
@@ -220,7 +222,7 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
             {r.note&&<p>{r.note}</p>}
             {client&&<div className="crm-note-stage"><small>Board{client.stage==='new'?' · New':''}</small>
               <StageSwitch compact stage={client.stage} busy={staging===client.id} onChange={next=>moveStage(client,next)} label={'Board stage of +'+r.phoneNumber}/></div>}
-            {!r.mine&&<small className="crm-note-owner"><Icon name="person" size={12}/>{r.name||r.username}</small>}
+            {!r.mine&&<small className="crm-note-owner"><Icon name="person" size={12}/>{r.shared?'From ':''}{r.name||r.username}{r.shared?' · shared with you':''}</small>}
             <footer>
               {r.mine?<label className="crm-done"><input type="checkbox" checked={r.done} onChange={e=>patch(r,{done:e.target.checked})}/><span className="crm-check" aria-hidden="true"><Icon name="check" size={13}/></span>Done</label>:<span className="crm-done">{r.done?'Done':'Open'}</span>}
               <span className="row-actions">

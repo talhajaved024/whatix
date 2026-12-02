@@ -18,10 +18,12 @@ function ago(since, now) {
 // Assignments: what an admin or the super user assigned to this user (a
 // customer, one of our WhatsApp numbers, a Whatix AI requirement), kept by the
 // server until the user opens or dismisses it. Opening one opens that
-// customer's chat (or that number's inbox).
+// customer's chat (or that number's inbox). A reminder an admin added, changed,
+// completed or reopened about one of this user's clients is told the same way;
+// opening it opens the Calendar on that reminder.
 const roles = {super_user:"Super Admin", admin:"Admin"};
 // What a notice is about; the same rule as the server (assignment-notices.js).
-export const noticeSubject = notice => [notice.type, notice.session, notice.requirementId ?? notice.phoneNumber ?? ""].join("|");
+export const noticeSubject = notice => [notice.type, notice.session, notice.reminder?.id ?? notice.requirementId ?? notice.phoneNumber ?? ""].join("|");
 // Customers assigned in one go (same admin, same WhatsApp number, each within
 // two minutes of the next) are one entry: "assigned 30 customers to you". It
 // opens to show the numbers, and its Dismiss clears them together.
@@ -36,6 +38,10 @@ function groupAssignments(notices) {
   }
   return groups;
 }
+// A reminder notice: what was done to it, and what and when it is.
+const reminderChanges = {added:"added a reminder", updated:"updated a reminder", done:"completed a reminder", reopened:"reopened a reminder"};
+const sharedWhen = r => [{call:"Call", message:"Message", other:"Other"}[r.action] || "Reminder",
+  new Date(r.dueDate + "T" + (r.dueTime || "00:00")).toLocaleDateString([], {weekday:"short", day:"numeric", month:"short"}) + (r.dueTime ? ", " + r.dueTime : "")].join(" · ");
 const By = ({notice}) => <><strong>{notice.assignedBy.name}</strong>{roles[notice.assignedBy.role] && <em className="waiting-role">{roles[notice.assignedBy.role]}</em>}</>;
 // The sentence for one notice, as text (screen readers) or with emphasis.
 function describe(notice, plain = false) {
@@ -43,10 +49,12 @@ function describe(notice, plain = false) {
   const customer = plain ? "+" + notice.phoneNumber : <strong><ContactHighlight id={notice.phoneNumber}>+{notice.phoneNumber}</ContactHighlight></strong>;
   if (notice.type === "number.assigned") return <> assigned WhatsApp number {strong("+" + notice.campaignPhone)} to you.</>;
   if (notice.type === "requirement.assigned") return <> assigned you a requirement: {strong(notice.name || "Customer")} · {customer}.</>;
+  if (notice.type === "reminder.shared") return <> {reminderChanges[notice.reminder.change] || "updated a reminder"} for {customer} · {sharedWhen(notice.reminder)}{notice.reminder.note ? <> · <em className="waiting-note">{notice.reminder.note.slice(0, 60)}</em></> : null}</>;
   return <> assigned {customer} to you.</>;
 }
 const plainText = notice => notice.assignedBy.name + (notice.type === "number.assigned" ? " assigned WhatsApp number +" + notice.campaignPhone + " to you."
   : notice.type === "requirement.assigned" ? " assigned you a requirement: " + (notice.name || "Customer") + ", +" + notice.phoneNumber + "."
+  : notice.type === "reminder.shared" ? " " + (reminderChanges[notice.reminder.change] || "updated a reminder") + " for +" + notice.phoneNumber + ", " + sharedWhen(notice.reminder) + "."
   : " assigned +" + notice.phoneNumber + " to you.");
 // Reminders: this user's own calendar reminders whose date has come. Opening
 // one opens the Calendar tab on that note; either way it stops being announced.
@@ -110,7 +118,7 @@ export default function WaitingAlerts({ alerts, onOpen, onDismiss, reminderAlert
           <button type="button" className="waiting-item" onClick={() => { setOpen(false); onOpenReminder?.(reminder); }}>
             <span><strong>{reminderActions[reminder.action] || "Reminder"}{reminder.phoneNumber ? " +" + reminder.phoneNumber : ""}</strong>
               {(reminder.note || reminder.clientDetails) && <> · {(reminder.note || reminder.clientDetails).slice(0, 80)}</>}</span>
-            <time dateTime={reminder.dueDate}>Reminder · {reminderWhen(reminder)}</time>
+            <time dateTime={reminder.dueDate}>Reminder · {reminderWhen(reminder)}{reminder.shared ? " · from " + (reminder.name || reminder.username) : ""}</time>
           </button>
           <button type="button" className="waiting-dismiss" aria-label={"Dismiss: " + reminderText(reminder)} onClick={() => onDismissReminder?.(reminder.id)}>
             <Icon name="close" />

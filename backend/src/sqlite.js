@@ -281,7 +281,17 @@ CREATE TRIGGER crm_restore_contact AFTER INSERT ON campaign_contacts BEGIN
   AND campaign_phone=(SELECT campaign_phone FROM campaign_grants WHERE ID=NEW.grant_id);
 END;
 `;
-export const SCHEMA_VERSION=15;
+// Schema version 16: reminders shared with the client's users (crm.js). A
+// reminder an admin writes about a client is shared with the regular users that
+// client is assigned to; each of them marks it seen for themselves (the bell),
+// so reminder_seen holds who has looked at a reminder that is not their own.
+export const reminderSharingSchema=`
+CREATE TABLE reminder_seen(reminder_id INTEGER NOT NULL REFERENCES reminders(ID) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,PRIMARY KEY(reminder_id,user_id)) WITHOUT ROWID;
+CREATE INDEX reminder_seen_user ON reminder_seen(user_id);
+CREATE INDEX reminders_phone ON reminders(phone_number);
+`;
+export const SCHEMA_VERSION=16;
 
 export function records(db,namespace){
   return {

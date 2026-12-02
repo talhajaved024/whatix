@@ -1010,6 +1010,7 @@ body{overflow-x:clip}
 :root[data-perf=lite] .list-loader-row :is(i,b){animation:none}
 /* Who assigned a customer, in the bell (components/WaitingAlerts.jsx). */
 .waiting-role{margin:0 2px 0 6px;padding:1px 7px;font-size:11px;font-weight:700;font-style:normal;letter-spacing:.03em;color:#174d3d;background:#d3f0de;border-radius:999px;vertical-align:1px}
+.waiting-note{font-style:normal;color:#52675e}
 /* A grouped entry in the bell ("assigned 30 customers to you") and its opened-out numbers. */
 .waiting-panel li.waiting-group{flex-direction:column;align-items:stretch;gap:0}
 .waiting-group-head{display:flex;align-items:stretch;gap:4px}
