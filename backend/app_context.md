@@ -137,6 +137,8 @@ Everything below follows from that rule: an admin's number lists, inbox routes, 
 
 Profiles carry `realm` and `isOutsider`. `GET /api/admin/users/:id` adds the same extra fields for the super user.
 
+**Isolation is tested end to end** in `tests/realm-isolation.test.js` (2 December 2026). It sets up three realms side by side (home and two Outsiders, one with a Sub-Admin), with the same customer phone, project name and campaign code in each. Every role of every realm then tries every area against the other two: numbers, inboxes and the chat list, CRM clients, summary, projects, campaigns, reminders, follow-ups, tasks, requirements, grants and directories. It also checks the Super Admin's supervision: he manages the Outsider's own account and sees their people in the Outsiders list, but cannot change those people. Impersonating an Outsider stays inside their realm, is logged, and leaves their own session untouched. Nobody else can impersonate or read the log.
+
 **Things to know.**
 - **Moving a number between realms** removes the grants (and their assigned customers) and admin allotments of everyone outside the new realm. Requirements stay with the realm that entered them.
 - **A number that returns to the super user** is his alone until he allots it to an admin.
@@ -162,6 +164,7 @@ Added 1 December 2026. The super user can open any other account, in any realm (
 - **Hidden from the active-users list** and excluded from chat coverage and automatic replies: it is the super user watching, not that account signing in.
 - **Team chat is off** in the impersonation tab. Its WebSocket can only authenticate by cookie, which would be the super user.
 - **Assignments made while impersonating** show the real target as the assigner in notifications (`assigner()` in `server.js`), never the sentinel key.
+- **"Own account" checks use `accountName(actor)`**, the impersonated username, never the session key. On 2 December 2026 two checks compared with the key. In a tab impersonating an Outsider, the Outsider's own account was missing from their directory and profile (`hiddenOwner`). The tab could also edit, ban or delete that Outsider's own account, which the Outsider cannot do themselves, and deleting an Outsider erases their realm (`canManageAccount`). Both are fixed, and `tests/realm-isolation.test.js` covers them. Any new "is this the caller's own account?" rule must use `accountName`.
 - **Known open issue:** the tab's live SSE stream (`/api/incoming-text`) authenticates with the super user's cookie, because `EventSource` cannot send a bearer header.
 
 **The log.** `GET /api/admin/impersonation-log?page=N` (super user only) returns `{log, page, pages, total}`, 50 rows per page, newest first. There is no route that edits or deletes rows.
@@ -643,6 +646,8 @@ Changes from 28 November 2026 that cut repeated work without changing what users
 Still open from the audit, all low: PERF-05 (Excel parsing on the event loop), PERF-06 (broadcast state rewrites), PERF-07 (remaining N+1 lookups) and PERF-08 (unbounded responder maps; the AI responders are off).
 
 ## Verification and coverage
+
+**2 December 2026, realm isolation.** `npm test` passed all 80 tests, including the new `tests/realm-isolation.test.js`. Before the `accountName` fix it failed on the two impersonation checks described under Impersonation (verified by running it against the old code).
 
 **2 December 2026, later: projects, reminder tags and follow-ups (schema 15).** `npm test` passed all 79 tests; `tests/crm.test.js` grew to cover the new endpoints. The schema steps 8 to 15 were also applied to a copy of the local development database (then at schema 7): integrity and foreign-key checks passed, and the rebuilt triggers filed and restored a client's project. The screens were checked in Chrome on a throwaway stack (see the frontend document). Nothing was checked against the live server.
 

@@ -678,6 +678,11 @@ function userProfile(account){
   return {...account,isSuperUser:account.username===USERNAME,isOutsider:account.realm!==HOME && account.realm===account.id,
     sessionId:currentSession(account.username)?.listId??null};
 }
+// The username an actor acts as: for an impersonation session (key "imp <uuid>")
+// the impersonated account's, otherwise the session key itself. Every "is this
+// the caller's own account?" check must compare with this, never with the key,
+// or an impersonation tab would not recognise the target's own account.
+const accountName=actor=>sessions.get(actor)?.realName||actor;
 // An account exists for the people of its own realm, and for the Super Admin.
 // The Super Admin's own account is shown to the Super Admin only.
 function visibleAccount(actor,account){
@@ -688,7 +693,7 @@ function visibleAccount(actor,account){
 // An Outsider heads their realm the way the Super Admin heads his: their own
 // account is shown to themselves and the Super Admin, not to the Sub-Admins and
 // users they created.
-const hiddenOwner=(actor,account)=>account.realm!==HOME && account.realm===account.id && account.username!==actor && roleOf(actor)!=='super_user';
+const hiddenOwner=(actor,account)=>account.realm!==HOME && account.realm===account.id && account.username!==accountName(actor) && roleOf(actor)!=='super_user';
 // Changes to an account of another realm are answered as if it did not exist.
 const reachable=(actor,account)=>!!account && (roleOf(actor)==='super_user' || account.realm===realmOf(actor));
 // What the owner of a realm is told about its accounts: the WhatsApp numbers
@@ -988,7 +993,7 @@ function canManageAccount(actor,target){
   // realm. target: an account, or a live session (which carries userId).
   const realm=target.realm??HOME,sameRealm=realm===realmOf(actor);
   const headsRealm=realm!==HOME && realm===(target.id??target.userId);
-  return actor!==target.username && target.username!==USERNAME &&
+  return accountName(actor)!==target.username && target.username!==USERNAME &&
     (role==='super_user'?realm===HOME || headsRealm:role==='admin' && sameRealm && (!target.isAdmin || isOwner(actor)));
 }
 app.post('/api/admin/users/:id/ban',protectedRoute,adminAccess,async(req,res)=>{
