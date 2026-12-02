@@ -10,16 +10,19 @@ import {FOLLOW_UPS,ago,crmApi,followUpLabel} from '../crm.js';
 const SHOWN=3,PIPS=12;
 const when=iso=>new Date(iso).toLocaleString([],{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 // onChange(count): told only after this person logs or removes one (the parent
-// may then reload what shows the count), never on an ordinary load. It is read
-// through a ref, so a parent passing a new function on every render does not
-// make this reload: the list is fetched again only when the client changes.
-export default function FollowUps({client,onChange}){
+// may then reload what shows the count), never on an ordinary load.
+// onLogged(note): told what happened in a follow-up just logged (the reminder
+// window copies it into the reminder's note). What happened is required.
+// Both are read through refs, so a parent passing new functions on every render
+// does not make this reload: the list is fetched again only when the client changes.
+export default function FollowUps({client,onChange,onLogged}){
   const [data,setData]=useState(null);const[error,setError]=useState('');
   const [adding,setAdding]=useState(false);const[action,setAction]=useState('call');const[note,setNote]=useState('');
   const [saving,setSaving]=useState(false);const[all,setAll]=useState(false);const[bump,setBump]=useState(0);
   const input=useRef(null);
-  const changed=useRef(onChange);
-  useEffect(()=>{changed.current=onChange;},[onChange]);
+  const changed=useRef(onChange),logged=useRef(onLogged);
+  useEffect(()=>{changed.current=onChange;logged.current=onLogged;},[onChange,onLogged]);
+  const [missing,setMissing]=useState(false);
   const query='?session='+encodeURIComponent(client.session)+'&phone='+client.phoneNumber;
   useEffect(()=>{
     let live=true;
@@ -31,10 +34,13 @@ export default function FollowUps({client,onChange}){
   useEffect(()=>{if(adding)input.current?.focus();},[adding]);
   async function log(){
     if(saving)return;
+    const info=note.trim();
+    if(!info){setMissing(true);input.current?.focus();return;}
     setSaving(true);setError('');
     try{
-      take(await crmApi('/followups',{method:'POST',body:{session:client.session,phoneNumber:client.phoneNumber,action,note}}));
+      take(await crmApi('/followups',{method:'POST',body:{session:client.session,phoneNumber:client.phoneNumber,action,note:info}}));
       setNote('');setAdding(false);setBump(n=>n+1);
+      logged.current?.(info);
     }catch(err){setError(err.message);}
     finally{setSaving(false);}
   }
@@ -66,11 +72,13 @@ export default function FollowUps({client,onChange}){
           <i aria-hidden="true"/>{item.label}</button>)}
       </div>
       <div className="crm-fu-line">
-        <input ref={input} type="text" maxLength={500} value={note} placeholder="What happened? (optional)" aria-label="Follow-up note"
-          onChange={e=>setNote(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();log();}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setAdding(false);}}}/>
+        <input ref={input} type="text" maxLength={500} value={note} placeholder="What happened? (required)" aria-label="What happened in this follow-up"
+          required aria-invalid={missing||undefined} aria-describedby="crm-fu-hint" className={missing?'missing':undefined}
+          onChange={e=>{setNote(e.target.value);if(e.target.value.trim())setMissing(false);}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();log();}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setAdding(false);}}}/>
         <button type="button" className="crm-fu-save" disabled={saving} onClick={log}>{saving?'Saving…':'Log'}</button>
-        <button type="button" className="crm-fu-cancel" disabled={saving} aria-label="Cancel" onClick={()=>setAdding(false)}><Icon name="close" size={14}/></button>
+        <button type="button" className="crm-fu-cancel" disabled={saving} aria-label="Cancel" onClick={()=>{setAdding(false);setMissing(false);}}><Icon name="close" size={14}/></button>
       </div>
+      <small id="crm-fu-hint" className={'crm-fu-hint'+(missing?' missing':'')}>{missing?'Write what happened before logging it.':'What you write here also becomes the reminder’s note.'}</small>
     </div>}
     {error&&<p className="crm-fu-error" role="alert">{error}</p>}
     {items.length>0&&<ol className="crm-fu-list">

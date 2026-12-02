@@ -3,7 +3,7 @@ import Dropdown from './Dropdown.jsx';
 import FollowUps from './FollowUps.jsx';
 import Icon from './Icon.jsx';
 import StageSwitch from './StageSwitch.jsx';
-import {ACTIONS,actionLabel,clientFor,crmApi,fromDate,pickOptions,stageOf} from '../crm.js';
+import {ACTIONS,actionLabel,announceReminders,clientFor,crmApi,fromDate,pickOptions,stageOf} from '../crm.js';
 
 // The reminder window, shared by the Calendar and the Board. Besides the sticky
 // note itself (what to do, which client, details, note, date and time) it holds:
@@ -67,14 +67,29 @@ export default function ReminderDialog({draft,clients:given,aliases={},admin,lis
     catch(err){setStage(before);setError(err.message);}
     finally{setStaging(false);}
   }
+  // A follow-up just logged: what happened becomes the reminder's note, so the
+  // bell shows the latest follow-up. A saved reminder gets it at once (its note
+  // alone, so the client's users are told); a new one carries it when added.
+  // The note can still be edited afterwards; that never changes the follow-up.
+  const [noteFromFollowUp,setNoteFromFollowUp]=useState('');
+  async function followUpLogged(info){
+    setForm(f=>({...f,note:info}));
+    if(!form.id){setNoteFromFollowUp('Filled in from the follow-up. It is saved when you add the reminder.');return;}
+    setNoteFromFollowUp('Saving the follow-up as the reminder’s note…');
+    try{
+      await crmApi('/reminders/'+form.id,{method:'PATCH',body:{note:info}});
+      setNoteFromFollowUp('Saved from the follow-up. The notification now shows it.');
+      announceReminders();
+    }catch(err){setNoteFromFollowUp('');setError(err.message);}
+  }
   // From a board card: this user's reminders about the client, to open instead of a new one.
   const [others,setOthers]=useState(null);
   useEffect(()=>{
     if(!draft.fromBoard||!draft.phoneNumber)return;
     crmApi('/reminders/client?phone='+draft.phoneNumber).then(body=>setOthers(body.reminders.filter(r=>r.mine))).catch(()=>setOthers([]));
   },[draft.fromBoard,draft.phoneNumber]);
-  const openOther=r=>{setForm({...reminderDraft(r),fromBoard:true,clientId:draft.clientId});setError('');};
-  const startNew=()=>{setForm({...draft,id:undefined});setError('');};
+  const openOther=r=>{setForm({...reminderDraft(r),fromBoard:true,clientId:draft.clientId});setError('');setNoteFromFollowUp('');};
+  const startNew=()=>{setForm({...draft,id:undefined});setError('');setNoteFromFollowUp('');};
 
   async function save(event){
     event.preventDefault();
@@ -118,7 +133,7 @@ export default function ReminderDialog({draft,clients:given,aliases={},admin,lis
             <StageSwitch stage={stage} busy={staging} onChange={moveStage} label={'Board stage of +'+client.phoneNumber}/>
           </div>
           {stageNote&&<small className="crm-stage-note" role="status"><Icon name="check" size={12}/>{stageNote}</small>}
-          <FollowUps client={client} onChange={()=>onClientChanged?.()}/>
+          <FollowUps client={client} onChange={()=>onClientChanged?.()} onLogged={followUpLogged}/>
         </div>}
         <div className="crm-tags-pick">
           <div className="crm-field"><span><Icon name="folder" size={13}/>Project</span>
@@ -129,7 +144,9 @@ export default function ReminderDialog({draft,clients:given,aliases={},admin,lis
               onChange={value=>edit('campaignId',value)} placeholder="No campaign"/></div>
         </div>
         <label>Client details<textarea rows={2} maxLength={500} value={form.clientDetails} placeholder="Name, what they want, where things stand" onChange={e=>edit('clientDetails',e.target.value)}/></label>
-        <label>Note<textarea rows={3} maxLength={1000} value={form.note} placeholder="What to say or check" onChange={e=>edit('note',e.target.value)}/></label>
+        <label>Note<textarea rows={3} maxLength={1000} value={form.note} placeholder="What to say or check" className={noteFromFollowUp?'from-follow-up':undefined}
+          onChange={e=>{edit('note',e.target.value);setNoteFromFollowUp('');}}/>
+          {noteFromFollowUp&&<small className="crm-note-sync" role="status"><Icon name="check" size={12}/>{noteFromFollowUp}</small>}</label>
         <div className="crm-when">
           <label>Date<input type="date" required value={form.dueDate} onChange={e=>edit('dueDate',e.target.value)}/></label>
           <label><span>Time <small>(optional)</small></span><input type="time" value={form.dueTime} onChange={e=>edit('dueTime',e.target.value)}/></label>

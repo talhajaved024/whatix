@@ -240,7 +240,9 @@ test('client stages and reminders stay with their user and realm', {timeout:6000
   const client2={session:'realm-main',phoneNumber:923000000002};
   const first=(await followUp(aliS,{...client2,action:'call',note:'Talked about the price'})).body;
   assert.deepEqual([first.count,first.followUps[0].mine,first.followUps[0].by.username,first.followUps[0].note],[1,true,'ali','Talked about the price']);
-  assert.equal((await followUp(boss,{...client2,action:'meeting'})).body.count,2);                       // an admin of the realm sees ali's client
+  assert.equal((await followUp(boss,{...client2,action:'meeting',note:'Visited the site'})).body.count,2);   // an admin of the realm sees ali's client
+  assert.equal((await followUp(aliS,{...client2,action:'call'})).status,400);                           // what happened is required
+  assert.equal((await followUp(aliS,{...client2,action:'call',note:'   '})).status,400);
   assert.equal((await followUp(beaS,{...client2,action:'call'})).status,404);                          // not bea's client
   assert.equal((await followUp(outsider,{...client2,action:'call'})).status,404);                      // another realm
   assert.equal((await followUp(aliS,{...client2,action:'visit'})).status,400);

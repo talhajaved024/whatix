@@ -159,7 +159,7 @@ test('realms share features, never numbers, people or records', {timeout:90000},
   assert.equal((await call(outA,'GET','/admin/users/'+outBRow.id)).status,404,'one Outsider cannot see another');
   assert.equal((await call(outA,'GET','/admin/users/'+hadminRow.id)).status,404,'an Outsider cannot see the home realm');
   // The same customer has a separate follow-up trail in each realm.
-  await ok(auser,'POST','/crm/followups',{session:'a-one',phoneNumber:customer,action:'meeting'});
+  await ok(auser,'POST','/crm/followups',{session:'a-one',phoneNumber:customer,action:'meeting',note:'Met at the site'});
   assert.deepEqual([(await ok(huser,'GET','/crm/followups?session=realm-main&phone='+customer)).count,(await ok(auser,'GET','/crm/followups?session=a-one&phone='+customer)).count,
     (await ok(buser,'GET','/crm/followups?session=b-one&phone='+customer)).count],[1,2,1]);
 

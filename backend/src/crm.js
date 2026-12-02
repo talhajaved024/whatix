@@ -22,7 +22,7 @@ import {Router} from 'express';
 //   or deletes it (onReminder, the "assigned to you" notices). A regular user's
 //   own reminders stay private.
 // - A follow-up is one contact made with a client (a call, a message, a
-//   meeting), logged with a note. They are counted per client: per customer on
+//   meeting), logged with a note saying what happened (required). They are counted per client: per customer on
 //   one of our WhatsApp numbers, whoever holds it.
 // Tables: campaign_contacts.stage/stage_at/crm_campaign_id/crm_project_id,
 // reminders, crm_campaigns, crm_projects, crm_progress, crm_followups
@@ -416,7 +416,10 @@ export function crmRoutes({store,viewer,onReminder}){
     const body=req.body??{};
     const client=await clientOf(me,body.session,body.phoneNumber);
     if(!FOLLOW_UPS.includes(body.action))throw fail(400,'Choose Call, Message, Meeting or Other.');
-    const note=body.note===undefined?'':body.note;
+    // What happened is required: it is the follow-up's record, and the reminder
+    // window copies it into the reminder's note (the bell shows that note).
+    if(typeof body.note!=='string' || !body.note.trim())throw fail(400,'Write what happened in this follow-up.');
+    const note=body.note;
     if(!text(note,500))throw fail(400,'The note can be up to 500 characters.');
     await store.addFollowUp({realm:me.realm,session:client.session,campaignPhone:client.campaignPhone,phoneNumber:client.phoneNumber,
       userId:me.id,action:body.action,note:note.trim()});

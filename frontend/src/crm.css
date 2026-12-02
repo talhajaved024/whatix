@@ -387,3 +387,12 @@
   .crm-switch button{padding:7px 6px;font-size:12px}
 }
 @media(prefers-reduced-motion:reduce){.crm-switch-thumb,.crm-fu-count.bumped,.crm-fu-pips i,.crm-client-card,.crm-fu-compose{transition:none;animation:none}}
+
+/* Follow-up info is required, and becomes the reminder's note. */
+.crm-fu-hint{font-size:11.5px;color:#6a7f75}
+.crm-fu-hint.missing{color:#8f2c22;font-weight:600}
+.crm-form .crm-fu-line input.missing{border-color:#c2473a;box-shadow:0 0 0 2px #c2473a33}
+.crm-form textarea.from-follow-up{border-color:#1f8a66;background:#f3fbf6;animation:crm-note-sync 1.2s ease}
+@keyframes crm-note-sync{0%{box-shadow:0 0 0 0 #1f8a6666}100%{box-shadow:0 0 0 8px transparent}}
+.crm-note-sync{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:#167456}
+@media(prefers-reduced-motion:reduce){.crm-form textarea.from-follow-up{animation:none}}
