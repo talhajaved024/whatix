@@ -118,7 +118,7 @@ export default function ReminderDialog({draft,clients:given,aliases={},admin,lis
             <StageSwitch stage={stage} busy={staging} onChange={moveStage} label={'Board stage of +'+client.phoneNumber}/>
           </div>
           {stageNote&&<small className="crm-stage-note" role="status"><Icon name="check" size={12}/>{stageNote}</small>}
-          <FollowUps client={client} onCount={count=>{if(count!==client.followUps)onClientChanged?.();}}/>
+          <FollowUps client={client} onChange={()=>onClientChanged?.()}/>
         </div>}
         <div className="crm-tags-pick">
           <div className="crm-field"><span><Icon name="folder" size={13}/>Project</span>

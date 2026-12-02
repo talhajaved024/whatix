@@ -9,19 +9,25 @@ import {FOLLOW_UPS,ago,crmApi,followUpLabel} from '../crm.js';
 // back only their own entries.
 const SHOWN=3,PIPS=12;
 const when=iso=>new Date(iso).toLocaleString([],{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-export default function FollowUps({client,onCount}){
+// onChange(count): told only after this person logs or removes one (the parent
+// may then reload what shows the count), never on an ordinary load. It is read
+// through a ref, so a parent passing a new function on every render does not
+// make this reload: the list is fetched again only when the client changes.
+export default function FollowUps({client,onChange}){
   const [data,setData]=useState(null);const[error,setError]=useState('');
   const [adding,setAdding]=useState(false);const[action,setAction]=useState('call');const[note,setNote]=useState('');
   const [saving,setSaving]=useState(false);const[all,setAll]=useState(false);const[bump,setBump]=useState(0);
   const input=useRef(null);
+  const changed=useRef(onChange);
+  useEffect(()=>{changed.current=onChange;},[onChange]);
   const query='?session='+encodeURIComponent(client.session)+'&phone='+client.phoneNumber;
-  const take=useCallback(body=>{setData(body);onCount?.(body.count);},[onCount]);
   useEffect(()=>{
     let live=true;
-    setData(null);setError('');
-    crmApi('/followups'+query).then(body=>{if(live)take(body);}).catch(err=>{if(live)setError(err.message);});
+    setData(null);setError('');setAll(false);
+    crmApi('/followups'+query).then(body=>{if(live)setData(body);}).catch(err=>{if(live)setError(err.message);});
     return ()=>{live=false;};
-  },[query,take]);
+  },[query]);
+  const take=useCallback(body=>{setData(body);changed.current?.(body.count);},[]);
   useEffect(()=>{if(adding)input.current?.focus();},[adding]);
   async function log(){
     if(saving)return;
