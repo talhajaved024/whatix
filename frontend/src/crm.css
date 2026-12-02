@@ -499,3 +499,31 @@
   .crm-topbar .crm-filters .cp-search{flex:1 1 auto;min-width:0}
   .crm-mini-pipeline ul{display:none}
 }
+
+/* Calendar: the same compact bar as the Board, then the month and the day's notes
+   fill the rest. The month's day rows stretch to the height there is, so a whole
+   month fits on a laptop screen; the notes panel matches it and scrolls inside. */
+.crm-calendar-panel{max-width:min(1560px,calc(100vw - 48px));gap:10px;padding-top:16px;padding-bottom:16px}
+.crm-calendar-panel>:not(.crm-calendar){flex-shrink:0}
+.crm-calendar-panel .crm-calendar{flex:1 1 auto;min-height:0;grid-template-rows:minmax(0,1fr);align-items:stretch;gap:14px}
+.crm-calendar-panel .crm-month{min-height:0;padding:12px 14px 14px}
+.crm-calendar-panel .crm-month-head{margin-bottom:8px;gap:8px 14px}
+.crm-calendar-panel .crm-month-nav h2{min-width:150px;font-size:19px}
+.crm-calendar-panel .crm-legend-row{margin:0;flex-wrap:nowrap}
+.crm-calendar-panel .crm-legend-row small{margin-left:4px;color:#167456;font-weight:600}
+.crm-calendar-panel .crm-grid{min-height:0;grid-auto-rows:minmax(46px,1fr);gap:5px}
+.crm-calendar-panel .crm-weekday{padding:2px 0}
+.crm-calendar-panel .crm-day{min-height:0;overflow:hidden}
+.crm-calendar-panel .crm-day-panel{min-height:0;padding:14px}
+.crm-calendar-panel .crm-day-head{margin-bottom:10px}
+@media(max-width:1100px){
+  /* One column: the month, then the notes, each at its natural height; the panel scrolls. */
+  .crm-calendar-panel .crm-calendar{flex:none;grid-template-rows:auto;align-items:start}
+  .crm-calendar-panel .crm-grid{grid-auto-rows:minmax(64px,auto)}
+  .crm-calendar-panel .crm-day-panel{max-height:none}
+}
+@media(max-width:680px){
+  .crm-calendar-panel{max-width:none}
+  .crm-calendar-panel .crm-legend-row{flex-wrap:wrap}
+  .crm-calendar-panel .crm-grid{grid-auto-rows:minmax(50px,auto)}
+}

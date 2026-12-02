@@ -148,11 +148,14 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   const upcoming=open.filter(r=>r.dueDate>today&&r.dueDate!==selected&&!hidden.has(r.action)).slice(0,4);
   const shortDate=text=>fromDate(text).toLocaleDateString([],{weekday:'short',day:'numeric',month:'short'});
   const thisMonth=month.getFullYear()===new Date().getFullYear()&&month.getMonth()===new Date().getMonth();
-  return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel">
-    {subtabs}
-    <header className="admin-head">
-      <div><h1>Calendar</h1><p>{admin?'Reminders of everyone you manage. Yours can be edited here.':'Your reminders. On its date, a reminder shows in the notification bell.'}
-        {(project||campaign)&&<span className="crm-narrowed"> · Showing {[project&&filterLabel('projects',lists.projects,project),campaign&&filterLabel('campaigns',lists.campaigns,campaign)].filter(Boolean).join(' · ')}</span>}</p></div>
+  const shownCount=(data?.reminders??[]).filter(r=>!hidden.has(r.action)).length;
+  return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel crm-calendar-panel">
+    {/* One compact bar on top, like the Board, so the month and the notes get the screen. */}
+    <header className="crm-topbar">
+      {subtabs}
+      <div className="crm-topbar-title" title={admin?'Reminders of everyone you manage. Yours can be edited here.':'Your reminders. On its date, a reminder shows in the notification bell.'}>
+        <h1>Calendar</h1><span>{!data?'Loading…':shownCount+' reminder'+(shownCount===1?'':'s')+' in view'}
+          {(project||campaign)&&<span className="crm-narrowed"> · {[project&&filterLabel('projects',lists.projects,project),campaign&&filterLabel('campaigns',lists.campaigns,campaign)].filter(Boolean).join(' · ')}</span>}</span></div>
       <div className="crm-filters">
         {admin&&<Dropdown variant="pill" icon="users" label="Show reminders of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
         {admin&&<Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>}
@@ -160,7 +163,7 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
         <button type="button" className="crm-add" onClick={()=>setDraft(blank(selected<today?today:selected))}><Icon name="plus" size={16}/>Add reminder</button>
       </div>
     </header>
-    {!admin&&<MyTags lists={lists} value={{projects:project,campaigns:campaign}} onChange={(kind,id)=>kind==='projects'?setProject(id):setCampaign(id)}/>}
+    {!admin&&<MyTags compact lists={lists} value={{projects:project,campaigns:campaign}} onChange={(kind,id)=>kind==='projects'?setProject(id):setCampaign(id)}/>}
     {error&&<div className="admin-msg error" role="alert">{error}</div>}
     <div className="crm-calendar">
       <div className="crm-month">
@@ -171,16 +174,16 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
             <button type="button" className="row-icon" aria-label="Next month" onClick={()=>step(1)}><span className="crm-next"><Icon name="chevron" size={17}/></span></button>
             <button type="button" className="crm-today" disabled={thisMonth&&selected===today} onClick={()=>{setMonth(monthStart(new Date()));setSelected(today);}}>Today</button>
           </div>
+          {/* The legend doubles as a filter: press a type to hide or show it. */}
+          <div className="crm-legend-row" role="group" aria-label="Show reminder types" title="Press a type to hide or show it. Drag a reminder to another day to move it.">
+            {ACTIONS.map(action=><button key={action.key} type="button" className={'crm-type '+action.key} aria-pressed={!hidden.has(action.key)} onClick={()=>toggleType(action.key)}><i aria-hidden="true"/>{action.label}</button>)}
+            {dragging&&<small role="status">Drop it on a day to move it</small>}
+          </div>
           <div className="crm-month-stats">
             <span className={stats.today?'due':undefined}><strong>{stats.today}</strong> due today</span>
             <span className={stats.overdue?'late':undefined}><strong>{stats.overdue}</strong> overdue</span>
             <span><strong>{stats.done}</strong> done</span>
           </div>
-        </div>
-        {/* The legend doubles as a filter: press a type to hide or show it. */}
-        <div className="crm-legend-row" role="group" aria-label="Show reminder types">
-          {ACTIONS.map(action=><button key={action.key} type="button" className={'crm-type '+action.key} aria-pressed={!hidden.has(action.key)} onClick={()=>toggleType(action.key)}><i aria-hidden="true"/>{action.label}</button>)}
-          <small>{dragging?'Drop it on a day to move it':'Drag a reminder to another day to move it'}</small>
         </div>
         <div key={month.getTime()} className={'crm-grid'+(dragging?' is-dragging':'')} role="grid" aria-label={month.toLocaleDateString([],{month:'long',year:'numeric'})} aria-busy={!data}>
           {WEEKDAYS.map((day,i)=><span key={day} className={'crm-weekday'+(i>4?' weekend':'')} role="columnheader">{day}</span>)}

@@ -267,7 +267,7 @@ export function crmRoutes({store,viewer,onReminder}){
   }
   router.patch('/clients/:id',run(async(req,res,me)=>{
     // Body: stage, campaignId and/or projectId (an item of this realm, or null for none).
-    // Regular users may send the stage only.
+    // Regular users: their own clients, and campaigns/projects only among those assigned to them (below).
     const id=rowId(req.params.id),body=req.body??{},stage=body.stage??undefined;
     const hasCampaign=Object.hasOwn(body,'campaignId'),hasProject=Object.hasOwn(body,'projectId');
     if(!id)throw fail(400,'Invalid client');
