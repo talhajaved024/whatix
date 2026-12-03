@@ -522,6 +522,7 @@ main[hidden]{display:none !important}
 .um-field{display:grid;align-content:start;gap:6px;min-width:0;font-size:13px;font-weight:600;color:#2f4a40}
 .um-field small{font-weight:400;color:#6a7f75}
 .um-field input,.um-password input{width:100%;min-width:0;padding:10px 12px;font:inherit;font-weight:400;font-size:14px;color:#183a34;border:1px solid #cdd8cf;border-radius:10px;background:#ffffffe6;transition:border-color .2s,box-shadow .2s}
+.um-field input.um-fixed{background:#f1f6f3;color:#2f4a40;cursor:default}
 .um-field input:focus,.um-password input:focus{outline:none;border-color:#167456;box-shadow:0 0 0 4px #a8e9bd80}
 .um-field input[aria-invalid=true],.um-password input[aria-invalid=true]{border-color:#d9776b;box-shadow:0 0 0 3px #ff8a7a26}
 .um-error{color:#a13026 !important;font-weight:500 !important}
@@ -537,6 +538,7 @@ main[hidden]{display:none !important}
 .um-who{display:grid;gap:2px;min-width:0}.um-who strong{font-weight:600}.um-who small{font-size:12px;color:#6a7f75;font-weight:400}
 .um-badges{display:flex;gap:4px;margin-top:2px}
 .um-badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:.2px;color:#174d3d;background:#d3f0de}
+.um-badge.agent{color:#3f5650;background:#e6eeea}
 .um-badge.super{color:#fff;background:linear-gradient(135deg,#1f8a66,#167456)}
 .um-badge.banned{margin-left:6px;color:#a13026;background:#ffe3de}
 .um-badge.pending{margin-left:6px;color:#7a4a0c;background:#fff1d6}

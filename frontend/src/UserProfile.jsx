@@ -43,7 +43,7 @@ function OutsiderNumber({profile,url,handled,onSaved}){
  }
  return <section className="um-numbers" aria-labelledby="outsider-number-title">
   <h2 id="outsider-number-title">WhatsApp numbers</h2>
-  <p>Only this Outsider and the people they create see the chats of the numbers ticked here; the Outsider shares them among their own Sub-Admins and users. {profile.realmUsers?`They have ${profile.realmUsers} user${profile.realmUsers===1?'':'s'}. `:''}A number belongs to one Outsider only. Unticking one returns it to you and erases what their realm kept on it: who held it, the customers assigned on it and its saved chat data.</p>
+  <p>Only this Outsider and the people they create see the chats of the numbers ticked here; the Outsider shares them among their own Managers and agents. {profile.realmUsers?`They have ${profile.realmUsers} user${profile.realmUsers===1?'':'s'}. `:''}A number belongs to one Outsider only. Unticking one returns it to you and erases what their realm kept on it: who held it, the customers assigned on it and its saved chat data.</p>
   <NumberChecks numbers={options} value={choice} disabled={busy} onChange={setChoice} label="WhatsApp numbers for this Outsider"/>
   <div className="um-numbers-row">
    <button type="button" className="um-primary" disabled={busy||!changed||!numbers} onClick={()=>save(choice)}>{busy?'Saving…':'Save numbers'}</button>
@@ -145,9 +145,11 @@ export default function UserProfile({accountId,handled,onClose,onUpdated,superUs
  // The owner of a realm (the Super Admin, an Outsider) edits its admins too; other admins only regular users.
  // The people an Outsider created are managed by that Outsider only; the Super Admin views them.
  const editable=profile&&profile.username!==signedInUsername&&!profile.isSuperUser&&(owner||!profile.isAdmin)&&!(superUser&&profile.realm>0&&!profile.isOutsider);
- // An admin inside an Outsider's realm is that Outsider's Sub-Admin.
+ // Inside an Outsider's realm the UI names an admin (their Sub-Admin) "Manager" and a regular user "Agent".
+ // Names only: rights still follow isAdmin / isOutsider / realm as before.
  const subAdmin=!!profile&&profile.isAdmin&&!profile.isSuperUser&&!profile.isOutsider&&profile.realm>0;
- const adminWord=profile?.realm>0?'Sub-Admin':'admin';
+ const agent=!!profile&&!profile.isAdmin&&!profile.isSuperUser&&profile.realm>0;
+ const adminWord=profile?.realm>0?'Manager':'admin';
  // Numbers are allotted by the owner of the account's own realm.
  const allots=owner&&!!profile&&profile.isAdmin&&!profile.isSuperUser&&!profile.isOutsider&&profile.username!==signedInUsername&&profile.realm===(currentUser()?.realm??0);
  // Checked only when the username is changed, so older accounts stay editable.
@@ -185,7 +187,7 @@ export default function UserProfile({accountId,handled,onClose,onUpdated,superUs
   {profile&&<>
    <dl className="um-profile-details">
     <div><dt>ID</dt><dd>{profile.id}</dd></div>
-    <div><dt>Role</dt><dd>{profile.isSuperUser?'Super Admin':profile.isOutsider&&superUser?'Outsider':subAdmin?'Sub-Admin':profile.isAdmin?'Admin':'User'}</dd></div>
+    <div><dt>Role</dt><dd>{profile.isSuperUser?'Super Admin':profile.isOutsider&&superUser?'Outsider':subAdmin?'Manager':profile.isAdmin?'Admin':agent?'Agent':'User'}</dd></div>
     {owner&&!allots&&subAdmin&&Array.isArray(profile.numbers)&&<div><dt>WhatsApp numbers</dt><dd>{profile.numbers.length?profile.numbers.map(n=>n.phone?'+'+n.phone:n.session).join(', '):'None allotted'}</dd></div>}
     {superUser&&!profile.isOutsider&&profile.outsider&&<div><dt>Outsider</dt><dd>{profile.outsider.name||profile.outsider.username}</dd></div>}
     <div><dt>Date created</dt><dd>{profile.dateCreated?new Date(profile.dateCreated).toLocaleString():'—'}</dd></div>
@@ -205,7 +207,7 @@ export default function UserProfile({accountId,handled,onClose,onUpdated,superUs
      <label><input type="checkbox" checked={form.banLogin} disabled={locked} onChange={e=>edit('banLogin',e.target.checked)}/>Ban login</label>
      {profile.isSuperUser?<label><input type="checkbox" checked disabled readOnly/>Is Super Admin</label>
       :profile.isOutsider&&superUser?<label title="An Outsider is always the admin of their own users."><input type="checkbox" checked disabled readOnly/>Is Outsider</label>
-      :<label><input type="checkbox" checked={form.isAdmin} disabled={locked||!owner} onChange={e=>edit('isAdmin',e.target.checked)}/>{profile.realm>0?'Is Sub-Admin':'Is admin'}</label>}
+      :<label><input type="checkbox" checked={form.isAdmin} disabled={locked||!owner} onChange={e=>edit('isAdmin',e.target.checked)}/>{profile.realm>0?'Is Manager':'Is admin'}</label>}
     </div>
     {editable&&<div className="um-form-actions um-profile-actions">
      <button type="submit" className="um-primary" disabled={!dirty||locked||blocked}>{pending==='PATCH'?'Updating…':'Update'}</button>
@@ -217,7 +219,7 @@ export default function UserProfile({accountId,handled,onClose,onUpdated,superUs
    {editable&&<dialog ref={dialog} className="idle-dialog um-dialog" aria-labelledby="delete-title" aria-describedby="delete-description" onCancel={e=>{if(pending)e.preventDefault();}}>
     <h2 id="delete-title">Delete {profile.username}?</h2>
     <p id="delete-description">This permanently removes the account and signs them out.
-     {profile.isOutsider&&superUser&&<> <strong>This is an Outsider: their whole realm is erased for good.</strong> {profile.realmUsers?`The ${profile.realmUsers} user${profile.realmUsers===1?'':'s'} and Sub-Admins they created, their`:'Their'} requirements, assignments and saved chat data are deleted, and their WhatsApp number returns to you. This cannot be undone; they would have to be registered again.</>}</p>
+     {profile.isOutsider&&superUser&&<> <strong>This is an Outsider: their whole realm is erased for good.</strong> {profile.realmUsers?`The ${profile.realmUsers} agent${profile.realmUsers===1?'':'s'} and Managers they created, their`:'Their'} requirements, assignments and saved chat data are deleted, and their WhatsApp number returns to you. This cannot be undone; they would have to be registered again.</>}</p>
     <div className="idle-actions"><button type="button" className="idle-leave" autoFocus disabled={locked} onClick={()=>dialog.current.close()}>Cancel</button>
      <button type="button" className="um-danger" disabled={locked} onClick={()=>mutate('DELETE')}>{pending==='DELETE'?'Deleting…':'Delete user'}</button></div>
    </dialog>}

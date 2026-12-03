@@ -5,16 +5,18 @@ import Dropdown from './components/Dropdown.jsx';
 import NumberChecks,{loadOwnNumbers,outsiderChoices} from './components/NumberChecks.jsx';
 // sessions: the numbers ticked for an admin; realmSessions: those ticked for an Outsider.
 const EMPTY={name:'',username:'',password:'',phone:'',category:'user',sessions:[],realmSessions:[],banLogin:false};
-// The account types the Super Admin chooses from, and those an Outsider chooses from
-// (a Sub-Admin is an admin inside the Outsider's own realm). Other admins register regular users only.
+// The account types the Super Admin chooses from, and those an Outsider chooses from.
+// Inside an Outsider's realm the UI names its admins "Manager" and its regular users "Agent";
+// the values sent to the server stay `admin` and `user`. Other admins register regular users only.
 const USER_TYPE={value:'user',label:'Regular user',icon:'chat',description:'Chats with the customers assigned to them'};
+const AGENT_TYPE={value:'user',label:'Agent',icon:'chat',description:'Chats with the customers assigned to them'};
 const CATEGORIES=[
  {value:'outsider',label:'Outsider',icon:'campaign',description:'Own WhatsApp number and own users, separate from yours'},
  {value:'admin',label:'Admin',icon:'users',description:'Manages your users and contacts in the numbers you allot'},
  USER_TYPE];
 const REALM_CATEGORIES=[
- {value:'admin',label:'Sub-Admin',icon:'users',description:'An admin under you: manages your users in the numbers you allot'},
- USER_TYPE];
+ {value:'admin',label:'Manager',icon:'users',description:'Works under you: manages your agents in the numbers you allot'},
+ AGENT_TYPE];
 const offline=err=>err instanceof TypeError?'Could not reach the server. Check your connection and try again.':err.message;
 function validate(f){
  const e={},digits=f.phone.replace(/[\s()-]/g,'').replace(/^\+/,'');
@@ -28,10 +30,12 @@ function validate(f){
  else if(digits.length<7)e.phone='Enter the full number with country code (at least 7 digits).';
  return {errors:e,phoneNumber:digits?Number(digits):null};
 }
-export default function Register({id,labelledBy,onForbidden,onRegistered,superUser,realmOwner}){
+export default function Register({id,labelledBy,onForbidden,onRegistered,superUser,realmOwner,outsiderRealm}){
  // The owner of a realm (the Super Admin, an Outsider) chooses the account type.
+ // A Manager (an Outsider's Sub-Admin) registers Agents only and sees that as a fixed type.
  const owner=superUser||realmOwner,categories=superUser?CATEGORIES:REALM_CATEGORIES;
- const adminWord=superUser?'admin':'Sub-Admin';
+ const manager=outsiderRealm&&!owner;
+ const adminWord=superUser?'admin':'Manager';
  const [form,setForm]=useState(EMPTY);const[errors,setErrors]=useState({});const[busy,setBusy]=useState(false);const[peek,setPeek]=useState(false);
  const [note,setNote]=useState('');const[error,setError]=useState('');
  const username=form.username;
@@ -109,8 +113,8 @@ export default function Register({id,labelledBy,onForbidden,onRegistered,superUs
    if(response.status===201){
     setLookup({username,status:'taken'});setForm(f=>({...f,password:'',sessions:[],realmSessions:[]}));setPeek(false);
     setNote(outsider?`Registered ${form.username} as an Outsider with ${form.realmSessions.length===1?'their own WhatsApp number':form.realmSessions.length+' WhatsApp numbers of their own'}. They appear in the Users tab under Outsiders.`
-     :adminType?`Registered ${form.username} as ${superUser?'an admin':'a Sub-Admin'} with ${form.sessions.length?form.sessions.length+' WhatsApp number'+(form.sessions.length===1?'':'s'):'no WhatsApp number yet (allot one in their profile)'}. They appear in the Users tab.`
-     :`Registered ${form.username}. They appear in the Users tab.`);
+     :adminType?`Registered ${form.username} as ${superUser?'an admin':'a Manager'} with ${form.sessions.length?form.sessions.length+' WhatsApp number'+(form.sessions.length===1?'':'s'):'no WhatsApp number yet (allot one in their profile)'}. They appear in the Users tab.`
+     :`Registered ${form.username}${outsiderRealm?' as an Agent':''}. They appear in the Users tab.`);
     if(outsider)setNumbersAttempt(n=>n+1);
     onRegistered?.();return;
    }
@@ -127,7 +131,7 @@ export default function Register({id,labelledBy,onForbidden,onRegistered,superUs
   {k==='username'&&<small id="reg-availability" role="status" className={availability==='taken'||problem?'um-error':undefined}>{!errors[k]&&!note&&(problem||hints[availability])}</small>}
   {errors[k]&&<small id={'reg-'+k+'-error'} className="um-error">{errors[k]}</small>}</label>;
  return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel">
-  <header className="admin-head"><div><h1>Register user</h1><p>Create a sign-in for a team member. All fields are required. They choose their own password the first time they sign in. You can manage their account in the Users tab.{superUser&&' An Outsider gets a WhatsApp number and users of their own, which nobody else sees.'}{realmOwner&&' A Sub-Admin helps you manage your users in the numbers you allot to them.'}</p></div></header>
+  <header className="admin-head"><div><h1>Register user</h1><p>Create a sign-in for a team member. All fields are required. They choose their own password the first time they sign in. You can manage their account in the Users tab.{superUser&&' An Outsider gets a WhatsApp number and users of their own, which nobody else sees.'}{realmOwner&&' A Manager helps you manage your agents in the numbers you allot to them.'}</p></div></header>
   {error&&<div className="admin-msg error" role="alert">{error}</div>}
   {note&&<div className="admin-msg" role="status">{note}</div>}
   <form className="um-form" onSubmit={submit} noValidate aria-label="Register user">
@@ -143,6 +147,9 @@ export default function Register({id,labelledBy,onForbidden,onRegistered,superUs
    {owner&&<div className="um-field"><span className="um-label" id="reg-category-label">Account type</span>
     <Dropdown id="reg-category" variant="field" label="Account type" searchable={false} value={form.category} options={categories} onChange={v=>setField('category',v)}/>
     <small className="um-hint">{categories.find(c=>c.value===form.category)?.description}</small></div>}
+   {manager&&<label className="um-field" htmlFor="reg-category"><span className="um-label">Account type</span>
+    <input id="reg-category" className="um-fixed" value={AGENT_TYPE.label} readOnly aria-describedby="reg-category-hint"/>
+    <small id="reg-category-hint" className="um-hint">{AGENT_TYPE.description}. Managers register agents only.</small></label>}
    {adminType&&<div className="um-field"><span className="um-label">WhatsApp numbers</span>
     <NumberChecks numbers={ownNumbers} value={form.sessions} disabled={busy} onChange={v=>setField('sessions',v)} label={'WhatsApp numbers for this '+adminWord}/>
     <small className="um-hint">optional · this {adminWord} sees only the numbers ticked here. You can change them later in their profile.</small>

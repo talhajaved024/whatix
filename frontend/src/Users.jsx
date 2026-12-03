@@ -163,16 +163,18 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
     const child=!!u.parent,group=outsiders&&u.isOutsider,open=group&&!(folded.has(u.id)&&!query),people=u.members?.length??0;
     // The people an Outsider created are that Outsider's to manage: the Super Admin only views them.
     const on=u.sessionId!=null,showControls=!u.isSuperUser&&u.username!==signedInUsername,theirs=superUser&&u.realm>0&&!u.isOutsider,managed=!theirs&&(owner||!u.isAdmin);
-    // An admin inside an Outsider's realm is that Outsider's Sub-Admin.
-    const subAdmin=u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&u.realm>0,chief=theirs?'their Outsider':u.realm>0?'their admin':'the Super Admin';
+    // Inside an Outsider's realm the UI names an admin (their Sub-Admin) "Manager" and a regular user "Agent".
+    // Names only: rights still follow isAdmin / isOutsider / realm as before.
+    const subAdmin=u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&u.realm>0,agent=!u.isAdmin&&!u.isSuperUser&&u.realm>0,chief=theirs?'their Outsider':u.realm>0?'their admin':'the Super Admin';
     return <tr key={u.id} className={[(u.banLogin||u.realmBanned)&&'um-banned',group&&'um-realm-head',child&&'um-child'].filter(Boolean).join(' ')||undefined}>
     <th scope="row"><div className="admin-user">
      {group&&<button type="button" className="um-fold" aria-expanded={open} disabled={!people||!!query} onClick={()=>fold(u.id)}
        title={!people?'No users yet':open?'Hide their users':'Show their users'} aria-label={`${open?'Hide':'Show'} the users of ${u.username}`}><Icon name="chevron" size={16}/></button>}
      <ContactAvatar className="admin-avatar" contactId={u.phoneNumber} fallback={String(u.name||u.username||'?').slice(0,1).toUpperCase()}/>
      <span className="um-who"><strong>{show(u.name)}</strong><small>@{show(u.username)}</small>
-      {(u.isSuperUser||u.isAdmin)&&<span className="um-badges">{u.isSuperUser&&<span className="um-badge super">Super Admin</span>}
-       {u.isAdmin&&!u.isSuperUser&&(u.isOutsider&&superUser?<span className="um-badge outsider">Outsider</span>:<span className="um-badge">{subAdmin?'Sub-Admin':'Admin'}</span>)}</span>}
+      {(u.isSuperUser||u.isAdmin||agent)&&<span className="um-badges">{u.isSuperUser&&<span className="um-badge super">Super Admin</span>}
+       {u.isAdmin&&!u.isSuperUser&&(u.isOutsider&&superUser?<span className="um-badge outsider">Outsider</span>:<span className="um-badge">{subAdmin?'Manager':'Admin'}</span>)}
+       {agent&&<span className="um-badge agent">Agent</span>}</span>}
       {/* The owner of the realm sees which numbers each admin was allotted. */}
       {owner&&u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&Array.isArray(u.numbers)&&<small className="um-realm">{u.numbers.length?u.numbers.map(n=>n.phone?'+'+n.phone:n.session).join(', '):'No WhatsApp number allotted'}</small>}
       {/* Super Admin's Outsiders list: an Outsider's own numbers and users; for their users, whose they are. */}
@@ -200,7 +202,7 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
    {removing&&<>
     <h2 id="um-delete-title">Delete {removing.name||removing.username}?</h2>
     <p id="um-delete-desc">@{removing.username} will be signed out, and the account, its campaign numbers and assigned customers are removed permanently.
-     {removing.isOutsider&&superUser&&<> <strong>This is an Outsider: their whole realm is erased for good.</strong> {removing.realmUsers?`The ${removing.realmUsers} user${removing.realmUsers===1?'':'s'} and Sub-Admins they created, their`:'Their'} requirements, assignments and saved chat data are deleted, and their WhatsApp number returns to you. This cannot be undone; they would have to be registered again.</>}</p>
+     {removing.isOutsider&&superUser&&<> <strong>This is an Outsider: their whole realm is erased for good.</strong> {removing.realmUsers?`The ${removing.realmUsers} agent${removing.realmUsers===1?'':'s'} and Managers they created, their`:'Their'} requirements, assignments and saved chat data are deleted, and their WhatsApp number returns to you. This cannot be undone; they would have to be registered again.</>}</p>
     {deleteError&&<p className="idle-error" role="alert">{deleteError}</p>}
     <div className="idle-actions">
      <button type="button" className="idle-leave" autoFocus disabled={deleting} onClick={()=>setRemoving(null)}>Cancel</button>
