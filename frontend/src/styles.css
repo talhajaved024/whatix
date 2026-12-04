@@ -734,7 +734,7 @@ button.reaction-person:hover{background:#f0f2f5}
 .new-chat-dialog header button{width:36px;height:36px;font-size:22px;border-radius:50%}
 .new-chat-dialog label{font-weight:650}
 #new-chat-hint{margin:6px 0 14px;color:#506a5d;font-size:14px;line-height:1.45}
-.number-field{display:flex;flex-wrap:wrap;align-content:flex-start;align-items:center;gap:6px;min-height:70px;padding:12px;background:white;border:1px solid #a9cbb9;border-radius:14px;cursor:text}
+.number-field{display:flex;flex-wrap:wrap;align-content:flex-start;align-items:center;gap:6px;min-height:70px;max-height:min(38dvh,260px);overflow-y:auto;overscroll-behavior:contain;padding:12px;background:white;border:1px solid #a9cbb9;border-radius:14px;cursor:text}
 .number-field:focus-within{border-color:#20805c;box-shadow:0 0 0 3px #23815c19}
 .number-entry,.number-tag{display:inline-flex;align-items:center;gap:4px}
 .number-tag{padding:3px 4px 3px 11px;background:#d9f3e4;color:#145638;border:1px solid #a4d6ba;border-radius:100px;font-variant-numeric:tabular-nums}
@@ -1096,3 +1096,59 @@ main:not(.auth-screen),.admin-panel{view-transition-name:workspace}
   .mast>.mast-tabs:has(button:nth-child(9)) button[aria-selected=false] span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .mast>.mast-tabs:has(button:nth-child(9)) button[aria-selected=false]{padding:6px 9px}
 }
+
+/* Bulk sending (bulk.js): the campaign recipients bar above the composer, the
+   recipient picker (at most 50 people) and the warning before a risky send. */
+.bulk-bar{display:flex;align-items:center;gap:10px;margin:0 0 10px;padding:8px 10px 8px 12px;border-radius:12px;font-size:13px;line-height:1.4;color:#123e36;background:#eaf6ef;border:1px solid #bfe2cf}
+.bulk-bar>svg{flex:none;color:#167456}
+.bulk-bar>span{flex:1;min-width:0}
+.bulk-bar>button{flex:none;padding:6px 12px;border-radius:9px;font-weight:700;font-size:13px;color:#fff;background:#167456;border:0;white-space:nowrap}
+.bulk-bar>button:disabled{opacity:.55}
+.bulk-bar.bulk-bar-pick{color:#7a4b06;background:#fff6e3;border-color:#f1d49a}.bulk-bar.bulk-bar-pick>svg{color:#b7791f}
+@media(max-width:680px){.bulk-bar{flex-wrap:wrap}.bulk-bar>span{flex-basis:calc(100% - 30px)}.bulk-bar>button{margin-left:auto}}
+.idle-dialog.recipient-picker{width:min(520px,calc(100% - 24px));max-height:min(calc(100dvh - 24px),820px);padding:0;overflow:hidden;text-align:left}
+.idle-dialog.recipient-picker[open]{display:flex;flex-direction:column}
+.recipient-picker>h2{flex:none;margin:0;padding:22px 24px 8px}
+.recipient-picker-body{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:0 20px 12px 24px}
+.recipient-picker-body>p{margin:0 0 10px;font-size:13.5px}
+.recipient-allowance{padding:8px 10px;border-radius:10px;background:#eef6f1;color:#244c42 !important}
+.recipient-allowance.short{background:#fff1ef;color:#a13026 !important}
+.recipient-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0 6px}
+.recipient-tools>button{padding:7px 11px;border-radius:9px;font-size:13px;font-weight:700;color:#167456;border:1px solid #16745640;background:#fff}
+.recipient-tools>button:disabled{opacity:.5}
+.recipient-search{flex:1 1 180px;display:flex;align-items:center;gap:6px;min-width:0;padding:0 10px;border-radius:10px;border:1px solid #cdd8cf;background:#fff;color:#52675e}
+.recipient-search input{flex:1;min-width:0;padding:8px 0;border:0;outline:0;background:transparent;font:inherit;font-size:14px}
+.recipient-search:focus-within{border-color:#167456;box-shadow:0 0 0 3px #16745626}
+.recipient-count{margin:0 0 6px !important;font-weight:700;font-size:13px !important;color:#167456 !important}
+.recipient-count.full{color:#a13026 !important}
+.recipient-list{list-style:none;margin:0;padding:0;border:1px solid #dfe9e2;border-radius:12px;background:#ffffffb3}
+.recipient-list li+li{border-top:1px solid #edf2ee}
+.recipient-list label{display:flex;align-items:center;gap:10px;padding:8px 12px;font-size:14px;cursor:pointer;overflow-wrap:anywhere}
+.recipient-list label.locked{opacity:.5;cursor:not-allowed}
+.recipient-list input{flex:none;width:17px;height:17px;accent-color:#167456}
+.recipient-empty{padding:12px;color:#52675e;font-size:13px}
+.recipient-picker>.idle-actions{flex:none;margin:0;padding:12px 24px 18px;border-top:1px solid #dfe9e2}
+.idle-dialog.bulk-warning{width:min(470px,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto}
+.bulk-warning-icon{display:grid;place-items:center;width:52px;height:52px;margin:0 auto 12px;border-radius:50%;color:#b3352a;background:#fff1ef;border:1px solid #f3c2bb}
+.bulk-warning-list{max-height:150px;overflow:auto;margin:10px 0 0;padding:8px 12px;list-style:none;text-align:left;font-size:13px;border-radius:10px;background:#f6f8f6;color:#183a34}
+.bulk-warning-list small{color:#7a5b10}
+.idle-actions.bulk-warning-actions{grid-template-columns:1fr}
+.bulk-send-anyway{color:#912c29;border:1px solid #f3c2bb;background:#fff}
+.bulk-send-anyway:not(:disabled):hover{background:#fff1ef}
+@media(min-width:520px){.idle-actions.bulk-warning-actions{grid-template-columns:1fr 1fr}.bulk-warning-actions>.bulk-send-anyway{grid-column:1/-1}}
+
+/* Number health (NumberHealthBanner.jsx): the Super Admin's warning when a WhatsApp number stops working. */
+.health-banner{position:fixed;z-index:11;top:84px;left:50%;transform:translateX(-50%);width:min(720px,calc(100% - 24px));display:flex;align-items:flex-start;gap:12px;padding:12px 12px 12px 14px;border-radius:14px;color:#6e1c15;background:#fff1efeb;border:1px solid #efb2a8;border-left:4px solid #c0392b;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);box-shadow:0 14px 36px #04120f40;animation:health-in .3s ease both}
+.health-banner>svg{flex:none;margin-top:1px;color:#c0392b}
+.health-copy{flex:1;min-width:0;font-size:13.5px;line-height:1.45}
+.health-copy ul{max-height:110px;overflow:auto;margin:6px 0 0;padding:0 0 0 18px}
+.health-copy li{margin:2px 0;overflow-wrap:anywhere}
+.health-actions{display:flex;align-items:center;gap:6px;flex:none}
+.health-open{padding:7px 12px;border-radius:10px;font-weight:700;font-size:13px;color:#fff;background:#b3352a;border:0;white-space:nowrap}
+.health-open:hover{background:#9c2b21}
+.health-hide{display:grid;place-items:center;width:32px;height:32px;padding:0;border-radius:9px;color:#6e1c15;border:1px solid #efb2a8;background:#ffffff99}
+@keyframes health-in{from{opacity:0;transform:translate(-50%,-6px)}}
+:root[data-perf=lite] .health-banner{background:#fff1ef;-webkit-backdrop-filter:none;backdrop-filter:none}
+@media(max-width:680px){.health-banner{top:72px;flex-wrap:wrap}.health-actions{width:100%;justify-content:flex-end}}
+@media(prefers-reduced-motion:reduce){.health-banner{animation:none}}
+@media(forced-colors:active){.health-banner{border:2px solid CanvasText;backdrop-filter:none}}

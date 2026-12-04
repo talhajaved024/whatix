@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { parsePhoneNumberFromString, validatePhoneNumberLength } from "libphonenumber-js/max";
+import { BULK_MAX } from "../bulk.js";
 
 function parseNumber(text) {
   const digits = text.trim().replace(/[ ()-]/g, "").replace(/^\+/, "");
@@ -30,6 +31,10 @@ export default function NewChatDialog({onDone,onClose}) {
     input.current.focus();
     return () => el.close();
   }, []);
+  // The field scrolls once it is full of numbers: keep the typing spot in view.
+  useLayoutEffect(() => {
+    input.current?.scrollIntoView({block:"nearest"});
+  }, [numbers.length]);
 
   async function finish(action) {
     if (closing.current) return;
@@ -49,7 +54,14 @@ export default function NewChatDialog({onDone,onClose}) {
     finish(onClose);
   }
 
+  const tooMany = "A message can go to at most " + BULK_MAX + " numbers at a time.";
   function change(value) {
+    // The list is full: nothing more is taken, and the reason stays on screen.
+    if (numbers.length >= BULK_MAX && value.trim()) {
+      setDraft("");
+      setError(tooMany);
+      return;
+    }
     const added = [];
     let pending = "";
     for (const char of value) {
@@ -71,7 +83,14 @@ export default function NewChatDialog({onDone,onClose}) {
         }
       }
     }
-    setNumbers(previous => [...new Set([...previous,...added])]);
+    const next = [...new Set([...numbers,...added])];
+    if (next.length > BULK_MAX) {
+      setNumbers(next.slice(0,BULK_MAX));
+      setDraft("");
+      setError(tooMany + " The rest were not added.");
+      return;
+    }
+    setNumbers(next);
     setDraft(pending);
     setError("");
   }
@@ -85,6 +104,10 @@ export default function NewChatDialog({onDone,onClose}) {
       return;
     }
     const recipients = [...new Set([...numbers,...(last ? [last.number] : [])])].map(n => n.slice(1));
+    if (recipients.length > BULK_MAX) {
+      setError(tooMany);
+      return;
+    }
     finish(() => onDone(recipients));
   }
 
@@ -93,7 +116,7 @@ export default function NewChatDialog({onDone,onClose}) {
     <form onSubmit={submit}>
       <header><h2 id="new-chat-title">New chat</h2><button type="button" aria-label="Close new chat" onClick={dismiss}>×</button></header>
       <label htmlFor="new-chat-numbers">Phone numbers</label>
-      <p id="new-chat-hint">Include the country code. Keep typing to add another number, or separate numbers with a comma.</p>
+      <p id="new-chat-hint">Include the country code. Keep typing to add another number, or separate numbers with a comma. Up to {BULK_MAX} numbers{numbers.length ? " (" + numbers.length + " added)" : ""}.</p>
       <div className="number-field" onClick={()=>input.current.focus()}>
         {numbers.map((number,index)=><span className="number-entry" key={number}>
           <span className="number-tag">{number}<button type="button" aria-label={"Remove "+number}

@@ -15,7 +15,9 @@ import { businessLabelRoutes } from './business-labels.js';
 import { labelDeletionRoutes } from './label-deletion.js';
 import { personalChats } from './personal-chats.js';
 import { callEvents, createCalls } from './calls.js';
-import { broadcastQueue, broadcastSender } from './broadcasts.js';
+import { broadcastQueue, broadcastSender, BULK_MAX, dailyLimitFromEnv } from './broadcasts.js';
+import { recipientHistory, recipientKey } from './recipient-history.js';
+import { numberHealth } from './number-health.js';
 import { awayResponder, intakeModel, listenForAwayMessages } from './away-replies.js';
 import { busyResponder } from './busy-replies.js';
 import { chatCoverage } from './coverage.js';
@@ -1184,6 +1186,8 @@ app.route('/api/admin/assigned-numbers/:id')
 app.get('/api/health',(_req,res)=>res.json({ok:true}));
 
 const wahaHeaders=()=>({'X-Api-Key':process.env.WAHA_API_KEY});
+// Distinct people one WhatsApp number may reach with bulk messages in 24 hours (broadcasts.js).
+const BULK_DAILY_LIMIT=dailyLimitFromEnv();
 const inboxRegistry=records(db,'connected-inboxes');
 const routers=new Map();
 const directory=mountNumberManagement(app,{protectedRoute,adminAccess,superUserOnly,base:WAHA,headers:wahaHeaders,defaultSession:SESSION,
@@ -1207,6 +1211,15 @@ numberState=await numberRetirement({store:records(db,'number-state'),campaigns:c
     await db.use(s=>s.run('DELETE FROM app_records WHERE namespace IN (?,?,?)',sessionNamespaces(name)));
     await crm.forgetNumber(name);
   }});
+// Every WhatsApp number's health, for the Super Admin's warning banner
+// (number-health.js): a number that stopped working is reported within about
+// two minutes, instead of being discovered by a client getting no answer.
+const health=await numberHealth({directory,store:records(db,'number-health')});
+health.start();
+app.get('/api/admin/number-health',protectedRoute,superUserOnly,(_req,res)=>{
+  const answer=health.report();
+  res.set('Cache-Control','no-store').json({...answer,numbers:answer.numbers.map(row=>({...row,main:row.name===SESSION}))});
+});
 // Devices keep chat history per account ID (inbox-availability). This lists the
 // IDs still valid for this user; a device deletes what it holds under any other
 // ID, unless that history's number is listed as pending (not connected just
@@ -1583,7 +1596,23 @@ async function createInboxRouter(SESSION){
       if(!owner || barred(owner) || !opens(owner,SESSION) || (!owner.isAdmin && !await access.allowed(await access.load(job.owner),number)))return {ok:false,error:'Recipient is no longer assigned'};
       return broadcastSender(WAHA,SESSION,wahaHeaders,sent)(job,number,body);
     },
-    canSend:async id=>{const account=await accounts.get(id);return !barred(account) && !!account;}
+    canSend:async id=>{const account=await accounts.get(id);return !barred(account) && !!account;},
+    dailyLimit:BULK_DAILY_LIMIT
+  });
+  // Before a bulk send the browser asks which recipients never wrote to this
+  // number, to warn about them (recipient-history.js). The chat list is read
+  // lazily: it is defined further down.
+  const recipientsSeen=recipientHistory({base:WAHA,session:SESSION,headers:wahaHeaders,chats:{get:options=>chats.get(options)}});
+  app.post('/api/broadcasts/check',async(req,res)=>{
+    const list=req.body?.recipients;
+    if(!Array.isArray(list) || !list.length || list.length>BULK_MAX || !list.every(value=>recipientKey(value)))
+      return res.status(400).json({error:`Send 1 to ${BULK_MAX} recipients as phone numbers or chat IDs.`});
+    res.set('Cache-Control','no-store');
+    try{
+      const account=await access.identity({maxAgeMs:AVAILABILITY_MAX_AGE_MS});
+      if(!account)return res.status(409).json({error:'This WhatsApp number is not connected.'});
+      res.json(await recipientsSeen.check([...new Set(list)],account));
+    }catch{res.status(502).json({error:'Could not check the recipients right now.'});}
   });
   // A media link is downloaded by the backend (never by WAHA) when the job is accepted.
   app.post('/api/broadcasts',async(req,res,next)=>{
@@ -1912,7 +1941,7 @@ async function createInboxRouter(SESSION){
     });
   });
   // The number left this session (number-retirement.js): drop what is held for it in memory.
-  app.forget=async()=>{await broadcasts.clear();chats.reset();phones.invalidate(SESSION);identityAnswer=null;};
+  app.forget=async()=>{await broadcasts.clear();chats.reset();recipientsSeen.reset();phones.invalidate(SESSION);identityAnswer=null;};
   app.shutdown=()=>{broadcasts.close();if(!primary)auto?.stop();};
   return app;
 }
@@ -1949,4 +1978,5 @@ if(awayOn || busyOn){
   const rounds=setInterval(startInboxes,60000);rounds.unref?.();
   server.once('close',()=>clearInterval(rounds));
 }
+server.once('close',()=>health.stop());
 server.listen(PORT,'0.0.0.0',()=>console.log(`Secure WAHA backend listening on ${server.address().port}`));

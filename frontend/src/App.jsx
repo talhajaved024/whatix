@@ -20,6 +20,9 @@ import SessionPill from "./components/SessionPill.jsx";
 // the app's code, and only admins starting a chat need them.
 const NewChatDialog = lazyComponent(() => import("./components/NewChatDialog.jsx"));
 import BroadcastProgress from "./components/BroadcastProgress.jsx";
+import RecipientPicker from "./components/RecipientPicker.jsx";
+import BulkWarning from "./components/BulkWarning.jsx";
+import { BULK_MAX, QUEUED_FROM, checkRecipients } from "./bulk.js";
 import AccountMenu from "./components/AccountMenu.jsx";
 import { takePendingChat } from "./inbox.js";
 import { SESSION, markAttended, sendFile, sendImage, sendSeen, sendText, sendVideo, sendVoice, uploadSizeError } from "./sender.js";
@@ -560,7 +563,20 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const key = labelId ? view : conversationKey(view ? view.split(",") : [], contacts);
   const members = audience?.labelId === labelId ? audience.members : [];
   const labelNumbers = conversationKey(members,contacts);
-  const numbers = labelId ? (labelNumbers ? labelNumbers.split(",") : []) : view ? key.split(",") : [];
+  // A campaign message goes to at most BULK_MAX people (bulk.js). Everyone in the
+  // campaign is listed in the picker; a campaign of up to BULK_MAX people starts with all of
+  // them chosen, a larger one with nobody until the sender chooses.
+  const campaignMembers = labelId && labelNumbers ? labelNumbers.split(",") : [];
+  const [picks,setPicks] = useState(() => new Map());
+  const picked = picks.get(labelId);
+  const campaignChosen = picked ? campaignMembers.filter(id => picked.includes(id))
+    : campaignMembers.length <= BULK_MAX ? campaignMembers : [];
+  const numbers = labelId ? campaignChosen : view ? key.split(",") : [];
+  const [choosing,setChoosing] = useState(false);
+  // Recipients who never wrote to this number, found just before sending (bulk.js).
+  const [bulkWarning,setBulkWarning] = useState(null);
+  const bulkApproved = useRef("");
+  const composer = useRef(null);
   const filterLoaded = !!filterLabel && audience?.labelId === filterLabel;
   // Regular users only see chats whose every member is one of their assigned numbers (null until loaded).
   const [assignedNumbers,setAssignedNumbers] = useState(null);
@@ -761,7 +777,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const url = attachment?.url?.trim();
   const validUrl = !!url && /^https?:\/\//i.test(url) && URL.canParse(url);
   const sizeError = attachments.map(a => a.file && uploadSizeError(a.kind,longest,a.file,message,a.convert)).find(Boolean);
-  const ready = loaded && numbers.length && !sizeError && (attachment ? file || validUrl : message.trim());
+  const ready = loaded && numbers.length && numbers.length <= BULK_MAX && !sizeError && (attachment ? file || validUrl : message.trim());
 
   useEffect(() => {
     const urls = blobUrls.current;
@@ -832,6 +848,22 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
           throw new Error("Campaign members changed. Review the updated recipients before sending.");
         }
       }
+      if (numbers.length > BULK_MAX) throw new Error("A message can go to at most " + BULK_MAX + " people at a time.");
+      // Before a message to several people: warn about those who never wrote to
+      // this number (the main cause of WhatsApp bans), once per set of recipients.
+      const signature = [...new Set(numbers)].sort().join(",");
+      if (numbers.length > 1 && bulkApproved.current !== signature) {
+        let found;
+        try { found = await checkRecipients([...new Set(numbers)]); }
+        catch (err) { found = {neverMessaged:[], unknown:[], failed:err.message}; }
+        if (!mounted.current) return;
+        if (found.neverMessaged.length || found.unknown.length || found.failed) {
+          setBulkWarning({signature, recipients:[...new Set(numbers)], total:new Set(numbers).size,
+            never:found.neverMessaged, unknown:found.unknown, failed:found.failed});
+          return;
+        }
+        bulkApproved.current = signature;
+      }
       const newAlbumId = attachments.length > 1 ? crypto.randomUUID() : undefined;
       const queue = attachments.length ? attachments.map(item =>
         newAlbumId && !item.albumId ? {...item,albumId:newAlbumId} : item) : [null];
@@ -857,7 +889,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         const batch = {id, albumId:attachment?.albumId, recipients:[...numbers], timestamp:Date.now(), blob:file, text:message, kind:attachment?.kind, recordedDuration:attachment?.recordedDuration, filename:payload?.filename, src:attachment?.src || url, time:new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}), total:recipients.length, results:[]};
         const stored = {...batch,src:file ? undefined : batch.src};
         if (labelId) { batch.labelId = labelId; stored.labelId = labelId; }
-        if (recipients.length > 10) {
+        if (recipients.length >= QUEUED_FROM) {
           const kind = attachment?.kind || "text";
           const pendingBody = JSON.stringify({id, recipients, kind, text:message, file:payload,
             convert:kind === "video" || kind === "voice" ? !!attachment.convert : undefined});
@@ -1025,14 +1057,21 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         <div className="thread" ref={viewport} role="log" aria-label="Chat messages">
           <div className="thread-content">
           {remote.older && <button type="button" onClick={()=>remote.older()}>Load older messages</button>}
-          {!visible.length && (labelId && filterLoaded && !numbers.length
+          {!visible.length && (labelId && filterLoaded && !campaignMembers.length
             ? <div className="empty"><Icon name="contacts" /><h2>No one to message in this campaign</h2><p>{emptyLabelReason}</p></div>
             : <div className="empty"><Icon name="chat" /><h2>Start a conversation</h2><p>{key ? "Type a message or attach a file." : "Select a chat or enter recipients to begin."}</p></div>)}
           {attachmentGroups(visible).map(({items})=>items.length===1 ? renderMessage(items[0]) :
             <AttachmentAlbum messageBody={messageBody} key={"album:"+items[0].id} items={items} renderMessage={renderMessage}/>)}
           </div>
         </div>
-        <form onSubmit={submit}>
+        <form onSubmit={submit} ref={composer}>
+          {labelId && campaignMembers.length > 1 && <div className={"bulk-bar" + (numbers.length ? "" : " bulk-bar-pick")} role="status">
+            <Icon name="users" size={17}/>
+            <span>{numbers.length
+              ? <>Sending to <strong>{numbers.length}</strong> of {campaignMembers.length} people in this campaign{numbers.length >= QUEUED_FROM && <> · 10–15 at a time, 10–15 minutes apart</>}</>
+              : <>This campaign has <strong>{campaignMembers.length}</strong> people. Choose up to {BULK_MAX} to message.</>}</span>
+            <button type="button" disabled={sending} onClick={() => setChoosing(true)}>{numbers.length ? "Change" : "Choose recipients"}</button>
+          </div>}
           <div className="attachment-list">{attachments.map((attachment,index) => {
             const {file,src} = attachment;
             return <fieldset key={src || index} disabled={sending} className="attachment"><div className="attach-head"><strong>{file?.name || "Attach a media link"}</strong><button type="button" aria-label="Remove attachment" onClick={()=>{discard(attachment);setAttachments(previous=>previous.filter(a=>a!==attachment));}}><Icon name="close"/></button></div>
@@ -1070,6 +1109,24 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       setLabelFilter("");
       openChat(number);
     }, sending) : panel}
+    {choosing && labelId && <RecipientPicker title={title} members={campaignMembers} initial={numbers}
+      renderName={id => /^\d+$/.test(id) ? directLabel(id) : label(id)} onClose={() => setChoosing(false)}
+      onSave={chosen => { setPicks(previous => new Map(previous).set(labelId, chosen)); setChoosing(false); setError(""); }}/>}
+    {bulkWarning && <BulkWarning warning={bulkWarning} label={label} onClose={() => setBulkWarning(null)}
+      onSendAll={() => { bulkApproved.current = bulkWarning.signature; setBulkWarning(null); setTimeout(() => composer.current?.requestSubmit()); }}
+      onLeaveOut={() => {
+        const kept = bulkWarning.recipients.filter(id => !bulkWarning.never.includes(id));
+        // The people left have all written before (or could not be checked): no second warning for them.
+        bulkApproved.current = [...kept].sort().join(",");
+        setBulkWarning(null);
+        if (labelId) setPicks(previous => new Map(previous).set(labelId, kept));
+        else {
+          // Keep the typed message and attachments on the narrowed chat.
+          const draft = {message, attachments};
+          openChat(conversationKey(kept, contacts));
+          setMessage(draft.message); setAttachments(draft.attachments);
+        }
+      }}/>}
     {hasAdminAccess && newChatOpen && <Suspense fallback={null}><NewChatDialog onClose={()=>setNewChatOpen(false)} onDone={recipients=>{
       setNewChatOpen(false);
       setLabelFilter("");

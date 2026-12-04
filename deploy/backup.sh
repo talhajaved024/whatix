@@ -10,7 +10,13 @@
 #   BACKUP_DIR=/var/backups/whatix   KEEP_DAYS=14
 #   BACKUP_AGE_RECIPIENT=age1...     # encrypt with `age` (strongly recommended before copying off-site)
 #   BACKUP_REMOTE=remote:whatix      # `rclone` destination for an off-site copy
-#   WAHA_SESSIONS_VOLUME=whatix_waha_sessions   # see `docker volume ls`; brief WAHA pause is not needed for a tar of files at rest, but schedule off-hours
+#   WAHA_SESSIONS_VOLUME=auto    # back up WAHA's login data (every paired number), so a rebuild
+#                                # or a broken session can be restored without re-pairing phones.
+#                                # `auto` finds the volume mounted at /app/.sessions in the running
+#                                # `waha` service, so a volume swapped during a recovery is never
+#                                # missed; a volume name (see `docker volume ls`) pins one instead.
+#   The archive holds every number's WhatsApp login: encrypt it (BACKUP_AGE_RECIPIENT) before it
+#   leaves the server, and restore it only into a stopped WAHA.
 set -Eeuo pipefail
 umask 077
 APP_DIR=${APP_DIR:-/opt/whatix}
@@ -46,8 +52,18 @@ gzip -9 "$DEST/whatix-$stamp.db"
 files=("$DEST/whatix-$stamp.db.gz")
 
 if [[ -n ${WAHA_SESSIONS_VOLUME:-} ]]; then
-  docker run --rm -v "$WAHA_SESSIONS_VOLUME":/s:ro -v "$DEST":/b alpine:3.20 \
-    tar czf "/b/waha-sessions-$stamp.tgz" -C /s .
+  volume=$WAHA_SESSIONS_VOLUME
+  if [[ $volume == auto ]]; then
+    cid=$("${compose[@]}" ps -q waha)
+    [[ -n $cid ]] || { echo "WAHA_SESSIONS_VOLUME=auto: the waha service is not running." >&2; exit 1; }
+    volume=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/.sessions"}}{{.Name}}{{end}}{{end}}' "$cid")
+    [[ -n $volume ]] || { echo "WAHA_SESSIONS_VOLUME=auto: no volume is mounted at /app/.sessions." >&2; exit 1; }
+  fi
+  # Chrome's Singleton* lock files would make a restored profile look "in use"; they are left out.
+  docker run --rm -v "$volume":/s:ro -v "$DEST":/b alpine:3.20 \
+    tar czf "/b/waha-sessions-$stamp.tgz" --exclude='*Singleton*' -C /s .
+  tar tzf "$DEST/waha-sessions-$stamp.tgz" >/dev/null || { echo "WAHA session archive is unreadable." >&2; exit 1; }
+  echo "WAHA sessions archived from volume $volume"
   files+=("$DEST/waha-sessions-$stamp.tgz")
 fi
 

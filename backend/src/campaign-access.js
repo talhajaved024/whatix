@@ -134,7 +134,7 @@ export function campaignAccess({session,base,headers,store,requirements,primary,
         return check(contact);
       }
       if(method==='DELETE' && path.startsWith('/messages/'))return check(await sent.chatFor(decodeURIComponent(path.slice(10)),req.userId));
-      if(post && path==='/broadcasts' && Array.isArray(req.body?.recipients)){
+      if(post && (path==='/broadcasts' || path==='/broadcasts/check') && Array.isArray(req.body?.recipients)){
         for(const id of req.body.recipients)if(!await allowed(access,id))return res.sendStatus(403);
         return next();
       }

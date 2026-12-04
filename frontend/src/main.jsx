@@ -8,6 +8,7 @@ import TeamChatDock from './components/TeamChat.jsx';
 import MobileTabs from './MobileTabs.jsx';
 import Icon from './components/Icon.jsx';
 import AccountMenu from './components/AccountMenu.jsx';
+import NumberHealthBanner from './components/NumberHealthBanner.jsx';
 import {AddNumber,InboxSwitcher} from './AddNumber.jsx';
 import {SESSION,campaignToResume,forgetResume,openChatIn,openInbox,secondary,useInboxSession} from './inbox.js';
 import {OPEN_REMINDER} from './crm.js';
@@ -271,6 +272,7 @@ function AuthGate(){
  </Boundary>;
  return <><Boundary name="idle warning" quiet><IdleGuard/></Boundary>
   {impersonating && <ImpersonationBar user={user} actor={impersonationActor()}/>}
+  {superUser && !impersonating && <Boundary name="number health" quiet><NumberHealthBanner onOpenNumbers={()=>changeTab('numbers')}/></Boundary>}
   {logoutError && <div className="app-alert" role="alert">{logoutError}</div>}
   {switchedTo && <div className="app-alert app-notice" role="status"><span>This browser is now signed in as <strong>{switchedTo}</strong>, because that account signed in in another tab. One browser holds one Whatix account at a time. Use a separate browser profile or a private window for a second account.</span>
    <button type="button" aria-label="Dismiss" onClick={()=>setSwitchedTo('')}><Icon name="close" size={16}/></button></div>}

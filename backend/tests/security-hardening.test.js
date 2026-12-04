@@ -152,7 +152,7 @@ test('send bodies, limits, refresh replay, password change and stream caps',{tim
   assert.equal((await call(alice,'POST','/sendText',{session:'hard-test',chatId:'923000000101@c.us',text:'later'})).status,200);
 
   // Broadcasts: at most three unfinished jobs per person.
-  const many=Array.from({length:40},(_,i)=>String(923000000300+i));
+  const many=Array.from({length:30},(_,i)=>String(923000000300+i));
   for(let i=0;i<3;i++)assert.equal((await call(admin,'POST','/broadcasts',{id:randomUUID(),recipients:many,kind:'text',text:'b'+i})).status,202);
   assert.equal((await call(admin,'POST','/broadcasts',{id:randomUUID(),recipients:many,kind:'text',text:'b4'})).status,429);
 

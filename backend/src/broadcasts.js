@@ -6,11 +6,20 @@ const kinds=new Map([['text','sendText'],['document','sendFile'],['image','sendI
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const minBatchSize=10;
-// One person cannot flood the shared queue: a recipient ceiling per job and a
-// few unfinished jobs per person at a time.
-const MAX_RECIPIENTS=5000;
+// Bulk messages are what get WhatsApp numbers restricted, so they are kept small
+// and slow: at most BULK_MAX recipients per send, sent 10-15 at a time with a
+// 10-15 minute pause between batches, a few unfinished jobs per person, and a
+// daily ceiling of distinct recipients per WhatsApp number (all senders together).
+export const BULK_MAX=30;
 const MAX_ACTIVE_JOBS=3;
+const DAY_MS=24*60*60*1000;
+export const DEFAULT_DAILY_LIMIT=100;
+export function dailyLimitFromEnv(value=process.env.BULK_DAILY_LIMIT_PER_NUMBER){
+  const limit=Number(value);
+  return Number.isSafeInteger(limit) && limit>=BULK_MAX?limit:DEFAULT_DAILY_LIMIT;
+}
 function nextBatchSize(){return randomInt(minBatchSize,15 + 1);}
+const nextGap=()=>randomInt(10 * 60_000,15 * 60_000 + 1);
 
 function normalize(input){
   if(!input || typeof input.id!=='string' || !uuid.test(input.id) || !Array.isArray(input.recipients))return;
@@ -55,7 +64,7 @@ function summary(job,queued){
 
 // Single-process worker, matching the backend's session store. Each committed
 // cursor precedes its external send; uncertain outcomes are never auto-retried.
-export async function broadcastQueue(store,{send,canSend}){
+export async function broadcastQueue(store,{send,canSend,dailyLimit=DEFAULT_DAILY_LIMIT}){
   const jobs=new Map();
   const key=(owner,id)=>owner+'-'+id;
   const statePath=j=>key(j.owner,j.id)+'.json';
@@ -88,7 +97,7 @@ export async function broadcastQueue(store,{send,canSend}){
     const results=[...job.results,result];
     const more=results.length<job.recipients.length;
     const pause=more && results.length===job.batchEnd;
-    return {...job,results,inFlight:false,nextBatchAt:pause?Date.now()+randomInt(10 * 60_000,20 * 60_000 + 1):0,
+    return {...job,results,inFlight:false,nextBatchAt:pause?Date.now()+nextGap():0,
       batchEnd:pause?Math.min(job.recipients.length,results.length+nextBatchSize()):job.batchEnd};
   }
   let timer,running=false,closed=false;
@@ -138,13 +147,29 @@ export async function broadcastQueue(store,{send,canSend}){
   }
   function wake(){if(!running && !closed){clearTimeout(timer);timer=setTimeout(work,0).unref();}}
   wake();
+  // Distinct recipients of this number's bulk sends in the last 24 hours. Job
+  // records stay on disk after they finish, so the count survives a restart.
+  // A person messaged twice in a day (an album, a follow-up) counts once.
+  function allowance(){
+    const since=Date.now()-DAY_MS;
+    const recent=[...jobs.values()].filter(j=>j.createdAt>since).sort((a,b)=>a.createdAt-b.createdAt);
+    const reached=new Set(recent.flatMap(j=>j.recipients));
+    const used=reached.size;
+    // When the oldest job in the window leaves it, its recipients stop counting.
+    const resetAt=recent.length?recent[0].createdAt+DAY_MS:0;
+    return {limit:dailyLimit,used,remaining:Math.max(0,dailyLimit-used),resetAt,maxRecipients:BULK_MAX,reached};
+  }
   let admission=Promise.resolve();
   const router=Router();
+  router.get('/allowance',(_req,res)=>{
+    const {reached:_,...answer}=allowance();
+    res.set('Cache-Control','no-store').json(answer);
+  });
   router.post('/',async(req,res)=>{
     const input=normalize(req.body);
     if(!input)return res.status(400).json({error:`Expected a UUID, more than ${minBatchSize} distinct direct recipients and a valid message`});
     const {id,recipients,kind,body}=input;
-    if(recipients.length>MAX_RECIPIENTS)return res.status(400).json({error:`A broadcast can reach at most ${MAX_RECIPIENTS} recipients. Split the list.`});
+    if(recipients.length>BULK_MAX)return res.status(400).json({error:`A bulk message can go to at most ${BULK_MAX} people at a time. Choose fewer recipients.`});
     const owner=req.userId;
     const payload=JSON.stringify(body);
     const digest=createHash('sha256').update(JSON.stringify([kind,recipients])).update(payload).digest('hex');
@@ -153,6 +178,9 @@ export async function broadcastQueue(store,{send,canSend}){
       if(existing)return existing.digest===digest ? existing : null;
       const active=[...jobs.values()].filter(j=>j.owner===owner && j.results.length<j.recipients.length).length;
       if(active>=MAX_ACTIVE_JOBS)return 'busy';
+      const today=allowance();
+      const added=recipients.filter(number=>!today.reached.has(number)).length;
+      if(today.used+added>dailyLimit)return {limited:today,added};
       const job={id,owner,recipients,kind,digest,createdAt:Date.now(),batchEnd:Math.min(recipients.length,nextBatchSize()),nextBatchAt:0,inFlight:false,results:[]};
       await store.put(payloadPath(job),payload);
       await commit(job,true);
@@ -164,6 +192,13 @@ export async function broadcastQueue(store,{send,canSend}){
       const job=await task;
       if(!job)return res.status(409).json({error:'Broadcast ID already used for a different request'});
       if(job==='busy')return res.status(429).json({error:`You already have ${MAX_ACTIVE_JOBS} broadcasts in progress. Wait for one to finish.`});
+      if(job.limited){
+        const {used,remaining,resetAt}=job.limited;
+        res.set('Retry-After',String(Math.max(1,Math.ceil((resetAt-Date.now())/1000))));
+        return res.status(429).json({error:`This WhatsApp number has already sent bulk messages to ${used} people today (limit ${dailyLimit} a day). `+
+          (remaining?`You can reach ${remaining} more new people today; this send has ${job.added}.`:'Try again tomorrow.'),
+          limit:dailyLimit,used,remaining,resetAt});
+      }
       res.status(202).json(progress(jobs.get(key(owner,id))));
     }catch{res.status(503).json({error:'Could not store broadcast'});}
   });

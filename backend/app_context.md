@@ -14,6 +14,7 @@ From the backend directory, use Node.js 20.17 or newer (CI uses 22), install loc
 | --- | --- |
 | `PORT` | Defaults to 8080. Both local and example environments specify 8080. The HTTP listener binds all IPv4 interfaces. The sibling Vite development server listens on 5173 and proxies `/api` to `http://127.0.0.1:8080`. |
 | `WAHA_URL`, `WAHA_SESSION` | Default to `http://127.0.0.1:3000` and `TEST_BULK`. `WAHA_SESSION` is the main number; other sessions in WAHA are found at runtime. The same base URL drives HTTP and WebSocket access. |
+| `BULK_DAILY_LIMIT_PER_NUMBER` | Optional. How many distinct people one WhatsApp number may reach with bulk messages in any 24 hours, counted across all its users. Default 100; values below 30 (one full bulk send) fall back to 100. See [Background broadcasts](#background-broadcasts). |
 | `WAHA_DASHBOARD_USERNAME`, `WAHA_DASHBOARD_PASSWORD` | Optional. Basic-auth login the backend sends to WAHA's bundled dashboard when admins open the **Add Number** tab. The username defaults to `admin`. Without a password, the browser's own Basic-auth header is passed on. |
 | `WAHA_API_KEY` | Required. Sent to WAHA in the HTTP `X-Api-Key` header or the server-side WebSocket query string. Redact that query string from proxy logs. |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | Identifies the sole account with the `super_user` role. The local configuration uses `super_user`; the code fallback username is `admin`. The bootstrap password is required when creating or migrating a workbook. Production rejects the literal default password unless `ALLOW_INSECURE_DEMO_CREDENTIALS=true`. |
@@ -75,6 +76,13 @@ For a VPS cutover, stop the old Whatix backend before taking the final copy of `
 | `sent`, `personal:<hash>`, `labels:<hash>`, `broadcasts:<hash>` | Sent-message ownership, hidden chats, label deletions and broadcast jobs (described in their own sections). `<hash>` is the SHA-256 of the session name. |
 
 Before upgrading an existing file, the backend writes a consistent copy beside it with `VACUUM INTO`, named `whatix.db.pre-v<N>-<time>.bak`. A database newer than this code refuses to start. On the VPS, `deploy/backup.sh` (run nightly at 02:30 by `whatix-backup.timer`) takes an integrity-checked online copy of the database, compresses it, can encrypt it with `age` and copy it off the server, and prunes old copies (14 days by default). It can also back up the WAHA session volume so paired numbers survive a rebuild. Settings go in `/etc/whatix-backup.env`.
+
+**WAHA login data backup (4 December 2026).** Set `WAHA_SESSIONS_VOLUME=auto` in that file. The script then finds the volume mounted at `/app/.sessions` in the running `waha` service, so a volume swapped during a recovery is never missed. A volume name pins one instead.
+- It archives the volume read-only through an `alpine:3.20` container, leaving out Chrome's `Singleton*` lock files (a restored profile would otherwise look "in use").
+- It checks that the archive is readable (`tar tzf`).
+- It prunes old archives with the database copies.
+
+The archive holds every number's WhatsApp login. Set `BACKUP_AGE_RECIPIENT` so it is encrypted before it leaves the server, and restore it only into a stopped WAHA. A restore brings back a session's files, not a number WhatsApp has restricted.
 
 If the database was initialized using the JWT fallback, set `WHATIX_PASSWORD_SECRET` to the **previous** access secret before rotating `JWT_ACCESS_SECRET`. A new random password secret would require re-encrypting the account verifiers. WAHA remains the source of WhatsApp chat content and labels. Browser-specific caches and short-lived login sessions keep their existing lifecycles.
 
@@ -238,6 +246,22 @@ A number leaves in one of two ways: the super user deletes its session on the Ad
 
 `tests/number-retirement.test.js` covers it.
 
+### Number health alert (Super Admin)
+
+`src/number-health.js` watches every WAHA session so the Super Admin learns at once when a number stops working, instead of from a confused client. It runs one background loop per process, every 30 seconds, using the same `directory({fresh:true})` read as the number list, so it adds one `/api/sessions` call per round.
+- For each number it keeps `{status,since,lastWorkingAt,phone}`.
+  - The phone comes from `me.id` while the number works and is remembered afterwards, so a failed number still shows which phone it was.
+  - The state is saved in `app_records` namespace `number-health` only when a status or phone changes (each change is also logged as a warning). It survives a restart, so "down since" stays true.
+  - A number deleted from WAHA is forgotten.
+- A number counts as down when it is not `WORKING` for 90 seconds (`graceMs`), so a normal restart or reconnect raises nothing. `FAILED` is reported at once.
+- If WAHA does not answer, the report says WAHA itself is down, after the same grace period.
+
+`GET /api/admin/number-health` (Super Admin only; others 403; `no-store`) returns:
+- `{checkedAt,waha:{ok,since},numbers:[…],total}`.
+- Each problem number is `{name,status,phone,since,lastWorkingAt,main}`, where `main` marks the `WAHA_SESSION` number.
+
+`tests/number-health.test.js` covers it: the grace period, FAILED at once, the remembered phone, the state across a restart, recovery, a deleted session, and WAHA being down.
+
 ## Request and data flow
 
 ### Brand Matrix offline intake
@@ -371,13 +395,38 @@ The admin grids ask for one page at a time with `?page=N&pageSize=M` (default 10
 
 ### Background broadcasts
 
-Limits: up to 5,000 recipients per broadcast and 3 unfinished broadcasts per user at a time (a fourth returns 429). For a regular user, every recipient must be one of their contacts on that number.
+**Why the limits are tight (4 December 2026).** The HOPE1 number stopped connecting a few days after one bulk send of about 213 messages to 213 different people. The phone still links, but WAHA never gets past "loading chats" and ends in a 500 / FAILED. The likeliest cause is WhatsApp flagging the number for bulk messages to people who never wrote to it. That is unproven, but it is the risk the limits below are built against. Whatix is sold to a client, so a number lost this way is a support incident. The official WhatsApp Cloud API remains the durable route for real marketing volume.
+
+Limits (`src/broadcasts.js`):
+- **At most 30 recipients per broadcast** (`BULK_MAX`; it was 50 until later on 4 December 2026, lowered at the owner's request). More returns 400 "A bulk message can go to at most 30 people at a time. Choose fewer recipients."
+- **3 unfinished broadcasts per user** at a time (a fourth returns 429).
+- **A daily limit per WhatsApp number**: distinct people reached by bulk messages from that number in the last 24 hours, counted across every user of the number. The default is 100 (`DEFAULT_DAILY_LIMIT`). Set it with `BULK_DAILY_LIMIT_PER_NUMBER`; values below 30 (`BULK_MAX`) or non-integers fall back to 100. Someone already reached in the window does not count again.
+  - A send that would go over returns 429 with `Retry-After` and `{error,limit,used,remaining,resetAt}`, and the error names how many more new people the number may reach today.
+  - The window slides: `resetAt` is when the oldest counted broadcast turns 24 hours old.
+  - Job records are kept after completion, which is what makes the count possible.
+- For a regular user, every recipient must be one of their contacts on that number.
+
+**Known gap.** The direct-send flow (10 or fewer recipients, sent by the browser) does not count toward the daily limit. It still gets the never-messaged warning in the browser and the 120 sends per minute limit.
+
+`GET /api/broadcasts/allowance` returns `{limit,used,remaining,resetAt,maxRecipients}` for the open number, with `Cache-Control: no-store`. The browser shows it in the recipient picker.
+
+`POST /api/broadcasts/check` takes `{recipients:[…]}` (1–50, phone digits or `@c.us`/`@lid` ids; 400 otherwise). It returns `{checked,neverMessaged,unknown}`, each in input order:
+- `neverMessaged`: people who have never written to this number.
+- `unknown`: people whose history could not be read. The browser treats them like never-messaged.
+- The route needs the number connected (409 otherwise; 502 if WAHA fails).
+- The number gate checks it like `/broadcasts`, so a regular user may only check their own contacts.
+- The logic is in `src/recipient-history.js`:
+  1. Read the chat list once (`chats.get`), which knows both the phone and linked (`@lid`) id of each chat.
+  2. A recipient with **no chat at all is never-messaged without being probed**. Reading messages of a chat that does not exist makes WEBJS create an empty "phantom" chat.
+  3. A chat whose last message is from the customer (and is not a system row) counts as having written.
+  4. Any other chat gets one read of its last 20 incoming messages (`filter.fromMe=false`, no media), at most 6 in parallel.
+  5. "Has written" answers are cached (up to 5,000 keys) until the number is removed (`app.forget`). "Never" answers are not cached, so a reply shows at once.
 
 Use the existing direct-send flow for up to 10 distinct recipients. For larger audiences, authenticate and send one POST to `/api/broadcasts` with a client-generated UUID `id`, an ordered `recipients` array, a `kind` (text, document, image, video, or voice), and `text` (message or caption). Media includes one `file` with filename, mimetype, and either Base64 data or an HTTP(S) URL. Video and voice accept boolean `convert`. Use the existing upload size check. For URL media, the backend downloads the link once when the job is accepted (public addresses only, see [Security hardening](#security-hardening)) and the job keeps the downloaded data, so the link need not stay up. Pass the reviewed membership snapshot. Numeric recipients and equivalent PN chat IDs are normalized and deduplicated. LIDs remain separate identities; resolve known aliases in the existing audience picker before counting.
 
 POST returns 202 with a progress snapshot. Retry an uncertain submission with the identical UUID and payload. A conflicting reuse returns 409; invalid requests and audiences of 10 or fewer return 400. Poll authenticated `GET /api/broadcasts/:id` from the owning account. It returns 404 for unknown or other owners' jobs. Both responses contain id, status (queued, sending, waiting, completed, completed_with_errors), total, processed, sent, unsuccessful, nextBatchAt (Unix milliseconds or zero), and results in submission order. Each result has canonical chat ID `number`, boolean `ok`, optional receipt `id` and numeric `ack`, or an error. Sent counts WAHA HTTP acceptance. Delivery/read state comes from the usual acknowledgements.
 
-The worker processes jobs FIFO, one recipient at a time in randomly sized chunks of 10–15, with a potentially smaller final chunk. A fresh random delay of 10–20 minutes begins after each nonfinal chunk. Work continues after browser close and logout. The worker checks for a banned/deleted sender before processing each chunk. Keep the backend and WAHA running and persist the Whatix SQLite database. A restart resumes from the saved position and deadline. An interrupted, unconfirmed send is recorded as unsuccessful without resending. Payloads are deleted after completion. Job IDs, recipient lists and receipt results remain on disk for history and duplicate prevention. Run a single backend process against this database.
+The worker processes jobs FIFO, one recipient at a time in randomly sized chunks of 10–15, with a potentially smaller final chunk. A fresh random delay of 10–15 minutes begins after each nonfinal chunk (so 30 people take up to about 30 minutes). Work continues after browser close and logout. The worker checks for a banned/deleted sender before processing each chunk. Keep the backend and WAHA running and persist the Whatix SQLite database. A restart resumes from the saved position and deadline. An interrupted, unconfirmed send is recorded as unsuccessful without resending. Payloads are deleted after completion. Job IDs, recipient lists and receipt results remain on disk for history and duplicate prevention. Run a single backend process against this database.
 
 ### Incoming call notifications
 
@@ -635,7 +684,7 @@ A full security, architecture, database and performance audit ran on 27 November
 - **Media links (SSRF):** `src/media-fetch.js` downloads "media link" attachments itself, never WAHA: public addresses only, ports 80 and 443, redirects re-checked, the address actually connected to checked (no DNS rebinding), at most 37 MB.
 - **Headers:** helmet on every response; API responses carry a deny-everything Content-Security-Policy (except the proxied WAHA dashboard under `/api/admin/waha-ui`). The built frontend carries its own CSP meta tag. `deploy/reference/Caddyfile` adds `nosniff`, framing protection (`frame-ancestors 'self'`, `X-Frame-Options`) and the other edge headers, and caps request bodies at 60 MB.
 - **Origins:** state-changing requests from a foreign `Origin` get 403.
-- **Rate limits:** login per IP and per account; 10 password changes per 15 minutes; 120 sends and 60 label additions per minute per user per number; 3 active broadcasts per user, 5,000 recipients each; 8 live streams per user per inbox. The password, send and label limits use `windowLimiter` in `src/rate-limits.js`, an in-memory sliding window per key that also computes `Retry-After`. It is in memory because the backend is a single process.
+- **Rate limits:** login per IP and per account; 10 password changes per 15 minutes; 120 sends and 60 label additions per minute per user per number; 3 active broadcasts per user, 30 recipients each, and a daily limit of distinct bulk recipients per number (`BULK_DAILY_LIMIT_PER_NUMBER`, default 100; see [Background broadcasts](#background-broadcasts)); 8 live streams per user per inbox. The password, send and label limits use `windowLimiter` in `src/rate-limits.js`, an in-memory sliding window per key that also computes `Retry-After`. It is in memory because the backend is a single process.
 - **Sign-in limits (2 December 2026 QA pass, `src/login-trust.js`):** failed sign-ins count per IPv4 address and per IPv6 /64 (`networkOf`), so one IPv6 host cannot rotate addresses for fresh attempts. The per-account limit (30 failures in 15 minutes) no longer lets a stranger lock an owner out: a network the account signed in from successfully within 30 days skips it (`knownNetworks`, in memory, so after a restart a network becomes known again at the next successful sign-in). New addresses are still refused (429) once an account is over the limit. An unknown username runs the same scrypt as a wrong password (`accounts.login`), so the response time does not reveal which usernames exist.
 - **Uploaded workbooks (`src/xlsx-guard.js`):** before ExcelJS sees an Excel import, every zip entry is actually unpacked with a hard output cap (50 MB in total, at most 2,000 entries, no ZIP64), whatever sizes the zip claims. A "zip bomb" gets 413 instead of exhausting the server's memory; an unreadable file gets 422.
 - **Upstream errors:** a WAHA API-key rejection is logged with its setup hint (`WAHA_API_KEY`, `WAHA_URL`); the user sees only that the WhatsApp service is unavailable.
@@ -697,6 +746,15 @@ At the final peak, every action's p95 was under 100 ms, except the admin chat li
 - **Limits of the test:** it ran on the development computer (16 cores) with a mock WAHA at 40 ms per answer. The real WAHA (one browser per number) and the VPS will set their own limits, so a check on the server itself is still worth doing once these changes are deployed. The first run's admin chat list also served 10,000 chats per number from the mock; later runs served each number's own customers.
 
 ## Verification and coverage
+
+**4 December 2026, later: at most 30 per bulk send.** `BULK_MAX` lowered from 50 to 30 on both sides. `npm test` passed all 99 tests; `tests/broadcasts.test.js` and the broadcast part of `tests/security-hardening.test.js` (3 unfinished jobs of 30) were adjusted.
+
+**4 December 2026, safer bulk sends, number-health alert and WAHA login backups.** `npm test` passed all 99 tests. New and changed tests:
+- `tests/broadcasts.test.js`: gaps of 10–15 minutes, a 30-recipient job in 2–3 chunks, 31 recipients refused (400), and the daily limit. That test sets a limit of 60 and checks: the counting across owners, overlaps counted once, 429 with `remaining`, and the window sliding after 24 hours.
+- `tests/recipient-history.test.js` (new): no probe for chats that do not exist, the last-message shortcut, linked ids, the "has written" cache, `unknown` on read errors and `recipientKey`.
+- `tests/number-health.test.js` (new): see [Number health alert](#number-health-alert-super-admin).
+
+The screens were checked in Chrome on a throwaway stack on 127.0.0.1 against a mock WAHA: a 70-person campaign, 30 of the chosen 50 never-messaged, and a failed HOPE1 (see the frontend document). `deploy/backup.sh` passed `bash -n`, and the `Singleton` exclusion was tried with Alpine's tar. Nothing was checked against the live server.
 
 **2 December 2026, campaigns and projects assigned to users (schema 17).** `npm test` passed all 81 tests. `tests/crm.test.js` covers assigning (admins only, own realm, 404 across realms), a user's lists holding only their items, filing within them and the 403s outside them. `tests/realm-isolation.test.js` covers assignment across realms.
 
@@ -762,7 +820,7 @@ A follow-up evaluation ran 62 real names through the full live flow twice and ac
 - 12 American, including "Hope Williams", "Mary-Kate Olsen" and "Connor O'Brien"
 - 20 from elsewhere, including Vietnamese, Japanese, German, Spanish, Nigerian, Turkish, Russian and Polish names, Arabic "bin" and Dutch "van" particles, and Urdu, Hindi and Chinese scripts
 
-It rejected all 14 non-names in both runs, including Spider Man, Laptop, "No name" and "Qwerty". After the `unsure` verdict was added, all 62 real names were still accepted without a confirmation question. Sunny, Sky, Prince, King Khan and "Tlha Javd" got the confirmation question. Live flows were checked for yes, no then a re-write, "What?" then haan, a second confirmation, and bilkul. Qwen can vary on borderline single words; "Moon", a Korean surname, was accepted in one run and rejected in another. "Elon Musk" was accepted as a real person's name. `tests/away-intent.test.js` covers the validation with a mocked model and the worldwide name forms with the code rules. One draft in the earlier runs hit the 60-second Ollama timeout. The live `data/offline requirements.xlsx` still contains test rows with junk names and requirements written by earlier versions (IDs 1, 4, 5 and 6). They have not been cleaned up. `tests/broadcasts.test.js` covers progress, deduplication, uncertain sends and the 170-recipient example across simulated chunk deadlines.
+It rejected all 14 non-names in both runs, including Spider Man, Laptop, "No name" and "Qwerty". After the `unsure` verdict was added, all 62 real names were still accepted without a confirmation question. Sunny, Sky, Prince, King Khan and "Tlha Javd" got the confirmation question. Live flows were checked for yes, no then a re-write, "What?" then haan, a second confirmation, and bilkul. Qwen can vary on borderline single words; "Moon", a Korean surname, was accepted in one run and rejected in another. "Elon Musk" was accepted as a real person's name. `tests/away-intent.test.js` covers the validation with a mocked model and the worldwide name forms with the code rules. One draft in the earlier runs hit the 60-second Ollama timeout. The live `data/offline requirements.xlsx` still contains test rows with junk names and requirements written by earlier versions (IDs 1, 4, 5 and 6). They have not been cleaned up. `tests/broadcasts.test.js` covers progress, deduplication, uncertain sends, the 30-recipient example across simulated chunk deadlines and the daily limit per number.
 
 A separate replay used the installed local Qwen model, a disposable Excel workbook and simulated WhatsApp delivery. It exercised repeated interest, withdrawal, a subsequent acknowledgment and clarification, and a confirmed callback-number change. Actual handset behavior and live outbound delivery were outside that replay.
 
