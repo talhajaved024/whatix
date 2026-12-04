@@ -132,6 +132,7 @@ test('realms never reach each other\'s chats, messages, media or live events', {
       ['delete message','DELETE',p+'/messages/true_'+enc+'_ABC'],
       ['deletion state','POST',p+'/messages/deletion-state',{ids:['true_'+chat+'_ABC']}],
       ['chat list','GET',p+'/chat-list'],
+      ['chat list page','GET',p+'/chat-list?limit=20&offset=0&phones=1'],
       ['labels','GET',p+'/'+s+'/labels'],
       ['business labels','GET',p+'/business-labels'],
       ['label a contact','POST',p+'/business-labels/1/contacts',{phoneNumber:String(customer)}],
@@ -184,6 +185,15 @@ test('realms never reach each other\'s chats, messages, media or live events', {
     const s=person.holds[0];
     assert.ok(Array.isArray(await ok(person.who,'GET',inbox(s)+'/'+s+'/chats/'+enc+'/messages?limit=20')),person.who.name+' reads their own customer\'s messages on '+s);
     assert.equal((await call(person.who,'GET',inbox(s)+'/incoming-text')).stream,true,person.who.name+' receives live events on '+s);
+  }
+  // The chat tab's paged list (admins): one page and where to continue; bad paging is refused.
+  for(const person of people.filter(person=>person.admin)){
+    const p=inbox(person.holds[0]);
+    const page=await ok(person.who,'GET',p+'/chat-list?limit=20&offset=0');
+    assert.deepEqual(page.chats.map(chat=>chat.id),[chat],person.who.name+' gets their own number\'s first page');
+    assert.equal(page.next,null,person.who.name+': the end of a one-chat list');
+    for(const bad of ['limit=0','limit=51','limit=x','limit=20&offset=-1','limit=20&offset=1.5','limit=20&offset=10001'])
+      assert.equal((await call(person.who,'GET',p+'/chat-list?'+bad)).status,400,person.who.name+': '+bad+' is refused');
   }
   // A regular user holds one number of their realm, not every number of it.
   // (refused by the per-user check inside the realm, not the number gate between realms)

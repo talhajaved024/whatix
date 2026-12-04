@@ -1026,6 +1026,12 @@ body{overflow-x:clip}
 @keyframes list-shimmer{from{background-position:100% 0}to{background-position:-100% 0}}
 @media(prefers-reduced-motion:reduce){.list-loader-row :is(i,b){animation:none}}
 :root[data-perf=lite] .list-loader-row :is(i,b){animation:none}
+/* The end of the chat list (components/MoreChats.jsx): more chats load as it nears view;
+   the button is the same request by keyboard or click. Quiet, so it never reads as a row. */
+.more-chats{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 4px 4px;min-width:0}
+.more-chats>button{width:auto;min-height:0;padding:6px 14px;border-radius:999px;font-size:13px;font-weight:600;color:#145c48;background:transparent;border:1px dashed #b9d3c6;box-shadow:none}
+.more-chats>button:hover,.more-chats>button:focus-visible{background:#eef6f1;border-style:solid}
+.more-chats.error{font-size:13px;text-align:center}
 /* Who assigned a customer, in the bell (components/WaitingAlerts.jsx). */
 .waiting-role{margin:0 2px 0 6px;padding:1px 7px;font-size:11px;font-weight:700;font-style:normal;letter-spacing:.03em;color:#174d3d;background:#d3f0de;border-radius:999px;vertical-align:1px}
 .waiting-note{font-style:normal;color:#52675e}

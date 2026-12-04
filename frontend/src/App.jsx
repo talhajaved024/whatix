@@ -3,6 +3,9 @@ import {InboxSwitcher} from "./AddNumber.jsx";
 import DeleteChatDialog from "./components/DeleteChatDialog.jsx";
 import {LabelHighlights,ContactHighlight} from "./components/LabelHighlights.jsx";
 import ListLoader from "./components/ListLoader.jsx";
+import MoreChats from "./components/MoreChats.jsx";
+// Chat list rows drawn at first, and how many more each time it is scrolled to the end.
+const ROW_WINDOW = 60, ROW_STEP = 40;
 import RenameContact from "./components/RenameContact.jsx";
 import {AliasContext,useContactAliases} from "./contact-aliases.js";
 import DeleteLabelDialog from "./components/DeleteLabelDialog.jsx";
@@ -693,6 +696,26 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     }
     return ids;
   },[contacts,remote.directory,threads]);
+  // The chat list's rows, most recently active first. Under a campaign filter,
+  // members whose chat has not been paged in yet are listed too (without a
+  // preview until it arrives), since the list only holds the newest chats.
+  const chatRows = (() => {
+    const rows = [...threads.entries()].filter(([id])=>!id.startsWith("label:") && visibleToUser(id) && (!filterLabel || labelMembers.has(id)));
+    if (filterLabel) for (const id of labelMembers) if (!threads.has(id) && visibleToUser(id)) rows.push([id,[]]);
+    return rows.sort((a,b)=>lastActive(b)-lastActive(a));
+  })();
+  // Rows drawn so far: a long list (a big campaign, many pages) grows as it is
+  // scrolled instead of drawing every row at once. Starts again per campaign.
+  const [rowLimit,setRowLimit] = useState(ROW_WINDOW);
+  useEffect(() => setRowLimit(ROW_WINDOW), [filterLabel]);
+  const moreRows = chatRows.length > rowLimit;
+  // Next page of chats from the server: only for the whole list (a campaign's
+  // members are all listed already).
+  const morePages = !filterLabel && (remote.more || remote.loadingMore || remote.moreError);
+  function showMoreChats() {
+    if (moreRows) setRowLimit(limit => limit + ROW_STEP);
+    else if (!filterLabel) remote.more?.();
+  }
   const labelChats=useMemo(()=>Array.from(threads.keys())
     .filter(id=>/^\d+(?:@(lid|c\.us|s\.whatsapp\.net))?$/.test(id))
     .map(id=>({key:id,contactId:photoIds.get(id)??id})),[threads,photoIds]);
@@ -1016,7 +1039,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         </div>
         {restricted && <AssignedList onOpen={openChat} onLoaded={setAssignedNumbers} current={key} disabled={sending} fresh={newCustomers}/>}
         <nav className="chat-list" aria-label="Saved conversations">
-          {[...threads.entries()].filter(([id])=>!id.startsWith("label:") && visibleToUser(id) && (!filterLabel || labelMembers.has(id))).sort((a,b)=>lastActive(b)-lastActive(a)).map(([id,items])=>{
+          {chatRows.slice(0,rowLimit).map(([id,items])=>{
             const members = id.split(",");
             const broadcast = members.length > 1;
             const latest = items.at(-1);
@@ -1038,6 +1061,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             </div>;
           })}
           {remote.loading && !remote.directory.size && <ListLoader rows={threads.size ? 3 : 7} label="Loading chats…"/>}
+          {!remote.loading && (moreRows || morePages) && <MoreChats onMore={showMoreChats}
+            busy={!moreRows && remote.loadingMore} error={moreRows ? "" : remote.moreError} progress={Math.min(rowLimit,chatRows.length)}/>}
         </nav>{remote.error &&<div className="error" role="status">{remote.error}<button type="button" onClick={remote.retry}>Retry history sync</button></div>}{storageError && <small className="error" role="alert">{storageError}</small>}
       </aside>
       <section className="window" aria-label="Selected conversation">

@@ -625,6 +625,16 @@ For read receipts, the server keeps an in-memory map of message ID to sender and
 
 **Caching.** A build is reused for 15 s unless a message arrived since (`invalidate()`), and concurrent requests share one build. `?stale=1` (the Assign Contacts list, which only needs who the contacts are) accepts a build up to 10 minutes old.
 
+**Paged mode (4 December 2026), used by the chat tab.** With `?limit=N` (1–50) and `?offset=M` (0–10,000; 400 otherwise), the route answers one page, newest first: `{chats, recent, next, phones?}`. The whole-list form above stays for the Assign Contacts popup.
+- **Why.** In a demo, four newly paired numbers with long histories took a long time to show their chat list. Nothing appeared until the whole list was built: every overview page in turn, then one message read per notice-only chat. On a mock number with 1,500 chats and 150 ms per WAHA call, that was 19.5 s. The first page now takes 0.9 s, and each further page 0.4–0.7 s.
+- **Pages never come up short.** `readPage` reads overview rows `limit` at a time until it has `limit` chats the browser will show (`shown()`, the same rule as `waha-history.js`). Notice-only and unlisted chats ride along but do not count. `offset` and `next` are positions in WAHA's overview, not counts of shown chats. `next` is null at the end. One request reads at most 200 overview rows (`scanLimit`); a stretch of notice-only chats then returns a short page with `next`, and the browser asks on.
+- **Notice checks are remembered** (`noticeRows`, up to 5,000 chats) while a chat's latest row keeps the same ID, because no message has arrived since. The whole-list build uses the same cache. Before this, every rebuild read every such chat again (238 of 255 on TEST_BULK).
+- **Sharing.** A page (`offset:limit`) is shared by concurrent requests and reused for `ttlMs` (15 s) until a message arrives. `phones` resolves only the page's own linked IDs.
+- **Number isolation.** As for the whole list: the page belongs to the paired phone. `own(account)` drops every page, notice answer and linked-ID phone when the phone changes, and the route still answers 409 if the number was re-paired mid-read.
+- **Paging shifts.** WAHA's order changes as messages arrive. A chat that jumps to the top can appear twice across pages (the browser keys chats by ID, so this is harmless). A chat deleted before the cursor can be skipped until the next reload.
+
+`tests/chat-list.test.js` covers short-page filling, `next` and the end, the notice cache, the scan cap, sharing and accounts. `tests/realm-chat-isolation.test.js` covers the paged route across realms and its 400s.
+
 **Number isolation.** A build belongs to the phone the session is paired to and is never answered for another phone. The route checks the paired phone before and after reading. If the number was re-paired meanwhile, the cache is dropped and the route answers 409 "This WhatsApp number changed. Try again." A disconnected number answers 409, and a WAHA failure 502.
 
 `tests/chat-list.test.js` covers it.
@@ -662,7 +672,7 @@ Signed-in users can create shared WhatsApp Business labels through `POST /api/bu
 | `GET /api/incoming-text` | Opens an authenticated Server-Sent Events (SSE) stream. All streams of an inbox share one upstream WAHA WebSocket (`src/upstream-hub.js`): `ready` is sent once it is open, and a dropped socket ends every stream so browsers reconnect and resync. At most 8 streams per user per inbox: a ninth closes the oldest. For regular users, events are filtered to their contacts. Emits `ready`, incoming direct messages with optional attachment metadata, `receipt` events for outgoing acknowledgements, named `call.received` and `call.ended` notifications, and the waiting-client notifications `client.waiting.snapshot`, `client.waiting` and `client.attended`. Sends heartbeats every 20 seconds and requests a three-second client reconnect delay. There is no replay buffer. |
 | `PUT /api/reaction` | Body `{messageId, reaction}`, where `messageId` is a direct-chat WAHA message ID and `reaction` is an emoji of up to 32 characters (an empty string removes it). Regular users can react only in chats they can see (403 otherwise). Returns 204, 400 for invalid input and 502 when WAHA declines or cannot be reached. |
 | `GET /api/contacts/name?contactId=…` | `contactId` must be a direct chat ID ending in `@c.us` or `@lid`. Returns `{name}`, the contact's saved or push name, or null. Values that only look like a phone number count as no name. Regular users get 403 for chats they cannot see. 400 for an invalid ID, 502 when the lookup fails. |
-| `GET /api/chat-list` | Admin roles only, per inbox. The whole chat list in one answer; see [Admin chat list in one request](#admin-chat-list-in-one-request). |
+| `GET /api/chat-list` | Admin roles only, per inbox. The whole chat list in one answer, or with `?limit=&offset=` one page of it and `next`; see [Admin chat list in one request](#admin-chat-list-in-one-request). |
 | `GET /api/history-accounts` | Any signed-in user. The device-history account IDs still valid for the caller; see [When a number leaves](#when-a-number-leaves). |
 | `/api/assignment-notices…`, `/api/contact-aliases…` | See [Assignment notifications](#assignment-notifications) and [Personal customer names](#personal-customer-names). |
 | `POST /api/admin/users/:id/impersonate`, `/api/auth/impersonation/claim`, `/api/auth/impersonation/stop`, `GET /api/admin/impersonation-log` | See [Impersonation](#impersonation-super-admin-only). |
@@ -746,6 +756,8 @@ At the final peak, every action's p95 was under 100 ms, except the admin chat li
 - **Limits of the test:** it ran on the development computer (16 cores) with a mock WAHA at 40 ms per answer. The real WAHA (one browser per number) and the VPS will set their own limits, so a check on the server itself is still worth doing once these changes are deployed. The first run's admin chat list also served 10,000 chats per number from the mock; later runs served each number's own customers.
 
 ## Verification and coverage
+
+**4 December 2026, paged chat list.** `npm test` passed all 103 tests, including 4 new ones in `tests/chat-list.test.js` and the paged route in `tests/realm-chat-isolation.test.js` (728 cross-realm attempts refused). Timed on a throwaway stack on 127.0.0.1: a mock WAHA with 1,500 chats on TEST_BULK, a quarter of them notice-only, 150 ms per call. The first page took 883 ms and the whole list 19,535 ms. The screens were checked in Chrome (see the frontend document). Nothing was checked against the live server.
 
 **4 December 2026, later: at most 30 per bulk send.** `BULK_MAX` lowered from 50 to 30 on both sides. `npm test` passed all 99 tests; `tests/broadcasts.test.js` and the broadcast part of `tests/security-hardening.test.js` (3 unfinished jobs of 30) were adjusted.
 

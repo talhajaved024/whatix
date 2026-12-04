@@ -28,10 +28,19 @@ const systemRows=new Set(['e2e_notification','notification_template','notificati
   'broadcast_notification','pinned_message','keep_in_chat','reaction','debug','newsletter_notification']);
 export const isSystemRow=msg=>systemRows.has(msg?._data?.type || msg?.type || '');
 const idOf=chat=>typeof chat?.id==='string'?chat.id:chat?.id?._serialized || '';
-const LID_CACHE=5000,MAX_CHATS=10000;
+const LID_CACHE=5000,NOTICE_CACHE=5000,PAGE_CACHE=100,MAX_CHATS=10000;
+// Paged answers (the chat tab): at most this many overview rows are read for one
+// page, so a stretch of notice-only chats cannot make one request read the whole
+// number. The browser asks for the next page if it still needs more.
+const PAGE_SCAN=200;
+// Whether the browser lists this chat (same rule as waha-history.js): a direct
+// chat or group whose latest row is a real message, or whose newest rows hold
+// one, or that could not be read (kept, as before).
+const shown=(chat,rows)=>listed.test(idOf(chat)) &&
+  (!isSystemRow(chat.lastMessage) || !Array.isArray(rows) || rows.some(row=>!isSystemRow(row)));
 
 export function chatList({base,session,headers,ttlMs=15000,staleMs=600000,pageSize=50,workers=6,now=Date.now,
-  request=(...args)=>fetch(...args),lidPhone=id=>senderPhone(id,base,session,headers)}){
+  request=(...args)=>fetch(...args),lidPhone=id=>senderPhone(id,base,session,headers),scanLimit=PAGE_SCAN}){
   const root=base+'/api/'+encodeURIComponent(session);
   async function json(path,timeoutMs){
     const response=await request(root+path,{headers:headers(),redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
@@ -45,6 +54,35 @@ export function chatList({base,session,headers,ttlMs=15000,staleMs=600000,pageSi
       while(queue.length)await work(queue.shift());
     }));
   }
+  // The newest rows of a chat whose latest row is a system notice, remembered
+  // while that latest row stays the same: no message has arrived since, so the
+  // answer still holds. Every page and rebuild used to read each such chat again
+  // (on TEST_BULK, 238 of 255 chats), which kept WAHA busy for every number.
+  const noticeRows=new Map();
+  const messageKey=msg=>typeof msg?.id==='string'?msg.id:msg?.id?._serialized || '';
+  async function recentFor(chat){
+    const id=idOf(chat),last=messageKey(chat.lastMessage);
+    const known=noticeRows.get(id);
+    if(known && last && known.last===last)return known.rows;
+    try{
+      const rows=await json('/chats/'+encodeURIComponent(id)+'/messages?limit=10&offset=0&downloadMedia=false',8000);
+      if(!Array.isArray(rows))return null;
+      if(last){
+        noticeRows.delete(id);
+        if(noticeRows.size>=NOTICE_CACHE)noticeRows.delete(noticeRows.keys().next().value);
+        noticeRows.set(id,{last,rows});
+      }
+      return rows;
+    }catch{return null;}   // unreadable: the browser keeps the chat
+  }
+  async function recentOf(chats){
+    const recent={};
+    await each(chats.filter(chat=>listed.test(idOf(chat)) && isSystemRow(chat.lastMessage)),async chat=>{
+      const rows=await recentFor(chat);
+      if(rows)recent[idOf(chat)]=rows;
+    });
+    return recent;
+  }
   async function build(){
     const chats=[];
     for(let offset=0;offset<MAX_CHATS;offset+=pageSize){
@@ -53,15 +91,32 @@ export function chatList({base,session,headers,ttlMs=15000,staleMs=600000,pageSi
       chats.push(...page);
       if(page.length<pageSize)break;
     }
-    const recent={};
-    await each(chats.filter(chat=>listed.test(idOf(chat)) && isSystemRow(chat.lastMessage)),async chat=>{
-      const id=idOf(chat);
-      try{
-        const rows=await json('/chats/'+encodeURIComponent(id)+'/messages?limit=10&offset=0&downloadMedia=false',8000);
-        if(Array.isArray(rows))recent[id]=rows;
-      }catch{ /* unreadable: the browser keeps the chat */ }
-    });
-    return {chats,recent};
+    return {chats,recent:await recentOf(chats)};
+  }
+  // One page of the list, newest first, starting at WAHA's position `offset`.
+  // Overview rows are read `limit` at a time until `limit` chats the browser
+  // will show are found, so notice-only chats do not leave a page short. `next`
+  // is the position to continue from, or null at the end of the list.
+  async function readPage(offset,limit){
+    const chats=[],recent={};
+    let position=offset,found=0;
+    while(found<limit && position-offset<scanLimit && position<MAX_CHATS){
+      const rows=await json('/chats/overview?limit='+limit+'&offset='+position,20000);
+      if(!Array.isArray(rows))throw Error('WAHA returned an invalid chat list');
+      const looked=await recentOf(rows);
+      let used=0;
+      for(const chat of rows){
+        if(found>=limit)break;
+        used++;
+        chats.push(chat);
+        const id=idOf(chat);
+        if(looked[id])recent[id]=looked[id];
+        if(shown(chat,looked[id]))found++;
+      }
+      position+=used;
+      if(used===rows.length && rows.length<limit)return {chats,recent,next:null};
+    }
+    return {chats,recent,next:position<MAX_CHATS?position:null};
   }
   // A linked ID's phone never changes; unknown ones are asked again next time.
   const lidPhones=new Map();
@@ -81,7 +136,31 @@ export function chatList({base,session,headers,ttlMs=15000,staleMs=600000,pageSi
     });
     return found;
   }
-  let cached=null,pending=null,version=0;
+  let cached=null,pending=null,version=0,owner;
+  // A different phone on this session name: nothing kept for the old one is used.
+  function own(account){
+    if(owner!==undefined && owner!==account)reset();
+    owner=account;
+  }
+  // Pages are shared while no message has arrived and for at most `ttlMs`, so
+  // several tabs or admins opening the number cost WAHA one read.
+  const pages=new Map();
+  async function page({offset=0,limit=20,phones=false,account}={}){
+    own(account);
+    const key=offset+':'+limit;
+    let entry=pages.get(key);
+    if(!entry || entry.version!==version || now()-entry.at>=ttlMs){
+      entry={version,at:now(),build:readPage(offset,limit)};
+      pages.delete(key);
+      if(pages.size>=PAGE_CACHE)pages.delete(pages.keys().next().value);
+      pages.set(key,entry);
+      entry.build.catch(()=>{if(pages.get(key)===entry)pages.delete(key);});
+    }
+    const data=await entry.build;
+    const answer={chats:data.chats,recent:data.recent,next:data.next};
+    if(phones)answer.phones=await phonesFor(data.chats);
+    return answer;
+  }
   function load(account){
     if(pending && pending.account===account)return pending.build;
     const started=version;
@@ -99,6 +178,7 @@ export function chatList({base,session,headers,ttlMs=15000,staleMs=600000,pageSi
   // Nothing built for one account is ever answered for another: a session name
   // re-paired to a different phone starts from nothing.
   async function get({stale=false,phones=false,account}={}){
+    own(account);
     if(cached && cached.account!==account)reset();
     const age=cached?now()-cached.at:Infinity;
     let entry;
@@ -117,6 +197,6 @@ export function chatList({base,session,headers,ttlMs=15000,staleMs=600000,pageSi
   // A message arrived: the next list is built afresh (the contact list may still use this one).
   function invalidate(){version++;if(cached)cached.dirty=true;}
   // The session itself changed (disconnected, re-paired): forget everything.
-  function reset(){version++;cached=null;pending=null;lidPhones.clear();}
-  return {get,invalidate,reset};
+  function reset(){version++;cached=null;pending=null;lidPhones.clear();noticeRows.clear();pages.clear();}
+  return {get,page,invalidate,reset};
 }

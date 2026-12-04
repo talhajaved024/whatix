@@ -1659,17 +1659,26 @@ async function createInboxRouter(SESSION){
       res.status(status).json(body);
     }catch{res.status(503).json({error:'Could not save message state'});}
   });
-  // The whole chat list in one answer (chat-list.js), instead of 100+ browser requests.
+  // The chat list (chat-list.js). With `limit`, one page of it, newest first,
+  // continuing from `offset` (the `next` of the previous page): the chat tab
+  // shows the first page at once and asks for more as the admin scrolls.
+  // Without it, the whole list (the Assign Contacts popup, older callers).
   const chats=chatList({base:WAHA,session:SESSION,headers:wahaHeaders});
   app.get('/api/chat-list',adminAccess,async(req,res)=>{
     res.set('Cache-Control','no-store');
+    const paged=req.query.limit!==undefined;
+    const limit=Number(req.query.limit),offset=Number(req.query.offset ?? 0);
+    if(paged && !(Number.isInteger(limit) && limit>=1 && limit<=50 && Number.isInteger(offset) && offset>=0 && offset<=10000))
+      return res.status(400).json({error:'Expected limit 1 to 50 and offset 0 to 10000.'});
     try{
       // The list belongs to the phone this session is paired to right now. It is
       // checked again after reading: a session re-paired meanwhile is refused
       // rather than answered with chats that may come from two accounts.
       const account=await access.identity({maxAgeMs:AVAILABILITY_MAX_AGE_MS});
       if(!account)return res.status(409).json({error:'This WhatsApp number is not connected.'});
-      const answer=await chats.get({stale:req.query.stale==='1',phones:req.query.phones==='1',account});
+      const phones=req.query.phones==='1';
+      const answer=paged?await chats.page({offset,limit,phones,account})
+        :await chats.get({stale:req.query.stale==='1',phones,account});
       if(await access.identity()!==account){
         chats.reset();
         return res.status(409).json({error:'This WhatsApp number changed. Try again.'});

@@ -134,6 +134,83 @@ test('linked IDs are resolved once and only when asked',async()=>{
   assert.deepEqual(asked.sort(),['11@lid','22@lid','22@lid']);   // the known one is not asked again
 });
 
+test('a page holds `limit` chats the browser shows, notice-only chats skipped, and continues where it stopped',async()=>{
+  const chats=[
+    {id:'1@c.us',lastMessage:text('a','one')},
+    {id:'2@c.us',lastMessage:notice},                    // notice-only: does not count
+    {id:'3@c.us',lastMessage:notice},                    // notice-only
+    {id:'status@broadcast',lastMessage:text('s','x')},   // never listed: does not count
+    {id:'5@lid',lastMessage:notice},                     // a real message behind the notice
+    {id:'6@c.us',lastMessage:text('b','six')},
+    {id:'7@c.us',lastMessage:notice},                    // unreadable: kept, counts
+    {id:'8@c.us',lastMessage:text('c','eight')}
+  ];
+  const fake=waha(chats,{'2@c.us':[notice],'3@c.us':[notice],'5@lid':[notice,text('d','five')]});
+  const list=make(fake,{ttlMs:0});
+  const first=await list.page({offset:0,limit:2});
+  // 1 and 5 are shown; the rows in between come along so the browser sees them too.
+  assert.deepEqual(first.chats.map(chat=>chat.id),['1@c.us','2@c.us','3@c.us','status@broadcast','5@lid']);
+  assert.equal(first.next,5);
+  assert.deepEqual(Object.keys(first.recent).sort(),['2@c.us','3@c.us','5@lid']);
+  const second=await list.page({offset:first.next,limit:2});
+  assert.deepEqual(second.chats.map(chat=>chat.id),['6@c.us','7@c.us']);
+  assert.equal(second.next,7);
+  const last=await list.page({offset:second.next,limit:2});
+  assert.deepEqual(last.chats.map(chat=>chat.id),['8@c.us']);
+  assert.equal(last.next,null);                            // the end of the list
+  assert.equal((await list.page({offset:100,limit:2})).next,null);
+});
+
+test('a notice-only chat is read once while its latest row stays the same',async()=>{
+  const chats=[{id:'1@c.us',lastMessage:{id:'n1',type:'e2e_notification'}},{id:'2@c.us',lastMessage:text('a','hi')}];
+  const fake=waha(chats,{'1@c.us':[notice]});
+  const list=make(fake,{ttlMs:0});
+  await list.page({limit:5});
+  await list.page({limit:5});
+  await list.get();
+  assert.equal(fake.count('/chats/1%40c.us/messages'),1);   // pages and the full list share the answer
+  chats[0]={id:'1@c.us',lastMessage:{id:'n2',type:'notification_template'}};
+  await list.page({limit:5});
+  assert.equal(fake.count('/chats/1%40c.us/messages'),2);   // a new latest row: read again
+  list.reset();
+  await list.page({limit:5});
+  assert.equal(fake.count('/chats/1%40c.us/messages'),3);   // a reset forgets it
+});
+
+test('one page reads at most `scanLimit` rows, and the browser asks on',async()=>{
+  const chats=Array.from({length:9},(_,i)=>({id:i+1+'@c.us',lastMessage:notice}));
+  chats.push({id:'10@c.us',lastMessage:text('a','real')});
+  const messages=Object.fromEntries(chats.slice(0,9).map(chat=>[chat.id,[notice]]));
+  const fake=waha(chats,messages);
+  const list=make(fake,{ttlMs:0,scanLimit:4});
+  const first=await list.page({limit:2});
+  assert.equal(first.chats.length,4);                     // two reads of 2, nothing shown yet
+  assert.equal(first.next,4);
+  let next=first.next,ids=[];
+  while(next!==null){const page=await list.page({offset:next,limit:2});ids.push(...page.chats.map(chat=>chat.id));next=page.next;}
+  assert.equal(ids.at(-1),'10@c.us');
+});
+
+test('pages are shared until a message arrives, and never cross accounts',async()=>{
+  let clock=1000;
+  let chats=[{id:'1@c.us',lastMessage:text('a','first')},{id:'2@c.us',lastMessage:text('b','x')}];
+  const fake={calls:0,request:url=>{fake.calls++;return waha(chats).request(url);}};
+  const list=make(fake,{now:()=>clock,ttlMs:15000});
+  await Promise.all([list.page({limit:5,account:'111'}),list.page({limit:5,account:'111'})]);
+  assert.equal(fake.calls,1);                              // concurrent tabs share one read
+  await list.page({limit:5,account:'111'});
+  assert.equal(fake.calls,1);
+  list.invalidate();
+  await list.page({limit:5,account:'111'});
+  assert.equal(fake.calls,2);                              // a message arrived: read afresh
+  clock+=16000;
+  await list.page({limit:5,account:'111'});
+  assert.equal(fake.calls,3);                              // older than the lifetime
+  chats=[{id:'9@c.us',lastMessage:text('c','other phone')}];
+  const other=await list.page({limit:5,account:'222'});
+  assert.deepEqual(other.chats.map(chat=>chat.id),['9@c.us']);   // re-paired: nothing of the old phone
+});
+
 test('a failed overview is an error, and the next request tries again',async()=>{
   let fail=true;
   const fake=waha([{id:'1@c.us',lastMessage:text('a','hi')}]);

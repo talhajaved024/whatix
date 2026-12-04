@@ -2,7 +2,7 @@ import {mentionedIds} from "./group-mentions.js";
 import {messageAuthor} from "./group-members.js";
 import { authorizedFetch } from "./auth.js";
 import { receivedMedia } from "./media.js";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { SESSION } from "./sender.js";
 import { isGroupChat, quotedMessageId } from "./conversations.js";
 import { receipt } from "./receipts.js";
@@ -10,6 +10,9 @@ import { receipt } from "./receipts.js";
 // Read at call time: the open inbox can change without a page reload.
 const base = () => "/api/" + encodeURIComponent(SESSION) + "/chats";
 const limit = 50;
+// Admins' chat list: chats per page, newest first. The first page shows at once;
+// the next is asked for as the list is scrolled near its end (MoreChats.jsx).
+export const CHAT_PAGE = 20;
 const direct = /^\d+@(?:c\.us|lid|s\.whatsapp\.net)$/;
 
 async function page(path, offset, signal, size = limit) {
@@ -133,6 +136,12 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
   const [retry,setRetry] = useState(0);
   const [more,setMore] = useState(null);
   const [request,setRequest] = useState(null);
+  // Admins' paged chat list: where the next page starts (null: none left), and
+  // the page loader of the current inbox (dropped when it changes).
+  const [cursor,setCursor] = useState(null);
+  const [loadingMore,setLoadingMore] = useState(false);
+  const [moreError,setMoreError] = useState("");
+  const pager = useRef(null);
   function append(items) {
     setMessages(previous => {
       const next = new Map(previous);
@@ -155,18 +164,20 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
       // The chat's own time (_chat.t) stands in if its last message has none.
       append(chats.map(c=>historicalMessage(c.id,c.lastMessage,Number(c._chat?.t)*1000)));
     }
-    // Admins: the whole list in one request. The server has already read the
-    // newest rows of every chat whose latest row is a system notice (`recent`),
-    // so a notice-only chat, which the phone does not list, never appears, and
-    // the others get their newest real message. A chat the server could not
-    // read is kept and ordered by activity.
-    async function loadAll() {
-      const response = await authorizedFetch("/api/chat-list?phones=1",{signal:controller.signal,cache:"no-store"});
+    // Admins: one page of the list per request, newest first, from where the
+    // last page stopped. The server has already read the newest rows of every
+    // chat whose latest row is a system notice (`recent`), so a notice-only
+    // chat, which the phone does not list, never appears, and the others get
+    // their newest real message. A chat the server could not read is kept and
+    // ordered by activity. Returns where the next page starts, or null.
+    async function loadPage(offset) {
+      const query = new URLSearchParams({limit:CHAT_PAGE,offset,phones:1});
+      const response = await authorizedFetch("/api/chat-list?"+query,{signal:controller.signal,cache:"no-store"});
       if (!response.ok) {
         const detail = await response.json().catch(() => null);
         throw new Error("Chat list returned HTTP " + response.status + "." + (typeof detail?.error === "string" ? " " + detail.error.slice(0,240) : ""));
       }
-      const {chats,recent,phones} = await response.json();
+      const {chats,recent,phones,next} = await response.json();
       current();
       if (!Array.isArray(chats)) throw new Error("WAHA returned an invalid chat list.");
       if (phones) onPhones?.(phones);
@@ -184,6 +195,11 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
       }
       show(listed);
       append(found);
+      return Number.isInteger(next) && next > offset ? next : null;
+    }
+    async function loadAll() {
+      setCursor(await loadPage(0));
+      pager.current = {loadPage,signal:controller.signal};
     }
     // Regular users: the server answers with just their assigned customers.
     async function loadAssigned() {
@@ -196,10 +212,27 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
     }
     const load = includeGroups ? loadAll : loadAssigned;
     setLoading(true);
+    setCursor(null);
+    setMoreError("");
+    setLoadingMore(false);
+    pager.current = null;
     const done = () => { if (!controller.signal.aborted) setLoading(false); };
     load().catch(err=>{if (!controller.signal.aborted) setOverviewError(err.message);}).finally(done);
-    return () => controller.abort();
+    return () => { controller.abort(); pager.current = null; };
   }, [retry,includeGroups]);
+  // The next page of an admin's list. One at a time; an answer for an inbox
+  // that has since been left is dropped (loadPage's own check).
+  const busy = useRef(false);
+  const loadMore = useCallback(() => {
+    const current = pager.current;
+    if (!current || busy.current || cursor === null) return;
+    busy.current = true;
+    setLoadingMore(true);
+    setMoreError("");
+    current.loadPage(cursor).then(next => { if (!current.signal.aborted) setCursor(next); })
+      .catch(err => { if (!current.signal.aborted) setMoreError(err.message); })
+      .finally(() => { busy.current = false; if (!current.signal.aborted) setLoadingMore(false); });
+  }, [cursor]);
   useEffect(() => {
     setMessageError("");
     setMore(null);
@@ -214,5 +247,6 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
     return () => controller.abort();
   },[chatId,request,retry]);
   return {messages,directory,activity,loading,error:overviewError || messageError,retry:()=>setRetry(n=>n+1),
+    more:!loading && cursor !== null ? loadMore : null,loadingMore,moreError,
     older:more?.chatId === chatId && more ? ()=>setRequest(more) : null};
 }
