@@ -1659,10 +1659,11 @@ async function createInboxRouter(SESSION){
       res.status(status).json(body);
     }catch{res.status(503).json({error:'Could not save message state'});}
   });
-  // The chat list (chat-list.js). With `limit`, one page of it, newest first,
+  // The chat list (chat-list.js): one copy per number shared by every admin,
+  // kept in memory and current. With `limit`, one page of it, newest first,
   // continuing from `offset` (the `next` of the previous page): the chat tab
-  // shows the first page at once and asks for more as the admin scrolls.
-  // Without it, the whole list (the Assign Contacts popup, older callers).
+  // shows the first page at once and loads the rest as the admin scrolls or the
+  // browser is idle. Without it, the whole list (the contact popups).
   const chats=chatList({base:WAHA,session:SESSION,headers:wahaHeaders});
   app.get('/api/chat-list',adminAccess,async(req,res)=>{
     res.set('Cache-Control','no-store');
@@ -1773,6 +1774,8 @@ async function createInboxRouter(SESSION){
           if(validMessageId(id) && receipt?.fromMe!==false && typeof chatId==='string' && /^\d+@(c\.us|lid|s\.whatsapp\.net)$/.test(chatId)){
             await sent.record(id,chatId,req.userId);
           }
+          // The chat moves to the top of the shared chat list for every admin.
+          if(typeof chatId==='string' && receipt && typeof receipt==='object')chats.sent(chatId,receipt);
         }catch{console.warn('Sent message ownership could not be recorded');}
         // Preserve the successful send response even if deletion metadata is unavailable.
         return res.end(bytes);
@@ -1843,13 +1846,18 @@ async function createInboxRouter(SESSION){
     },
     onEvent:event=>{
       if(event?.session===SESSION && event.event==='session.status'){
-        phones.invalidate(SESSION);identityAnswer=null;directory.invalidate?.();chats.reset();
+        // The chat list is checked again before it is trusted; a different phone
+        // on this session is noticed by its account check and starts from nothing.
+        phones.invalidate(SESSION);identityAnswer=null;directory.invalidate?.();chats.recheck();
       }
-      if(event?.session===SESSION && event.event==='message')chats.invalidate();
+      // Messages and receipts update the shared chat list in place (chat-list.js).
+      if(event?.session===SESSION && (event.event==='message' || event.event==='message.ack'))chats.observe(event);
       // Call state is shared server-side (admins subscribe to it), so it is
       // recorded before any stream's own visibility filter.
       calls.observe(event);
-    }
+    },
+    // While the socket is closed, messages are not seen: the chat list knows to check.
+    onState:open=>chats.watch(open)
   });
   app.get('/api/incoming-text',(req,res)=>{
     res.setHeader('Content-Type','text/event-stream');res.setHeader('Cache-Control','no-cache, no-transform');res.setHeader('Connection','keep-alive');res.setHeader('X-Accel-Buffering','no');res.flushHeaders();res.write('retry: 3000\n\n');
@@ -1951,7 +1959,8 @@ async function createInboxRouter(SESSION){
   });
   // The number left this session (number-retirement.js): drop what is held for it in memory.
   app.forget=async()=>{await broadcasts.clear();chats.reset();recipientsSeen.reset();phones.invalidate(SESSION);identityAnswer=null;};
-  app.shutdown=()=>{broadcasts.close();if(!primary)auto?.stop();};
+  // The number was removed: its WAHA socket closes at once (it otherwise lingers after the last stream).
+  app.shutdown=()=>{broadcasts.close();upstream.close();if(!primary)auto?.stop();};
   return app;
 }
 const defaultSession=SESSION;

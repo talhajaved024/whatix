@@ -618,18 +618,46 @@ For read receipts, the server keeps an in-memory map of message ID to sender and
 
 ### Admin chat list in one request
 
+**One shared copy per number (5 December 2026).** `chatList` keeps each number's chat list in memory and keeps it current, so WAHA is read about once per number instead of once per admin, tab, sign-in, scroll and incoming message. The route, its answers and its gates are unchanged.
+- **Built once**, in the background, on the first `/api/chat-list` request for the number (not at server start, so a restart does not read every number at once). Until it is ready, pages are read from WAHA as before (`readPage`, shared for 15 s), so nobody waits. A server restart starts from nothing and builds again the same way.
+- **Kept current in place**, with no WAHA read:
+  - an incoming `message` event moves its chat to the top with the new last message (`observe`);
+  - a `message.ack` for a chat's last message updates its ticks;
+  - a successful send through the proxy moves the chat up (`sent`, called in `server.js` after `sent.record`).
+- **New chats:** a message for a chat the copy does not hold (a new customer, or an ID in another form such as `@s.whatsapp.net`) asks for one check about 2 s later (`settle`), shared by every message meanwhile. Notice rows also ask for a check, since only WAHA knows whether the chat is notice-only.
+- **Checks** (`check`, one at a time) read WAHA's newest chats 50 at a time until a page holds nothing new (usually one or two reads) and merge them in front. If the whole list fits in what was read, it replaces the copy, so deleted chats go. A live message placed while a check was reading is kept, since it is newer. An empty answer for a number that had chats (WAHA restarting the session) is not believed. More change than 500 rows asks for a full rebuild instead.
+- **When checks run:**
+  - after the live WAHA socket opens or reopens (`watch(true)`, from the hub's `onState`);
+  - behind the answer, at most once a minute while the list is used (`checkMs`). This catches messages sent from the phone or by broadcasts, which arrive with no live event.
+  - before answering, when the socket was closed since the last check (`blind`). Only a check started after the socket closed counts (`closedAt`), and a request shares a check already under way that started after the gap. Right after a reconnect, the first page therefore includes what was missed.
+- **Session status:** a `session.status` event now only marks the copy for checking (`recheck`). A phone change is still caught by the account check (`own`), which drops everything.
+- **Full rebuild** every 3 hours (`fullMs`), quietly behind the current copy. Messages that arrive during it are caught by a check right after.
+- **Slim rows** (`slimChat`, `slimMessage`): only what the browser reads is kept and sent: `id`, `name`, `_chat.t`/`_chat.name`, and the last message without WhatsApp's raw record. The raw record (`_data`) can hold a base64 thumbnail and the full message, several KB per chat. Kept from it: type, times, mimetype, filename, reactions, the quote ID, mentions, author fields and the key. Answers are smaller too. `picture` is dropped; no screen used it.
+- **Paged answers from memory** skip what the browser would not show (notice-only and unlisted chats). They look at up to 2,000 rows per page, and `next` is still a position in the list. The whole-list answer (the contact popups) is unchanged and includes those rows, for its counts.
+- **Linked IDs:** a linked ID WAHA cannot resolve is not asked again for 10 minutes (`lidMisses`), so opening a contact popup does not ask for each one every time.
+- **Memory:** one slim row is a few hundred bytes. A number is capped at 10,000 chats, and the notice-row cache at 10,000 chats.
+- **Number isolation** is unchanged: the copy belongs to the paired phone (`own(account)`). A removed number's copy is dropped (`reset`, via `app.forget`), and its router with it.
+- **The hub** keeps WAHA's socket open 15 s after the last stream leaves (`lingerMs`), so a reload by the only admin online never closes it: no event is missed and no check is needed. `app.shutdown` (a removed number) closes it at once (`close()`).
+
+**Measured** on a throwaway stack with a mock WAHA number of 300 chats:
+- **Sign-in:** 8 overview reads (the first page plus the build). The browser then loaded all 300 chats in the background with no further WAHA reads.
+- **Reloads, live messages and sends:** 3 reloads, a live message and a send cost 0 reads. Before, every request after a message read WAHA again.
+- **Messages with no live event:** a message sent from the phone appeared after the next one-minute check (2 reads). One written while the WAHA socket was down showed in the open page without a reload about 2 s after the socket came back.
+
+The sections below describe the routes and the page reading, which still apply before the copy is built.
+
 `src/chat-list.js`, served per inbox as `GET /api/chat-list` (and `/api/inboxes/:name/api/chat-list`), admin roles only. The browser used to build the chat list itself: the overview 50 rows at a time, then one request per chat whose newest row is a system notice, then one per linked ID. On a number with about 230 chats that was over 100 requests and about 11 s. The backend now makes the same calls next to WAHA, up to 6 at a time, and answers once:
 - `chats`: WAHA's `chats/overview` rows, unchanged (up to 10,000).
 - `recent`: for each chat whose newest row is a system notice (`isSystemRow`, the same list as the browser's `waha-history.js`), its newest 10 rows, without media. A chat missing here could not be read, and the browser keeps it.
 - `phones` (only with `?phones=1`): linked-ID digits → phone digits for direct chats known only by `@lid`. These are cached in memory, up to 5,000.
 
-**Caching.** A build is reused for 15 s unless a message arrived since (`invalidate()`), and concurrent requests share one build. `?stale=1` (the Assign Contacts list, which only needs who the contacts are) accepts a build up to 10 minutes old.
+**Caching** (since 5 December 2026: see the shared copy above). Concurrent requests share one build. `?stale=1` (the contact popups, which only need who the contacts are) never waits for a check.
 
 **Paged mode (4 December 2026), used by the chat tab.** With `?limit=N` (1–50) and `?offset=M` (0–10,000; 400 otherwise), the route answers one page, newest first: `{chats, recent, next, phones?}`. The whole-list form above stays for the Assign Contacts popup.
 - **Why.** In a demo, four newly paired numbers with long histories took a long time to show their chat list. Nothing appeared until the whole list was built: every overview page in turn, then one message read per notice-only chat. On a mock number with 1,500 chats and 150 ms per WAHA call, that was 19.5 s. The first page now takes 0.9 s, and each further page 0.4–0.7 s.
 - **Pages never come up short.** `readPage` reads overview rows `limit` at a time until it has `limit` chats the browser will show (`shown()`, the same rule as `waha-history.js`). Notice-only and unlisted chats ride along but do not count. `offset` and `next` are positions in WAHA's overview, not counts of shown chats. `next` is null at the end. One request reads at most 200 overview rows (`scanLimit`); a stretch of notice-only chats then returns a short page with `next`, and the browser asks on.
-- **Notice checks are remembered** (`noticeRows`, up to 5,000 chats) while a chat's latest row keeps the same ID, because no message has arrived since. The whole-list build uses the same cache. Before this, every rebuild read every such chat again (238 of 255 on TEST_BULK).
-- **Sharing.** A page (`offset:limit`) is shared by concurrent requests and reused for `ttlMs` (15 s) until a message arrives. `phones` resolves only the page's own linked IDs.
+- **Notice checks are remembered** (`noticeRows`, up to 10,000 chats) while a chat's latest row keeps the same ID, because no message has arrived since. The whole-list build uses the same cache. Before this, every rebuild read every such chat again (238 of 255 on TEST_BULK).
+- **Sharing.** Before the copy exists, a page (`offset:limit`) is shared by concurrent requests and reused for `ttlMs` (15 s) until a message arrives; after, pages come from the copy. `phones` resolves only the page's own linked IDs.
 - **Number isolation.** As for the whole list: the page belongs to the paired phone. `own(account)` drops every page, notice answer and linked-ID phone when the phone changes, and the route still answers 409 if the number was re-paired mid-read.
 - **Paging shifts.** WAHA's order changes as messages arrive. A chat that jumps to the top can appear twice across pages (the browser keys chats by ID, so this is harmless). A chat deleted before the cursor can be skipped until the next reload.
 
@@ -710,7 +738,7 @@ A full security, architecture, database and performance audit ran on 27 November
 
 Changes from 28 November 2026 that cut repeated work without changing what users see:
 
-- **One WAHA socket per inbox** (`src/upstream-hub.js`, audit PERF-02). Every `/api/incoming-text` stream of an inbox shares one WebSocket, opened with the first stream and closed with the last. Each event is parsed once; session-status cache clearing and call tracking run once per event. A regular user's stream copies the event before adding its own media proof. A dropped socket still ends every stream (the browser reconnects and resyncs, as before); failed connection attempts back off 1 s, 2 s, 4 s … up to 30 s however many tabs retry, and a connection that worked and dropped is retried after 1 s. The 8-streams-per-user cap is unchanged.
+- **One WAHA socket per inbox** (`src/upstream-hub.js`, audit PERF-02). Every `/api/incoming-text` stream of an inbox shares one WebSocket, opened with the first stream and closed 15 s after the last (5 Dec: a reload keeps it; `onState` tells the chat list when it opens and closes; `close()` on a removed number). Each event is parsed once; session-status cache clearing and call tracking run once per event. A regular user's stream copies the event before adding its own media proof. A dropped socket still ends every stream (the browser reconnects and resyncs, as before); failed connection attempts back off 1 s, 2 s, 4 s … up to 30 s however many tabs retry, and a connection that worked and dropped is retried after 1 s. The 8-streams-per-user cap is unchanged.
 - **scrypt outside the database queue** (`src/accounts.js`, PERF-01). Sign-in, password change and the password check read the row, hash outside the queue, then re-read it and give up if it changed meanwhile (renamed, deleted or re-passworded). Creating accounts and admin resets hash before the transaction.
 - **Assigned-requirement numbers cached** (`numbersFor` in `src/offline-requirements.js`, PERF-03). Every write through the requirement store clears the cache, and an answer read while a write was in flight is not kept. Editing the table directly (support) needs a backend restart, as for grants.
 - **Availability probe** (PERF-04). `/api/inbox-availability` accepts a phone answer at most 5 s old (`maxAgeMs` in `src/session-phones.js`), shared by every tab, so WAHA gets one session lookup per number per 5 s instead of one per tab, and a re-paired number is still noticed on about the next probe. A session-status event clears it at once.
@@ -756,6 +784,12 @@ At the final peak, every action's p95 was under 100 ms, except the admin chat li
 - **Limits of the test:** it ran on the development computer (16 cores) with a mock WAHA at 40 ms per answer. The real WAHA (one browser per number) and the VPS will set their own limits, so a check on the server itself is still worth doing once these changes are deployed. The first run's admin chat list also served 10,000 chats per number from the mock; later runs served each number's own customers.
 
 ## Verification and coverage
+
+**5 December 2026, shared chat list.** `npm test` passed all 114 tests:
+- `tests/chat-list.test.js`, rewritten (18 tests): built once, then every page from memory; in-place updates for messages, receipts and sends; one check for a new chat; checks that stop at an unchanged page; blind requests wait for a check; the first request after a reconnect gets what was missed; deleted chats dropped; an empty answer ignored; rebuilds for large change and every few hours; a live message not undone by a check; paging from memory; accounts never crossed; linked-ID misses not asked again; failures.
+- `tests/upstream-hub.test.js`, 3 new: the open and closed reports, the linger, `close()`.
+
+Checked in headless Chrome on the throwaway stack (see "Measured" under the admin chat list). Nothing was checked against the live server or a real WAHA.
 
 **5 December 2026, CRM number lookup and unassigned contacts.** `npm test` passed all 104 tests, including the new `tests/crm-numbers.test.js`. It uses three numbers: two at home and one Outsider's, an admin allotted only the main number, and a regular user on both home numbers. It covers:
 - clients, figures and reminders narrowed per number, combined with `?user=`;

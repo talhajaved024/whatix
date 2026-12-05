@@ -1,26 +1,34 @@
 import {senderPhone} from './offline-requirements.js';
 
-// The whole chat list of one inbox in a single answer, for admins.
+// The chat list of one inbox, for admins: one shared copy per WhatsApp number,
+// kept in memory and kept current, so WAHA is read about once per number instead
+// of once per admin, tab, sign-in, scroll and incoming message.
 //
-// The browser used to build this itself: the chat overview 50 rows at a time,
-// then one request per chat whose latest row is a system notice (to tell a real
-// conversation from a notice-only one), then one per linked ID. On a number with
-// ~230 chats that was over 100 requests, each paying the trip from the browser
-// to the server, and the list took about 11 s to settle. Here the same calls are
-// made next to WAHA and the result is shared:
-//
-// - `chats`:  WAHA's overview rows, unchanged.
+// What a request gets:
+// - `chats`:  the chat rows, newest first (slim copies: only the fields the
+//             browser reads, see slimChat).
 // - `recent`: for each chat whose latest row is a system notice, its newest 10
-//             rows (media not downloaded). A chat missing here could not be
-//             read and is kept by the browser, as before.
-// - `phones`: only when asked: linked ID digits -> phone digits, for the direct
-//             chats that are known by linked ID.
+//             rows (media not downloaded), so the browser can tell a real
+//             conversation from a notice-only one. A chat missing here could
+//             not be read and is kept by the browser.
+// - `phones`: only when asked: linked ID digits -> phone digits.
+// - `next`:   paged answers only: where the next page starts, or null.
 //
-// A build is reused for `ttlMs`. After a message arrived (invalidate()), a build
-// younger than `ttlMs` is still answered while a fresh one is made behind it;
-// concurrent requests share one build. Callers that only need who the
-// contacts are (the Assign Contacts list) pass {stale:true} and accept a build
-// up to `staleMs` old.
+// How the copy stays current (5 December 2026):
+// - Built once from WAHA, in the background, on the first request. Until it is
+//   ready, pages are read from WAHA directly, as before, so nobody waits.
+// - Incoming messages, read receipts and the app's own sends (observe, sent)
+//   update it in place: the chat moves to the top with its new last message.
+//   A message for a chat it does not know yet (a new customer) asks for a check.
+// - A check (refresh) reads WAHA's newest chats, page by page, until a page has
+//   nothing new, and merges them in: usually one or two reads. It runs after the
+//   live WAHA connection (re)opens, at most every `checkMs` while people use the
+//   list (messages sent from the phone or by broadcasts are not seen live), and
+//   before answering if nobody was listening for a while (`blind`).
+// - Rebuilt in full every `fullMs`, quietly behind the current copy, which also
+//   drops chats deleted on the phone.
+// - Never shared across phones: a session name paired to another phone, or a
+//   removed number (reset), starts from nothing (number isolation).
 const listed=/^\d+@(?:c\.us|lid|s\.whatsapp\.net)$|^\d+(?:-\d+)?@g\.us$/;
 // Same list as the browser's waha-history.js: rows WhatsApp keeps in a chat
 // that were never sent or received.
@@ -28,24 +36,80 @@ const systemRows=new Set(['e2e_notification','notification_template','notificati
   'broadcast_notification','pinned_message','keep_in_chat','reaction','debug','newsletter_notification']);
 export const isSystemRow=msg=>systemRows.has(msg?._data?.type || msg?.type || '');
 const idOf=chat=>typeof chat?.id==='string'?chat.id:chat?.id?._serialized || '';
-const LID_CACHE=5000,NOTICE_CACHE=5000,PAGE_CACHE=100,MAX_CHATS=10000;
-// Paged answers (the chat tab): at most this many overview rows are read for one
-// page, so a stretch of notice-only chats cannot make one request read the whole
-// number. The browser asks for the next page if it still needs more.
+const messageKey=msg=>typeof msg?.id==='string'?msg.id:msg?.id?._serialized || '';
+const LID_CACHE=5000,PAGE_CACHE=100,MAX_CHATS=10000,LID_MISS_MS=600000;
+// Paged answers read from WAHA (before the copy exists): at most this many
+// overview rows for one page, so a stretch of notice-only chats cannot make one
+// request read the whole number. The browser asks for the next page if needed.
 const PAGE_SCAN=200;
+// Paged answers from memory: rows looked at for one page. Rows the browser
+// would not show are not sent, so this only bounds the work.
+const MEMORY_SCAN=2000;
 // Whether the browser lists this chat (same rule as waha-history.js): a direct
 // chat or group whose latest row is a real message, or whose newest rows hold
 // one, or that could not be read (kept, as before).
 const shown=(chat,rows)=>listed.test(idOf(chat)) &&
   (!isSystemRow(chat.lastMessage) || !Array.isArray(rows) || rows.some(row=>!isSystemRow(row)));
+// When a chat was last active, in seconds.
+const activity=chat=>Math.max(Number(chat?._chat?.t)||0,Number(chat?.lastMessage?.timestamp)||0);
 
-export function chatList({base,session,headers,ttlMs=15000,staleMs=600000,pageSize=50,workers=6,now=Date.now,
-  request=(...args)=>fetch(...args),lidPhone=id=>senderPhone(id,base,session,headers),scanLimit=PAGE_SCAN}){
+// Only what the browser reads of a message (waha-history.js historicalMessage,
+// media.js, receipts.js, group-mentions.js, group-members.js). WhatsApp's raw
+// `_data` can hold a base64 thumbnail and the whole message record, several KB
+// per chat, which neither the browser nor this copy needs.
+const DATA_FIELDS=['type','t','mediaKeyTimestamp','mimetype','filename','reactions','quotedStanzaID',
+  'mentionedJidList','mentionedIds','author','notifyName','pushName'];
+const pick=(value,fields)=>{
+  if(!value || typeof value!=='object')return undefined;
+  const out={};
+  for(const field of fields)if(value[field]!==undefined)out[field]=value[field];
+  return out;
+};
+export function slimMessage(msg){
+  if(!msg || typeof msg!=='object' || !msg._data || typeof msg._data!=='object')return msg;
+  const {_data,...rest}=msg;
+  const data=pick(_data,DATA_FIELDS);
+  const key=pick(_data.key,['id','fromMe','remoteJid','participant','participantAlt']);
+  if(key)data.key=key;
+  const info=pick(_data.Info,['Sender','SenderAlt','PushName']);
+  if(info)data.Info=info;
+  // Mentions in a raw message record: only their contextInfo.mentionedJid.
+  for(const name of ['message','Message']){
+    const content=_data[name];
+    if(!content || typeof content!=='object')continue;
+    const kept={};
+    for(const [part,value] of Object.entries(content)){
+      const ids=value?.contextInfo?.mentionedJid;
+      if(Array.isArray(ids))kept[part]={contextInfo:{mentionedJid:ids}};
+    }
+    if(Object.keys(kept).length)data[name]=kept;
+  }
+  return {...rest,_data:data};
+}
+// The chat row the browser reads: its ID, names, time and last message.
+export function slimChat(chat){
+  const row={id:chat.id};
+  if(chat.name!==undefined)row.name=chat.name;
+  if(chat.lastMessage!==undefined)row.lastMessage=slimMessage(chat.lastMessage);
+  const inner=pick(chat._chat,['t','name']);
+  if(inner)row._chat=inner;
+  return row;
+}
+
+export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=3*60*60*1000,settleMs=2000,
+  pageSize=50,workers=6,now=Date.now,request=(...args)=>fetch(...args),
+  lidPhone=id=>senderPhone(id,base,session,headers),scanLimit=PAGE_SCAN,checkScan=500,
+  later=(fn,ms)=>{const timer=setTimeout(fn,ms);timer.unref?.();return ()=>clearTimeout(timer);}}){
   const root=base+'/api/'+encodeURIComponent(session);
   async function json(path,timeoutMs){
     const response=await request(root+path,{headers:headers(),redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
     if(!response.ok){await response.body?.cancel();throw Error('WAHA answered HTTP '+response.status);}
     return response.json();
+  }
+  async function overview(limit,offset){
+    const rows=await json('/chats/overview?limit='+limit+'&offset='+offset,20000);
+    if(!Array.isArray(rows))throw Error('WAHA returned an invalid chat list');
+    return rows;
   }
   // A few at a time: WAHA answers from one browser page.
   async function each(items,work){
@@ -56,20 +120,19 @@ export function chatList({base,session,headers,ttlMs=15000,staleMs=600000,pageSi
   }
   // The newest rows of a chat whose latest row is a system notice, remembered
   // while that latest row stays the same: no message has arrived since, so the
-  // answer still holds. Every page and rebuild used to read each such chat again
-  // (on TEST_BULK, 238 of 255 chats), which kept WAHA busy for every number.
+  // answer still holds (on TEST_BULK, 238 of 255 chats).
   const noticeRows=new Map();
-  const messageKey=msg=>typeof msg?.id==='string'?msg.id:msg?.id?._serialized || '';
   async function recentFor(chat){
     const id=idOf(chat),last=messageKey(chat.lastMessage);
     const known=noticeRows.get(id);
     if(known && last && known.last===last)return known.rows;
     try{
-      const rows=await json('/chats/'+encodeURIComponent(id)+'/messages?limit=10&offset=0&downloadMedia=false',8000);
-      if(!Array.isArray(rows))return null;
+      const read=await json('/chats/'+encodeURIComponent(id)+'/messages?limit=10&offset=0&downloadMedia=false',8000);
+      if(!Array.isArray(read))return null;
+      const rows=read.map(slimMessage);
       if(last){
         noticeRows.delete(id);
-        if(noticeRows.size>=NOTICE_CACHE)noticeRows.delete(noticeRows.keys().next().value);
+        if(noticeRows.size>=MAX_CHATS)noticeRows.delete(noticeRows.keys().next().value);
         noticeRows.set(id,{last,rows});
       }
       return rows;
@@ -83,32 +146,54 @@ export function chatList({base,session,headers,ttlMs=15000,staleMs=600000,pageSi
     });
     return recent;
   }
-  async function build(){
-    const chats=[];
-    for(let offset=0;offset<MAX_CHATS;offset+=pageSize){
-      const page=await json('/chats/overview?limit='+pageSize+'&offset='+offset,20000);
-      if(!Array.isArray(page))throw Error('WAHA returned an invalid chat list');
-      chats.push(...page);
-      if(page.length<pageSize)break;
-    }
-    return {chats,recent:await recentOf(chats)};
+  // What is known of a notice-last chat's newest rows, if still current.
+  function noticeFor(chat){
+    const known=noticeRows.get(idOf(chat));
+    return known && known.last===messageKey(chat.lastMessage)?known.rows:null;
   }
-  // One page of the list, newest first, starting at WAHA's position `offset`.
-  // Overview rows are read `limit` at a time until `limit` chats the browser
-  // will show are found, so notice-only chats do not leave a page short. `next`
-  // is the position to continue from, or null at the end of the list.
+
+  // A linked ID's phone never changes. One WAHA cannot resolve is not asked
+  // again for 10 minutes, so opening the contact list does not ask every time.
+  const lidPhones=new Map(),lidMisses=new Map();
+  async function phonesFor(chats){
+    const found={};
+    const lids=new Set(chats.map(chat=>/^(\d+)@lid$/.exec(idOf(chat))?.[1]).filter(Boolean));
+    await each(lids,async lid=>{
+      let phone=lidPhones.get(lid);
+      if(!phone){
+        const missed=lidMisses.get(lid);
+        if(missed!==undefined && now()-missed<LID_MISS_MS)return;
+        try{phone=await lidPhone(lid+'@lid');}catch{phone=null;}
+        if(!phone){
+          lidMisses.delete(lid);
+          if(lidMisses.size>=LID_CACHE)lidMisses.delete(lidMisses.keys().next().value);
+          lidMisses.set(lid,now());
+          return;
+        }
+        phone=String(phone);
+        lidMisses.delete(lid);
+        if(lidPhones.size>=LID_CACHE)lidPhones.delete(lidPhones.keys().next().value);
+        lidPhones.set(lid,phone);
+      }
+      found[lid]=phone;
+    });
+    return found;
+  }
+
+  // ---- Before the copy exists: pages straight from WAHA, as before ----
+  // One page, newest first, from WAHA's position `offset`. Overview rows are
+  // read `limit` at a time until `limit` chats the browser will show are found.
   async function readPage(offset,limit){
     const chats=[],recent={};
     let position=offset,found=0;
     while(found<limit && position-offset<scanLimit && position<MAX_CHATS){
-      const rows=await json('/chats/overview?limit='+limit+'&offset='+position,20000);
-      if(!Array.isArray(rows))throw Error('WAHA returned an invalid chat list');
+      const rows=await overview(limit,position);
       const looked=await recentOf(rows);
       let used=0;
       for(const chat of rows){
         if(found>=limit)break;
         used++;
-        chats.push(chat);
+        chats.push(slimChat(chat));
         const id=idOf(chat);
         if(looked[id])recent[id]=looked[id];
         if(shown(chat,looked[id]))found++;
@@ -118,35 +203,10 @@ export function chatList({base,session,headers,ttlMs=15000,staleMs=600000,pageSi
     }
     return {chats,recent,next:position<MAX_CHATS?position:null};
   }
-  // A linked ID's phone never changes; unknown ones are asked again next time.
-  const lidPhones=new Map();
-  async function phonesFor(chats){
-    const found={};
-    const lids=new Set(chats.map(chat=>/^(\d+)@lid$/.exec(idOf(chat))?.[1]).filter(Boolean));
-    await each(lids,async lid=>{
-      let phone=lidPhones.get(lid);
-      if(!phone){
-        try{phone=await lidPhone(lid+'@lid');}catch{phone=null;}
-        if(!phone)return;
-        phone=String(phone);
-        if(lidPhones.size>=LID_CACHE)lidPhones.delete(lidPhones.keys().next().value);
-        lidPhones.set(lid,phone);
-      }
-      found[lid]=phone;
-    });
-    return found;
-  }
-  let cached=null,pending=null,version=0,owner;
-  // A different phone on this session name: nothing kept for the old one is used.
-  function own(account){
-    if(owner!==undefined && owner!==account)reset();
-    owner=account;
-  }
-  // Pages are shared while no message has arrived and for at most `ttlMs`, so
-  // several tabs or admins opening the number cost WAHA one read.
+  // Shared while no message has arrived and for at most `ttlMs`, so several
+  // tabs opening the number while the copy is being built cost one read.
   const pages=new Map();
-  async function page({offset=0,limit=20,phones=false,account}={}){
-    own(account);
+  async function fromWaha(offset,limit){
     const key=offset+':'+limit;
     let entry=pages.get(key);
     if(!entry || entry.version!==version || now()-entry.at>=ttlMs){
@@ -156,47 +216,218 @@ export function chatList({base,session,headers,ttlMs=15000,staleMs=600000,pageSi
       pages.set(key,entry);
       entry.build.catch(()=>{if(pages.get(key)===entry)pages.delete(key);});
     }
-    const data=await entry.build;
+    return entry.build;
+  }
+
+  // ---- The shared copy ----
+  // list: {account, rows (newest first), index (id -> row), builtAt, checkedAt}
+  let list=null,building=null,topping=null,again=false,cancelSettle=null,checkStarted=0;
+  // gen: bumped by reset(), so work started before it is dropped.
+  // version: bumped by every message, so a build or cached page knows it missed one.
+  let gen=0,version=0,owner;
+  // watching: the live WAHA connection is open, so messages are seen as they come.
+  // blind: it was closed since the last check, so messages may have been missed.
+  // epoch: bumped each time it closes, so a check that spanned a gap does not clear `blind`.
+  // closedAt: when it last closed; only a check started after that covers the gap.
+  let watching=false,blind=true,epoch=0,closedAt=0;
+  // A different phone on this session name: nothing kept for the old one is used.
+  function own(account){
+    if(owner!==undefined && owner!==account)reset();
+    owner=account;
+  }
+  const indexOf=rows=>new Map(rows.map(row=>[idOf(row),row]));
+  async function readAll(){
+    const chats=[];
+    for(let offset=0;offset<MAX_CHATS;offset+=pageSize){
+      const page=await overview(pageSize,offset);
+      chats.push(...page);
+      if(page.length<pageSize)break;
+    }
+    await recentOf(chats);
+    return chats;
+  }
+  function startBuild(account){
+    if(building && building.account===account)return building.promise;
+    const startedGen=gen,startedVersion=version,startedEpoch=epoch,wasWatching=watching,at=now();
+    const current={account};
+    current.promise=(async()=>{
+      const chats=await readAll();
+      // Reset meanwhile (another phone, the number removed): answered to no one.
+      if(startedGen!==gen || building!==current)return null;
+      const rows=chats.map(slimChat);
+      list={account,rows,index:indexOf(rows),builtAt:at,checkedAt:at};
+      pages.clear();
+      if(wasWatching && watching && epoch===startedEpoch)blind=false;
+      // Messages that came while WAHA was being read: catch up on them.
+      if(version!==startedVersion)refresh().catch(()=>{});
+      return list;
+    })().finally(()=>{if(building===current)building=null;});
+    current.promise.catch(()=>{});
+    building=current;
+    return current.promise;
+  }
+  // Reads WAHA's newest chats until a page holds nothing new, and merges them in.
+  async function check(){
+    const current=list;
+    if(!current)return;
+    const startedGen=gen,startedEpoch=epoch,wasWatching=watching,at=now();
+    checkStarted=at;
+    const fresh=[];
+    let offset=0,end=false,changed=true;
+    while(changed && offset<checkScan){
+      const rows=await overview(pageSize,offset);
+      changed=false;
+      for(const chat of rows){
+        const known=current.index.get(idOf(chat));
+        if(!known || messageKey(known.lastMessage)!==messageKey(chat.lastMessage) || (known.name??null)!==(chat.name??null))changed=true;
+        fresh.push(chat);
+      }
+      offset+=rows.length;
+      if(rows.length<pageSize){end=true;break;}
+    }
+    await recentOf(fresh);
+    if(startedGen!==gen || list!==current)return;
+    // An empty answer for a number that had chats (WAHA restarting the session)
+    // is not believed: the copy stays until a full rebuild says otherwise.
+    if(!fresh.length && current.rows.length)return;
+    const ids=new Set(),moved=[],top=[];
+    for(const chat of fresh){
+      const id=idOf(chat);
+      if(ids.has(id))continue;
+      ids.add(id);
+      const row=slimChat(chat),known=current.index.get(id);
+      // A live message placed while this was read is newer than what WAHA said.
+      if(known && activity(known)>activity(row))moved.push({...row,lastMessage:known.lastMessage,_chat:known._chat});
+      else top.push(row);
+    }
+    // WAHA's whole list fitted in what was read: that is the list (deleted chats go).
+    const rows=end?[...moved,...top]:[...moved,...top,...current.rows.filter(row=>!ids.has(idOf(row)))];
+    current.rows=rows;
+    current.index=indexOf(rows);
+    current.checkedAt=at;
+    if(wasWatching && watching && epoch===startedEpoch)blind=false;
+    // More changed than a check reads (a long time unwatched): rebuild behind it.
+    if(!end && changed)startBuild(current.account).catch(()=>{});
+  }
+  // One check at a time; asked again while one runs, it runs once more after.
+  function refresh(){
+    if(topping){again=true;return topping;}
+    const run=(async()=>{do{again=false;await check();}while(again);})();
+    topping=run;
+    run.finally(()=>{if(topping===run)topping=null;}).catch(()=>{});
+    return run;
+  }
+  // A check soon, shared by everything that asks for one meanwhile.
+  function settle(){
+    if(cancelSettle || !list)return;
+    cancelSettle=later(()=>{cancelSettle=null;refresh().catch(()=>{});},settleMs);
+  }
+  // Puts a message at the top of its chat, if the chat is known.
+  function place(chatId,msg){
+    const current=list;
+    if(!current || typeof chatId!=='string' || !listed.test(chatId))return;
+    const known=current.index.get(chatId);
+    // A new chat, or a notice (whose chat may be notice-only): WAHA says how to list it.
+    if(!known || !messageKey(msg) || isSystemRow(msg)){settle();return;}
+    const seconds=Number(msg.timestamp)||Math.floor(now()/1000);
+    const row={...known,lastMessage:slimMessage(msg),_chat:{...known._chat,t:Math.max(seconds,Number(known._chat?.t)||0)}};
+    current.rows=[row,...current.rows.filter(item=>item!==known)];
+    current.index.set(chatId,row);
+  }
+  // A WAHA event of this number (server.js upstream hub).
+  function observe(event){
+    const msg=event?.payload;
+    if(!msg || typeof msg!=='object')return;
+    const chatId=msg.fromMe?msg.to:msg.from;
+    if(event.event==='message'){version++;place(chatId,msg);return;}
+    if(event.event!=='message.ack' || !list)return;
+    // A receipt for a chat's last message: its ticks in the preview.
+    const known=list.index.get(chatId);
+    if(!known || !messageKey(msg) || messageKey(known.lastMessage)!==messageKey(msg))return;
+    const lastMessage={...known.lastMessage};
+    if(msg.ack!==undefined)lastMessage.ack=msg.ack;
+    if(msg.ackName!==undefined)lastMessage.ackName=msg.ackName;
+    const row={...known,lastMessage},rows=list.rows.slice(),at=rows.indexOf(known);
+    if(at>=0)rows[at]=row;
+    list.rows=rows;
+    list.index.set(chatId,row);
+  }
+  // A message this app sent (the send routes): the chat moves up for everyone.
+  function sent(chatId,msg){
+    if(!msg || typeof msg!=='object')return;
+    version++;
+    place(chatId,{...msg,fromMe:true});
+  }
+  // The live WAHA connection opened or closed (upstream-hub.js).
+  function watch(open){
+    if(open===watching)return;
+    watching=open;
+    if(!open){epoch++;blind=true;closedAt=now();return;}
+    if(list)refresh().catch(()=>{});   // catch up on what came while it was closed
+  }
+  // WAHA reported a session status change: check before trusting the copy again.
+  function recheck(){blind=true;settle();}
+  // The copy for `account`, brought up to date as needed; null while it is first built.
+  async function ready(account,{wait=true}={}){
+    own(account);
+    if(list && list.account!==account)reset();
+    if(!list){startBuild(account);return null;}
+    if(now()-list.builtAt>=fullMs)startBuild(account);
+    const age=now()-list.checkedAt;
+    if(watching && !blind){
+      if(age>=checkMs)refresh().catch(()=>{});
+      return list;
+    }
+    // Messages may have been missed: check first, unless a check made since the
+    // connection closed is still recent (several requests while nobody listens).
+    if(age<ttlMs && list.checkedAt>=closedAt)return list;
+    if(!wait){refresh().catch(()=>{});return list;}
+    // A check already on its way that started after the gap covers it: share it.
+    try{await (topping && checkStarted>=closedAt?topping:refresh());}catch{ /* WAHA unreachable: answer what is known */ }
+    return list?.account===account?list:null;
+  }
+  function fromMemory(current,offset,limit){
+    const rows=current.rows,chats=[],recent={};
+    let position=offset;
+    while(position<rows.length && chats.length<limit && position-offset<MEMORY_SCAN){
+      const chat=rows[position++];
+      const notice=isSystemRow(chat.lastMessage)?noticeFor(chat):null;
+      if(!shown(chat,notice))continue;
+      chats.push(chat);
+      if(notice)recent[idOf(chat)]=notice;
+    }
+    return {chats,recent,next:position<rows.length?position:null};
+  }
+  // One page of the list, newest first, from position `offset` (the `next` of
+  // the previous page).
+  async function page({offset=0,limit=20,phones=false,account}={}){
+    const current=await ready(account);
+    const data=current?fromMemory(current,offset,limit):await fromWaha(offset,limit);
     const answer={chats:data.chats,recent:data.recent,next:data.next};
     if(phones)answer.phones=await phonesFor(data.chats);
     return answer;
   }
-  function load(account){
-    if(pending && pending.account===account)return pending.build;
-    const started=version;
-    const current={account};
-    current.build=build().then(data=>{
-      const entry={...data,account,at:now(),dirty:version!==started};
-      // A build for an account that has since been replaced is answered, never kept.
-      if(pending===current)cached=entry;
-      return entry;
-    }).finally(()=>{if(pending===current)pending=null;});
-    pending=current;
-    return current.build;
-  }
-  // `account` says whose chats these are (the phone the session is paired to).
-  // Nothing built for one account is ever answered for another: a session name
-  // re-paired to a different phone starts from nothing.
+  // The whole list (the Assign Contacts and Unassigned contacts lists). `stale`:
+  // who the contacts are matters, not the last minute: never waits for a check.
   async function get({stale=false,phones=false,account}={}){
-    own(account);
-    if(cached && cached.account!==account)reset();
-    const age=cached?now()-cached.at:Infinity;
-    let entry;
-    if(cached && (stale?age<staleMs:!cached.dirty && age<ttlMs))entry=cached;
-    // A message arrived since a build that is still recent: answer that build now
-    // and build afresh behind it (shared), instead of making every admin wait for
-    // a whole rebuild. On a busy number a message arrives every few seconds, so a
-    // dirty list used to mean a full rebuild on almost every request (the load
-    // test, load/run.mjs). New messages reach the browser live meanwhile.
-    else if(cached && !stale && age<ttlMs){entry=cached;load(account).catch(()=>{});}
-    else entry=await load(account);
-    const answer={chats:entry.chats,recent:entry.recent};
-    if(phones)answer.phones=await (entry.phones??=phonesFor(entry.chats));
+    let current=await ready(account,{wait:!stale});
+    if(!current)current=await startBuild(account);
+    if(!current)throw Error('The WhatsApp number changed while its chats were read');
+    const chats=current.rows,recent={};
+    for(const chat of chats)if(isSystemRow(chat.lastMessage)){
+      const rows=noticeFor(chat);
+      if(rows)recent[idOf(chat)]=rows;
+    }
+    const answer={chats,recent};
+    if(phones)answer.phones=await phonesFor(chats);
     return answer;
   }
-  // A message arrived: the next list is built afresh (the contact list may still use this one).
-  function invalidate(){version++;if(cached)cached.dirty=true;}
-  // The session itself changed (disconnected, re-paired): forget everything.
-  function reset(){version++;cached=null;pending=null;lidPhones.clear();noticeRows.clear();pages.clear();}
-  return {get,page,invalidate,reset};
+  // The session itself changed (re-paired, removed): forget everything.
+  function reset(){
+    gen++;version++;
+    list=null;building=null;topping=null;again=false;blind=true;
+    cancelSettle?.();cancelSettle=null;
+    lidPhones.clear();lidMisses.clear();noticeRows.clear();pages.clear();
+  }
+  return {get,page,observe,sent,watch,recheck,reset};
 }

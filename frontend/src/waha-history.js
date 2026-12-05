@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { SESSION } from "./sender.js";
 import { isGroupChat, quotedMessageId } from "./conversations.js";
 import { receipt } from "./receipts.js";
+import { whenIdle } from "./lazy.js";
 
 // Read at call time: the open inbox can change without a page reload.
 const base = () => "/api/" + encodeURIComponent(SESSION) + "/chats";
@@ -13,6 +14,13 @@ const limit = 50;
 // Admins' chat list: chats per page, newest first. The first page shows at once;
 // the next is asked for as the list is scrolled near its end (MoreChats.jsx).
 export const CHAT_PAGE = 20;
+// The rest of an admin's list is loaded behind the first page (the server answers
+// it from its shared copy, chat-list.js, so this costs WhatsApp nothing): one page
+// of this many whenever the browser is idle and the tab is visible, so search and
+// the campaign tools see every chat. Not on a data-saving connection or a device
+// with very little memory: there the list still grows as it is scrolled.
+const BACKGROUND_PAGE = 50;
+const backgroundAllowed = () => !(navigator.connection?.saveData || (navigator.deviceMemory || 8) <= 2);
 const direct = /^\d+@(?:c\.us|lid|s\.whatsapp\.net)$/;
 
 async function page(path, offset, signal, size = limit) {
@@ -142,6 +150,10 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
   const [loadingMore,setLoadingMore] = useState(false);
   const [moreError,setMoreError] = useState("");
   const pager = useRef(null);
+  // The background loader stops for this list after a failure (scrolling still asks).
+  const backgroundOff = useRef(false);
+  // When the newest page was last read, so a refresh is not repeated within seconds.
+  const lastRefresh = useRef(0);
   function append(items) {
     setMessages(previous => {
       const next = new Map(previous);
@@ -170,8 +182,8 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
     // chat, which the phone does not list, never appears, and the others get
     // their newest real message. A chat the server could not read is kept and
     // ordered by activity. Returns where the next page starts, or null.
-    async function loadPage(offset) {
-      const query = new URLSearchParams({limit:CHAT_PAGE,offset,phones:1});
+    async function loadPage(offset, size = CHAT_PAGE) {
+      const query = new URLSearchParams({limit:size,offset,phones:1});
       const response = await authorizedFetch("/api/chat-list?"+query,{signal:controller.signal,cache:"no-store"});
       if (!response.ok) {
         const detail = await response.json().catch(() => null);
@@ -199,6 +211,7 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
     }
     async function loadAll() {
       setCursor(await loadPage(0));
+      lastRefresh.current = Date.now();
       pager.current = {loadPage,signal:controller.signal};
     }
     // Regular users: the server answers with just their assigned customers.
@@ -216,23 +229,53 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
     setMoreError("");
     setLoadingMore(false);
     pager.current = null;
+    backgroundOff.current = false;
     const done = () => { if (!controller.signal.aborted) setLoading(false); };
     load().catch(err=>{if (!controller.signal.aborted) setOverviewError(err.message);}).finally(done);
     return () => { controller.abort(); pager.current = null; };
   }, [retry,includeGroups]);
   // The next page of an admin's list. One at a time; an answer for an inbox
-  // that has since been left is dropped (loadPage's own check).
+  // that has since been left is dropped (loadPage's own check). `quiet`: asked by
+  // the background loader, whose failure stops it without an error on screen.
   const busy = useRef(false);
-  const loadMore = useCallback(() => {
+  const loadMore = useCallback((size = CHAT_PAGE, quiet = false) => {
     const current = pager.current;
     if (!current || busy.current || cursor === null) return;
     busy.current = true;
     setLoadingMore(true);
     setMoreError("");
-    current.loadPage(cursor).then(next => { if (!current.signal.aborted) setCursor(next); })
-      .catch(err => { if (!current.signal.aborted) setMoreError(err.message); })
+    current.loadPage(cursor,size).then(next => { if (!current.signal.aborted) setCursor(next); })
+      .catch(err => { if (current.signal.aborted) return; if (quiet) backgroundOff.current = true; else setMoreError(err.message); })
       .finally(() => { busy.current = false; if (!current.signal.aborted) setLoadingMore(false); });
   }, [cursor]);
+  // The rest of the list, behind the first page: the next page once the browser
+  // is idle, while the tab is visible. Each page that arrives schedules the next.
+  useEffect(() => {
+    if (!includeGroups || loading || cursor === null || loadingMore || moreError || backgroundOff.current || !backgroundAllowed()) return;
+    let cancel = () => {};
+    const go = () => { if (document.visibilityState === "visible") loadMore(BACKGROUND_PAGE,true); };
+    const wait = () => { cancel(); cancel = whenIdle(go,3000); };
+    const shown = () => { if (document.visibilityState === "visible") wait(); };
+    wait();
+    document.addEventListener("visibilitychange",shown);
+    return () => { cancel(); document.removeEventListener("visibilitychange",shown); };
+  }, [includeGroups,loading,cursor,loadingMore,moreError,loadMore]);
+  // The newest chats again, merged in where the list already is: after the live
+  // connection came back (App.jsx), or the tab is shown again after a while.
+  // Messages that came meanwhile were not received live; the server's copy has
+  // them. The rows already loaded and where the list continues stay as they are.
+  const refresh = useCallback(() => {
+    const current = pager.current;
+    if (!current || current.signal.aborted || Date.now() - lastRefresh.current < 5000) return;
+    lastRefresh.current = Date.now();
+    current.loadPage(0).catch(() => { /* the next refresh tries again */ });
+  }, []);
+  useEffect(() => {
+    if (!includeGroups) return;
+    const shown = () => { if (document.visibilityState === "visible" && Date.now() - lastRefresh.current > 30000) refresh(); };
+    document.addEventListener("visibilitychange",shown);
+    return () => document.removeEventListener("visibilitychange",shown);
+  }, [includeGroups,refresh]);
   useEffect(() => {
     setMessageError("");
     setMore(null);
@@ -247,6 +290,6 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
     return () => controller.abort();
   },[chatId,request,retry]);
   return {messages,directory,activity,loading,error:overviewError || messageError,retry:()=>setRetry(n=>n+1),
-    more:!loading && cursor !== null ? loadMore : null,loadingMore,moreError,
+    more:!loading && cursor !== null ? () => loadMore() : null,loadingMore,moreError,refresh,
     older:more?.chatId === chatId && more ? ()=>setRequest(more) : null};
 }

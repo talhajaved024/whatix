@@ -465,6 +465,10 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       .finally(() => { if (active) setLoaded(true); });
     return () => { active = false; };
   }, [username,broadcasts,account]);
+  // The chat list's refresh (useWahaHistory), called when the live stream comes
+  // back: messages that came while it was away were not received live.
+  const refreshChats = useRef(null);
+  const streamWasReady = useRef(false);
   useEffect(() => {
     if (!loaded) return;
     const stream = new EventSource(inboxUrl("/api/incoming-text"));
@@ -473,7 +477,12 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       window.dispatchEvent(new Event('whatix-inbox-status'));
     });
     listenForCalls(stream, dispatchCall);
-    stream.addEventListener("ready", () => setReceiveStatus("Listening for messages"));
+    stream.addEventListener("ready", () => {
+      setReceiveStatus("Listening for messages");
+      // Not the first connection (the list is loading then): a reconnect.
+      if (streamWasReady.current) refreshChats.current?.();
+      streamWasReady.current = true;
+    });
     // Each new connection starts with the full list, so reconnects stay in sync.
     stream.addEventListener("client.waiting.snapshot", event => {
       try { setWaiting(JSON.parse(event.data).sort((a,b) => b.since - a.since)); } catch { /* malformed: keep the current list */ }
@@ -603,6 +612,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     : "No individual chats are in this campaign yet. Add contacts to it with Manage campaigns.";
   const selectedId = view && !labelId && !view.includes(",") ? (view.includes("@") ? view : view+"@c.us") : "";
   const remote = useWahaHistory(selectedId,contacts,!restricted,rememberLidPhones);
+  refreshChats.current = remote.refresh;
   const chatTimes=useMemo(()=>chatDeletionTimes(historyChanges,contacts),[historyChanges,contacts]);
   useEffect(()=>{
     if(!loaded || !historyChanges || (!chatTimes.size && !Object.keys(historyChanges.labels).length))return;
