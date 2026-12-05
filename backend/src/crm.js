@@ -26,6 +26,8 @@ import {Router} from 'express';
 // - A follow-up is one contact made with a client (a call, a message, a
 //   meeting), logged with a note saying what happened (required). They are counted per client: per customer on
 //   one of our WhatsApp numbers, whoever holds it.
+// - Everything can be narrowed to one of our WhatsApp numbers (?session=, the
+//   number lookup), only among the numbers the person may open (number, onNumber).
 // Tables: campaign_contacts.stage/stage_at/crm_campaign_id/crm_project_id,
 // reminders, crm_campaigns, crm_projects, crm_progress, crm_followups
 // (sqlite.js, versions 10 to 12 and 15).
@@ -111,6 +113,11 @@ export function crmStore(db,{assignmentVersion=null,now=()=>Date.now()}={}){
   }
   return {
     assignments,
+    // Which WhatsApp number each client of these users is on (number and phone
+    // only): what the number lookup files reminders under. A light query.
+    clientNumbers:(realm,userIds)=>db.use(s=>!userIds.length?[]:s.all(`SELECT c.phone_number AS phoneNumber,g.session
+      FROM campaign_contacts c JOIN campaign_grants g ON g.ID=c.grant_id JOIN users u ON u.ID=g.user_id
+      WHERE u.REALM=? AND u.ID IN (${marks(userIds)})`,[realm,...userIds])),
     // The clients of the given users (every one of a realm when userIds is null).
     clients:(realm,userIds=null)=>db.use(s=>userIds && !userIds.length?[]:s.all(clientSelect+' WHERE u.REALM=?'+
       (userIds?' AND u.ID IN ('+marks(userIds)+')':'')+' ORDER BY COALESCE(c.stage_at,c.assigned_at) DESC,c.ID DESC',[realm,...(userIds??[])])),
@@ -247,6 +254,16 @@ export function crmRoutes({store,viewer,onReminder}){
     }
     return rows;
   }
+  // ?session=NAME narrows to one of our WhatsApp numbers (the number lookup on the
+  // Dashboard, Board and Calendar). It must be a number this person may open: one
+  // of their own realm, so another realm's number is refused rather than shown
+  // empty. Everything it narrows was already limited to what they may see.
+  function number(req,me){
+    const value=req.query.session;
+    if(value===undefined || value==='')return null;
+    if(typeof value!=='string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(value) || !me.opens(value))throw fail(400,'Choose a WhatsApp number from the list.');
+    return value;
+  }
   // The clients this person may see: their own, or for an admin the regular users' of their realm.
   async function visible(me,userIds){
     let rows=await store.clients(me.realm,userIds);
@@ -254,7 +271,31 @@ export function crmRoutes({store,viewer,onReminder}){
     return rows;
   }
   const staff=me=>me.people.filter(person=>!person.isAdmin);
-  const clientsFor=async(req,me)=>tagged(await visible(me,chosen(req,me,staff(me))),req.query);
+  const clientsFor=async(req,me)=>{
+    const session=number(req,me);
+    const rows=tagged(await visible(me,chosen(req,me,staff(me))),req.query);
+    return session?rows.filter(row=>row.session===session):rows;
+  };
+  // phone -> Set of the WhatsApp numbers it is a client on, among the clients this
+  // person may see (an admin: their realm's on numbers they open; a user: their own).
+  async function clientNumbers(me){
+    const rows=me.admin?(await store.clientNumbers(me.realm,staff(me).map(person=>person.id))).filter(row=>me.opens(row.session))
+      :await store.assignments(me.realm,me.id);
+    const map=new Map();
+    for(const row of rows){if(!map.has(row.phoneNumber))map.set(row.phoneNumber,new Set());map.get(row.phoneNumber).add(row.session);}
+    return map;
+  }
+  // A reminder belongs to a WhatsApp number when it is tied to it (a user's
+  // reminder about their own client), or, when it is tied to none (an admin's,
+  // or one shared with a user), when its client is on that number. A note about
+  // no client, or about a phone that is nobody's client, belongs to no number
+  // and shows under every one, so it never seems lost.
+  async function onNumber(rows,me,session){
+    if(!session)return rows;
+    const links=await clientNumbers(me);
+    return rows.filter(row=>row.session?row.session===session
+      :!row.phoneNumber || !links.has(row.phoneNumber) || links.get(row.phoneNumber).has(session));
+  }
   const publicClient=({realm,...row})=>row;
   const users=me=>me.admin?staff(me).map(({id,name,username})=>({id,name:name||username,username})):undefined;
   const mayChange=(row,me)=>row && (me.admin?row.realm===me.realm && me.opens(row.session) && me.people.some(person=>person.id===row.userId):row.userId===me.id);
@@ -363,13 +404,14 @@ export function crmRoutes({store,viewer,onReminder}){
   router.get('/reminders',run(async(req,res,me)=>{
     const {from,to}=req.query;
     if(!validDate(from) || !validDate(to) || from>to || Date.parse(to)-Date.parse(from)>100*86400000)throw fail(400,'Send from and to as dates at most 100 days apart.');
+    const session=number(req,me);
     // Someone else's reminder about a client on a WhatsApp number this admin may
     // not open stays hidden, like that client (their own, and notes tied to no
     // number, always show).
     const own=(await store.reminders(chosen(req,me,me.people),from,to))
       .filter(row=>row.userId===me.id || !row.session || me.opens(row.session)).map(row=>shaped(row,me));
     const shared=(await store.sharedReminders(me.realm,me.id,await myPhones(me),from,to)).map(sharedRow);
-    res.json({reminders:tagged([...own,...shared].sort(byDue),req.query),
+    res.json({reminders:tagged(await onNumber([...own,...shared].sort(byDue),me,session),req.query),
       users:me.admin?me.people.map(({id,name,username})=>({id,name:name||username,username})):undefined});
   }));
   // ?at=YYYY-MM-DDTHH:MM, the user's own clock (within a day of the server's).

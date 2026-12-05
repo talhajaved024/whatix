@@ -22,6 +22,8 @@ import SessionPill from "./components/SessionPill.jsx";
 // Loaded on demand: the phone-number rules behind "New chat" are about half of
 // the app's code, and only admins starting a chat need them.
 const NewChatDialog = lazyComponent(() => import("./components/NewChatDialog.jsx"));
+// Admins: the open number's customers no user handles yet (opened from the Chats heading).
+const UnassignedContacts = lazyComponent(() => import("./components/UnassignedContacts.jsx"));
 import BroadcastProgress from "./components/BroadcastProgress.jsx";
 import RecipientPicker from "./components/RecipientPicker.jsx";
 import BulkWarning from "./components/BulkWarning.jsx";
@@ -293,6 +295,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     request.catch(() => {});
   }, []);
   const [newChatOpen,setNewChatOpen] = useState(false);
+  const [unassignedOpen,setUnassignedOpen] = useState(false);
   const [message,setMessage] = useState("");
   const [attachments,setAttachments] = useState([]);
   const attachment = attachments[0];
@@ -1019,7 +1022,10 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     <main id="panel-chat" role={nav ? "tabpanel" : undefined} aria-labelledby={nav ? "tab-chat" : undefined} hidden={!!panel} className={view ? "has-chat" : undefined}>
       <aside className="audience">
         {!panel && <InboxSwitcher sending={sending} admin={hasAdminAccess} username={username}/>}
-        <div className="chat-list-heading"><h2>Chats</h2>{hasAdminAccess && <button type="button" disabled={sending} onPointerEnter={NewChatDialog.preload} onFocus={NewChatDialog.preload} onClick={()=>setNewChatOpen(true)}>New chat</button>}</div>
+        <div className="chat-list-heading"><h2>Chats</h2>{hasAdminAccess && <div className="chat-list-actions">
+          <button type="button" className="unassigned-trigger" aria-label="Unassigned contacts" title="Contacts of this number no user handles yet" disabled={sending}
+            onPointerEnter={UnassignedContacts.preload} onFocus={UnassignedContacts.preload} onClick={()=>setUnassignedOpen(true)}><Icon name="userPlus" size={16}/></button>
+          <button type="button" disabled={sending} onPointerEnter={NewChatDialog.preload} onFocus={NewChatDialog.preload} onClick={()=>setNewChatOpen(true)}>New chat</button></div>}</div>
         <div className="history-picker">
           <label htmlFor="business-label" className="visually-hidden">Campaign</label>
           {/* One row (filter + icon actions) so the chat list starts high in the sidebar. */}
@@ -1157,6 +1163,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       setLabelFilter("");
       openChat(conversationKey(recipients,contacts));
     }}/></Suspense>}
+    {hasAdminAccess && unassignedOpen && !panel && <Suspense fallback={null}><UnassignedContacts assignees={assignees} onClose={()=>setUnassignedOpen(false)}
+      onOpenChat={number=>{setUnassignedOpen(false);setLabelFilter("");openChat(number);}}/></Suspense>}
     {managingLabels&&<Suspense fallback={null}><ManageLabels canCreate={hasAdminAccess} labels={labels??[]} initialId={labelId} chats={labelChats} onClose={()=>setManagingLabels(false)}
       onRefresh={(id,created)=>{
         if(created)setLabels(previous=>[...(previous??[]).filter(l=>l.id!==id),created]);

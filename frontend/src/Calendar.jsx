@@ -5,7 +5,7 @@ import Icon from './components/Icon.jsx';
 import ReminderDialog,{blankReminder,reminderDraft} from './components/ReminderDialog.jsx';
 import StageSwitch from './components/StageSwitch.jsx';
 import {authorizedFetch} from './auth.js';
-import {ACTIONS,REMINDERS_CHANGED,actionLabel,announceReminders,clientFor,crmApi,filterLabel,filterOptions,fromDate,lastAnswer,localDate,useCrmLists,userOptions} from './crm.js';
+import {ACTIONS,REMINDERS_CHANGED,actionLabel,announceReminders,clientFor,crmApi,crmPath,filterLabel,filterOptions,fromDate,lastAnswer,localDate,useCrmLists,useCrmNumber,userOptions} from './crm.js';
 import './crm.css';
 
 // Calendar: one month at a time, with each user's reminders as sticky notes on
@@ -17,6 +17,9 @@ import './crm.css';
 // Everyone can narrow it to one project or campaign (the reminder's own tags).
 // A note about a client also shows that client's board stage, which can be
 // switched right there, and how many follow-ups were made with it.
+// The month can be narrowed to one WhatsApp number (the number lookup; it starts
+// on the number open in the chat): reminders about clients on it, and notes about
+// no client, which belong to every number (server: crm.js onNumber).
 const WEEKDAYS=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const monthStart=d=>new Date(d.getFullYear(),d.getMonth(),1);
 const addDays=(d,n)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()+n);
@@ -35,8 +38,9 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   // Narrow the month to the reminders filed under one project or campaign ('none': under none).
   const [project,setProject]=useState('');const[campaign,setCampaign]=useState('');
   const lists=useCrmLists();
+  const number=useCrmNumber(),session=number.value;
   // Opened again: this month as it showed last, at once (refreshed right after).
-  const [data,setData]=useState(()=>{const grid=gridDays(monthStart(new Date()));return lastAnswer('/reminders?'+new URLSearchParams({from:localDate(grid[0]),to:localDate(grid[41])}));});const[error,setError]=useState('');
+  const [data,setData]=useState(()=>{const grid=gridDays(monthStart(new Date()));return lastAnswer(crmPath('/reminders',{from:localDate(grid[0]),to:localDate(grid[41]),session}));});const[error,setError]=useState('');
   const [draft,setDraft]=useState(null);
   const [clients,setClients]=useState([]);const[aliases,setAliases]=useState({});
   const [flash,setFlash]=useState(null);
@@ -49,20 +53,16 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   const load=useCallback(async()=>{
     const mine=++seq.current;
     try{
-      const query=new URLSearchParams({from:localDate(days[0]),to:localDate(days[41])});
-      if(user)query.set('user',user);
-      if(project)query.set('project',project);
-      if(campaign)query.set('campaign',campaign);
-      const body=await crmApi('/reminders?'+query);
+      const body=await crmApi(crmPath('/reminders',{from:localDate(days[0]),to:localDate(days[41]),session,user,project,campaign}));
       if(mine!==seq.current)return;
       setData(body);setError('');
     }catch(err){
       if(mine!==seq.current)return;
-      // The chosen user, project or campaign was removed: back to everything.
-      if(err.status===400&&(user||project||campaign)){setUser('');setProject('');setCampaign('');return;}
+      // The chosen user, project, campaign or number was removed: back to everything.
+      if(err.status===400&&(user||project||campaign||session)){setUser('');setProject('');setCampaign('');number.choose('');return;}
       setError(err.message);
     }
-  },[days,user,project,campaign]);
+  },[days,session,user,project,campaign,number.choose]);
   useEffect(()=>{
     load();
     const poll=setInterval(()=>{if(document.visibilityState==='visible')load();},60000);
@@ -129,6 +129,8 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
     setSelected(next.getFullYear()===now.getFullYear()&&next.getMonth()===now.getMonth()?today:localDate(next));
   }
   const notes=byDay.get(selected)??[];
+  // The reminder form offers the clients on the chosen number (and keeps the one a saved reminder is about).
+  const pickable=useMemo(()=>!session?clients:clients.filter(c=>c.session===session||(draft?.phoneNumber&&String(c.phoneNumber)===String(draft.phoneNumber))),[clients,session,draft]);
   // Reminders the signed-in user can pick up and drop on another day.
   function dropOn(key){
     const moved=dragging;
@@ -158,6 +160,7 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
         <h1>Calendar</h1><span>{!data?'Loading…':shownCount+' reminder'+(shownCount===1?'':'s')+' in view'}
           {(project||campaign)&&<span className="crm-narrowed"> · {[project&&filterLabel('projects',lists.projects,project),campaign&&filterLabel('campaigns',lists.campaigns,campaign)].filter(Boolean).join(' · ')}</span>}</span></div>
       <div className="crm-filters">
+        {number.shown&&<Dropdown variant="pill" icon="phone" label="WhatsApp number" value={session} options={number.options} onChange={number.choose}/>}
         {admin&&<Dropdown variant="pill" icon="users" label="Show reminders of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
         {admin&&<Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>}
         {admin&&<Dropdown variant="pill" icon="tag" label="Campaign" value={campaign} options={filterOptions('campaigns',lists.campaigns)} onChange={setCampaign}/>}
@@ -246,7 +249,7 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
         </div>
       </aside>
     </div>
-    {draft&&<ReminderDialog key={draft.id??'new'} draft={draft} clients={clients} aliases={aliases} admin={admin} lists={lists} onClose={()=>setDraft(null)} onClientChanged={loadClients}
+    {draft&&<ReminderDialog key={draft.id??'new'} draft={draft} clients={pickable} aliases={aliases} admin={admin} lists={lists} onClose={()=>setDraft(null)} onClientChanged={loadClients}
       onSaved={saved=>{setDraft(null);setSelected(saved.dueDate);setMonth(monthStart(fromDate(saved.dueDate)));changed();}}/>}
   </section>;
 }

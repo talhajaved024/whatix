@@ -4,7 +4,7 @@ import Dropdown from './components/Dropdown.jsx';
 import MyTags from './components/MyTags.jsx';
 import Icon from './components/Icon.jsx';
 import ReminderDialog,{blankReminder} from './components/ReminderDialog.jsx';
-import {LIST_KINDS,STAGES,announceReminders,crmApi,filterLabel,filterOptions,fromDate,lastAnswer,localDate,percent,stageOf,useCrmLists,userOptions} from './crm.js';
+import {LIST_KINDS,STAGES,announceReminders,crmApi,crmPath,filterLabel,filterOptions,fromDate,lastAnswer,localDate,percent,stageOf,useCrmLists,useCrmNumber,userOptions} from './crm.js';
 import './crm.css';
 
 // Board (CRM tab): every assigned client is a card in the column of its stage.
@@ -17,7 +17,8 @@ import './crm.css';
 // regular user, pickers limited to the campaigns and projects assigned to them
 // (fixed labels when the client is under something not theirs), and its
 // bulb button opens the reminder window with that client already chosen.
-// The board can be narrowed to one project.
+// The board can be narrowed to one project, and to one WhatsApp number (the
+// number lookup; it starts on the number open in the chat).
 const POLL=30000,SHOWN=60;
 const since=iso=>{
   if(!iso)return '';
@@ -26,8 +27,10 @@ const since=iso=>{
 };
 export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
   const [user,setUser]=useState('');const[project,setProject]=useState('');const[campaign,setCampaign]=useState('');
+  const number=useCrmNumber(),session=number.value;
+  const path=crmPath('/clients',{session,user,project,campaign});
   // Opened again: what it showed last, at once (refreshed right after).
-  const [data,setData]=useState(()=>lastAnswer('/clients'));const[error,setError]=useState('');const[search,setSearch]=useState('');
+  const [data,setData]=useState(()=>lastAnswer(path));const[error,setError]=useState('');const[search,setSearch]=useState('');
   const [dragging,setDragging]=useState(null);const[over,setOver]=useState(null);
   const [more,setMore]=useState({});
   // The card that just changed column (it pops in), and the move that can be undone.
@@ -45,21 +48,17 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
   const load=useCallback(async()=>{
     const mine=++seq.current;
     try{
-      const query=new URLSearchParams();
-      if(user)query.set('user',user);
-      if(project)query.set('project',project);
-      if(campaign)query.set('campaign',campaign);
-      const body=await crmApi('/clients'+(query.size?'?'+query:''));
+      const body=await crmApi(path);
       // A move that is still saving would be undone on screen by an older answer.
       if(mine!==seq.current||moving.current)return;
       setData(body);setError('');
     }catch(err){
       if(mine!==seq.current)return;
-      // The chosen user, project or campaign was removed: back to everything.
-      if(err.status===400&&(user||project||campaign)){setUser('');setProject('');setCampaign('');return;}
+      // The chosen user, project, campaign or number was removed: back to everything.
+      if(err.status===400&&(user||project||campaign||session)){setUser('');setProject('');setCampaign('');number.choose('');return;}
       setError(err.message);
     }
-  },[user,project,campaign]);
+  },[path,user,project,campaign,session,number.choose]);
   useEffect(()=>{
     load();
     const poll=setInterval(()=>{if(document.visibilityState==='visible')load();},POLL);
@@ -117,6 +116,7 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
         <ul aria-hidden="true">{STAGES.map(stage=><li key={stage.key}><i className="crm-dot" style={{background:stage.color}}/>{stage.label}<strong>{counts[stage.key]}</strong></li>)}</ul>
       </div>}
       <div className="crm-filters">
+        {number.shown&&<Dropdown variant="pill" icon="phone" label="WhatsApp number" value={session} options={number.options} onChange={number.choose}/>}
         {admin&&<Dropdown variant="pill" icon="users" label="Show clients of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
         {admin&&<Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>}
         <label className="cp-search"><Icon name="search" size={16}/><span className="idle-sr">Search clients</span>
@@ -127,6 +127,7 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
     {error&&<div className="admin-msg error" role="alert">{error}</div>}
     {!data?<div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>
     :!total&&(project||campaign)?<div className="admin-empty"><h2>No clients here</h2><p>No client is filed under this {project&&campaign?'project and campaign':project?'project':'campaign'}. File clients under it with the pickers on their cards, or choose another.</p></div>
+    :!total&&session?<div className="admin-empty"><h2>No clients on {number.label}</h2><p>No client is assigned on this WhatsApp number{user?' to this user':''}. Choose another number, or All numbers.</p></div>
     :!total?<div className="admin-empty"><h2>No clients yet</h2><p>{admin?'Assign customers to users on the Assign Contacts tab or from the chat list. Each one appears here as a card.':'Customers an admin assigns to you appear here as cards.'}</p></div>
     :<>
     <div className={'crm-board'+(dragging?' is-dragging':'')}>

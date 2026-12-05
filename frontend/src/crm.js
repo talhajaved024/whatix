@@ -1,5 +1,7 @@
 import {useCallback,useEffect,useState} from 'react';
 import {authorizedFetch,onAuthChange} from './auth.js';
+import {useInboxSession} from './inbox.js';
+import {useMyCampaigns} from './campaign-directory.js';
 
 // Shared by the Dashboard, Kanban and Calendar tabs (server: backend/src/crm.js).
 // A client is a customer assigned to a user; its stage is how far that user got.
@@ -33,6 +35,44 @@ export async function crmApi(path,{method='GET',body}={}){
   if(method==='GET'){remembered.delete(path);remembered.set(path,data);if(remembered.size>30)remembered.delete(remembered.keys().next().value);}
   return data;
 }
+// A CRM path with its filters, empty ones left out. The same filters always give
+// the same path, so a screen's first paint can use the answer remembered for it.
+export function crmPath(base,params){
+  const query=new URLSearchParams();
+  for(const [key,value] of Object.entries(params))if(value!==undefined && value!==null && value!=='')query.set(key,value);
+  return base+(query.size?'?'+query:'');
+}
+
+// The WhatsApp number the Dashboard, Board and Calendar are narrowed to (the
+// server's ?session=). It starts on the number open in the chat and follows the
+// chat whenever that changes; the person may pick another one, or All numbers.
+// One choice for the three screens, kept in memory for this tab.
+// The choices are the numbers this person may open (/api/my-campaigns, already
+// limited by role and realm): the Super Admin's own, an Outsider's own, those
+// allotted to an admin or Sub-Admin, those assigned to a regular user. With one
+// number or none there is nothing to choose: the lookup hides and shows everything.
+let picked=null;   // {inbox, value}
+onAuthChange(signedIn=>{if(!signedIn)picked=null;});
+export function useCrmNumber(){
+  const inbox=useInboxSession();
+  const mine=useMyCampaigns(true);
+  const sessions=Array.isArray(mine?.sessions)?mine.sessions:null;
+  const [value,setValue]=useState(()=>picked?.inbox===inbox?picked.value:inbox);
+  useEffect(()=>{
+    if(picked?.inbox===inbox)return;
+    picked={inbox,value:inbox};setValue(inbox);
+  },[inbox]);
+  const choose=useCallback(next=>{picked={inbox,value:next};setValue(next);},[inbox]);
+  const single=!!sessions && sessions.length<=1;
+  // Not (or no longer) one of theirs: everything.
+  const current=single || (sessions && value && !sessions.some(row=>row.name===value))?'':value;
+  const phoneOf=name=>{const row=sessions?.find(item=>item.name===name);return row?.phone?'+'+row.phone:name;};
+  const options=[{value:'',label:'All numbers',description:'Every WhatsApp number you can see',icon:'phone'},
+    ...(sessions??(current?[{name:current}]:[])).map(row=>({value:row.name,label:row.phone?'+'+row.phone:row.name,
+      description:[row.name,row.name===inbox?'open in chat':'',row.status && row.status!=='WORKING'?'offline':''].filter(Boolean).join(' · ')}))];
+  return {value:current,choose,options,shown:!!sessions && !single,label:current?phoneOf(current):''};
+}
+
 const two=n=>String(n).padStart(2,'0');
 // The user's own calendar day and clock, as the server stores them.
 export const localDate=(d=new Date())=>d.getFullYear()+'-'+two(d.getMonth()+1)+'-'+two(d.getDate());

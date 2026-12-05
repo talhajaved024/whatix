@@ -154,6 +154,9 @@ form{border-top:1px solid #d7e0d6;padding:12px 15px;background:#f7f9f5}
 .history-picker{margin-bottom:12px;display:grid;gap:6px}.history-picker>small{font-size:12px;line-height:1.4}.history-picker label{font-weight:600}.history-picker select{width:100%;min-width:0}.archive-footer{padding:12px}.archive-footer button{padding:8px 12px;background:#def0e4}
 .chat-list-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
 .chat-list-heading button{background:#ddf1e4;padding:6px 10px;font-size:13px;font-weight:600}
+/* Admins: "Unassigned contacts" (an icon button) beside New chat. */
+.chat-list-actions{display:flex;align-items:center;gap:6px}
+.chat-list-heading .unassigned-trigger{display:grid;place-items:center;width:32px;height:32px;padding:0;border-radius:50%}
 .recipient-entry{padding-bottom:12px}.recipient-entry label{font-weight:600}.recipient-entry p{margin:5px 0 8px}
 .chat-list{display:grid;gap:4px}.chat-row{width:100%;min-width:0;text-align:left;justify-content:flex-start;padding:10px 8px;gap:10px}
 .chat-row[aria-current=true]{background:#e0f1e6}.block-avatar{display:grid;place-items:center;width:42px;height:42px;flex:none;border-radius:10px;background:#deebe6;color:#356555}.block-avatar.broadcast{background:#e7e4f3;color:#605081}
