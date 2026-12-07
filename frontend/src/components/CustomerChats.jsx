@@ -23,6 +23,7 @@ import {useMyCampaigns} from "../campaign-directory.js";
 import {useContactAliases} from "../contact-aliases.js";
 import {closeCustomerChat,minimizeCustomerChat,useCustomerChats} from "../customer-chats.js";
 import {linkify} from "../linkify.jsx";
+import {rangeLabel,rangeQuery,useDateRange} from "../date-range.js";
 import Icon from "./Icon.jsx";
 import "./team-chat.css";
 
@@ -30,8 +31,9 @@ const PAGE=30,POLL_MS=8000,QUIET_POLL_MS=20000,QUIET_AFTER=8,MINIMIZED_MS=30000,
 const clock=at=>new Date(at).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
 const day=at=>new Date(at).toLocaleDateString([],{weekday:"short",day:"numeric",month:"short"});
 
-async function readPage(session,chatId,offset,signal){
-  const root=campaignApi(session,"/api/"+encodeURIComponent(session)+"/chats/"+encodeURIComponent(chatId)+"/messages?limit="+PAGE+"&offset="+offset+"&downloadMedia=");
+// filter: the shared date range as WAHA's message filter (date-range.js), so only that period is read.
+async function readPage(session,chatId,offset,signal,filter=""){
+  const root=campaignApi(session,"/api/"+encodeURIComponent(session)+"/chats/"+encodeURIComponent(chatId)+"/messages?limit="+PAGE+"&offset="+offset+filter+"&downloadMedia=");
   let response=await authorizedFetch(root+"true",{signal,cache:"no-store"});
   // WhatsApp could not fetch a file in time: the messages without their media.
   if([502,503,504].includes(response.status)){
@@ -72,7 +74,8 @@ async function chatIds(session,phone,admin,signal){
 // What changes on screen about a message: used to skip updates that change nothing.
 const stamp=item=>item.id+"|"+(item.results?.[0]?.ack??"")+"|"+(item.src||"")+"|"+(item.text||"").length;
 
-function useConversation(session,phone,admin,minimized){
+function useConversation(session,phone,admin,minimized,range){
+  const filter=rangeQuery(range);
   const [state,setState]=useState({items:[],loading:true,error:"",older:null,loadingOlder:false});
   const [attempt,setAttempt]=useState(0);
   const live=useRef(null);
@@ -101,7 +104,7 @@ function useConversation(session,phone,admin,minimized){
       busy=true;
       try{
         ids??=await chatIds(session,phone,admin,signal);
-        const pages=await Promise.all(ids.map(id=>readPage(session,id,0,signal)));
+        const pages=await Promise.all(ids.map(id=>readPage(session,id,0,signal,filter)));
         if(signal.aborted)return;
         merge(pages.flatMap(page=>page.items),first?(pages.some(page=>page.full)?PAGE:null):undefined);
       }catch(error){
@@ -128,14 +131,15 @@ function useConversation(session,phone,admin,minimized){
       older:async offset=>{
         setState(previous=>({...previous,loadingOlder:true}));
         try{
-          const pages=await Promise.all((ids??[phone+"@c.us"]).map(id=>readPage(session,id,offset,signal)));
+          const pages=await Promise.all((ids??[phone+"@c.us"]).map(id=>readPage(session,id,offset,signal,filter)));
           if(signal.aborted)return;
           merge(pages.flatMap(page=>page.items),pages.some(page=>page.full)?offset+PAGE:null);
         }catch{/* the button stays, to try again */}
         if(!signal.aborted)setState(previous=>({...previous,loadingOlder:false}));
       }};
     return ()=>{controller.abort();clearTimeout(timer);document.removeEventListener("visibilitychange",shown);live.current=null;};
-  },[session,phone,admin,attempt]);
+  // A new date range starts the window again with that period.
+  },[session,phone,admin,attempt,filter]);
   // Expanded again: the newest messages now, not at the next slow check.
   useEffect(()=>{if(!minimized)live.current?.soon();},[minimized]);
   return {...state,retry:()=>setAttempt(n=>n+1),soon:()=>live.current?.soon(),loadOlder:()=>{if(state.older!==null)live.current?.older(state.older);}};
@@ -164,14 +168,14 @@ function Ticks({ack}){
   </span>;
 }
 
-function Thread({items,pending,name,older,loadingOlder,onOlder}){
+function Thread({items,pending,name,older,loadingOlder,onOlder,period}){
   const box=useRef(null);
   const last=(pending.at(-1)||items.at(-1))?.id;
   // The newest message stays in view; reading older ones is not interrupted.
   const pinned=useRef(true);
   useLayoutEffect(()=>{const el=box.current;if(el && pinned.current)el.scrollTop=el.scrollHeight;},[last]);
   const rows=useMemo(()=>[...items,...pending],[items,pending]);
-  if(!rows.length)return <div className="tc-thread tc-thread-empty"><Icon name="chat" size={30}/><strong>{name}</strong><span>No messages with this customer yet.</span></div>;
+  if(!rows.length)return <div className="tc-thread tc-thread-empty"><Icon name="chat" size={30}/><strong>{name}</strong><span>{period?"No messages with this customer in "+period+".":"No messages with this customer yet."}</span></div>;
   return <div className="tc-thread" ref={box} role="log" aria-live="polite" aria-label={"Conversation with "+name}
     onScroll={e=>{const el=e.currentTarget;pinned.current=el.scrollHeight-el.scrollTop-el.clientHeight<60;}}>
     {older!==null && <button type="button" className="tc-link cc-older" disabled={loadingOlder} onClick={onOlder}>{loadingOlder?"Loading…":"Load older messages"}</button>}
@@ -215,7 +219,8 @@ function Composer({disabled,placeholder,onSend,focus}){
 
 function CustomerWindow({item,admin,name,numberLine,onOpenFull}){
   const {key,session,phone,minimized,focus}=item;
-  const chat=useConversation(session,phone,admin,minimized);
+  const range=useDateRange();
+  const chat=useConversation(session,phone,admin,minimized,range);
   // Sent from here and not yet in the history: shown at once, dropped when the history has them.
   const [pending,setPending]=useState([]);
   const counter=useRef(0);
@@ -263,7 +268,7 @@ function CustomerWindow({item,admin,name,numberLine,onOpenFull}){
     {!minimized && <>
       {chat.error?<div className="tc-thread tc-thread-empty" role="alert"><Icon name="alert" size={28}/><span>{chat.error}</span><button type="button" className="tc-link" onClick={chat.retry}>Try again</button></div>
         :chat.loading?<div className="tc-thread tc-thread-empty" role="status"><span className="admin-spin" aria-hidden="true"/><span>Loading the conversation…</span></div>
-        :<Thread items={chat.items} pending={pending} name={name} older={chat.older} loadingOlder={chat.loadingOlder} onOlder={chat.loadOlder}/>}
+        :<Thread items={chat.items} pending={pending} name={name} period={range.from||range.to?rangeLabel(range):''} older={chat.older} loadingOlder={chat.loadingOlder} onOlder={chat.loadOlder}/>}
       <Composer focus={focus} disabled={chat.loading || !!chat.error} placeholder={"Message "+name} onSend={send}/>
     </>}
   </section>;

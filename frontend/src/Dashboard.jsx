@@ -3,6 +3,8 @@ import Dropdown from './components/Dropdown.jsx';
 import MyTags from './components/MyTags.jsx';
 import Icon from './components/Icon.jsx';
 import {colorOf,useLabelBoard} from './components/LabelBoard.jsx';
+import DateRange from './components/DateRange.jsx';
+import {inRange,rangeBounds,rangeLabel,useDateRange} from './date-range.js';
 import {STAGES,crmApi,crmPath,filterLabel,filterOptions,lastAnswer,percent,useCrmLists,useCrmNumber,userOptions} from './crm.js';
 import './crm.css';
 
@@ -106,12 +108,23 @@ export default function Dashboard({id,labelledBy,admin}){
   // Labels belong to one number: the chosen one, or the only one this person has.
   const target=number.target,narrowed=!!(user||campaign||project);
   const board=useLabelBoard(target);
+  // The shared dates (date-range.js): with one number chosen, only customers whose chat
+  // was last active inside them are counted, as on the board. Across all numbers there
+  // is no chat activity to go by, so every client counts and a note says so.
+  const range=useDateRange(),dated=!!(range.from||range.to)&&!!target;
+  const bounds=useMemo(()=>dated?rangeBounds(range):null,[dated,range]);
   // Everyone at once: compare the users. One person: compare their WhatsApp numbers.
   const perUser=admin&&!user;
   const figures=useMemo(()=>{
     if(!data)return null;
     const totals=blank(),byUser=new Map(),byNumber=new Map(),byPhone=new Map();
+    if(bounds && !board.data)return null;
+    // phone -> when the chat was last active (seconds), from the board answer.
+    const activity=new Map(Object.entries(board.data?.clientActivity??{}));
+    for(const label of board.data?.labels??[])for(const member of label.members)if(member.phone && member.at)activity.set(member.phone,member.at);
+    const active=id=>{const at=activity.get(id);return !!at && inRange(at*1000,bounds);};
     for(const row of data.clients){
+      if(bounds && !active(String(row.phoneNumber)))continue;
       const stage=STAGES.some(s=>s.key===row.stage)?row.stage:'new';
       const add=(map,key,make)=>{if(!map.has(key))map.set(key,{...blank(),...make()});const item=map.get(key);item.total++;item[stage]++;};
       totals.total++;totals[stage]++;
@@ -130,6 +143,7 @@ export default function Dashboard({id,labelledBy,admin}){
           const stage=member.phone?byPhone.get(member.phone):undefined;
           // Narrowed to a user, campaign or project: only their clients count, as on the board.
           if(!stage && (narrowed || !admin))continue;
+          if(bounds && !(member.at && inRange(member.at*1000,bounds)))continue;
           row.total++;row[stage||'open']++;
           const id=member.phone||'lid:'+member.lid;
           seen.set(id,(seen.get(id)||0)+1);
@@ -144,7 +158,7 @@ export default function Dashboard({id,labelledBy,admin}){
       labels.sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name));
     }
     return {totals,byUser:sorted(byUser),byNumber:sorted(byNumber),labels,summary};
-  },[data,board.data,target,narrowed,admin]);
+  },[data,board.data,target,narrowed,admin,bounds]);
   const totals=figures?.totals,labels=figures?.labels,summary=figures?.summary;
   const rows=perUser?figures?.byUser:figures?.byNumber;
   const chosen=data?.users?.find(u=>String(u.id)===user);
@@ -159,13 +173,14 @@ export default function Dashboard({id,labelledBy,admin}){
         {admin&&<Dropdown variant="pill" icon="users" label="Show clients of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
         {admin&&<Dropdown variant="pill" icon="tag" label="Campaign" value={campaign} onChange={setCampaign} options={filterOptions('campaigns',campaigns)}/>}
         {admin&&<Dropdown variant="pill" icon="folder" label="Project" value={project} onChange={setProject} options={filterOptions('projects',lists.projects)}/>}
+        <DateRange compact about="customers"/>
         <button type="button" className="admin-refresh" onClick={load}>Refresh</button>
       </div>
     </header>
     {!admin&&<MyTags lists={lists} value={{projects:project,campaigns:campaign}} onChange={(kind,id)=>kind==='projects'?setProject(id):setCampaign(id)}/>}
     {error&&<div className="admin-msg error" role="alert">{error}</div>}
     {target&&board.error&&<div className="admin-msg error" role="alert">{board.error}{board.data?' Showing the last labels read.':''}</div>}
-    {!data||(target&&!board.data&&!board.error)?<div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>:<>
+    {!figures||(target&&!board.data&&!board.error)?<div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>:<>
       {summary?<div className="crm-tiles">
         <div className="crm-tile total"><span className="crm-tile-label"><Icon name="tag" size={15}/>Customers with a label</span><strong>{summary.customers}</strong>
           <small>in {summary.labels} label{summary.labels===1?'':'s'} of {number.targetLabel}</small></div>
@@ -189,7 +204,8 @@ export default function Dashboard({id,labelledBy,admin}){
           <span className="crm-tile-label"><i className="crm-dot" style={{background:stage.color}}/>{stage.label}</span>
           <strong>{totals[stage.key]}</strong><small>{percent(totals[stage.key],totals.total)}% of total</small></div>)}
       </div>}
-      {!target&&number.shown&&<div className="admin-msg" role="note">Labels belong to one WhatsApp number. Choose a number above to see its labels; these are the figures of all numbers together.</div>}
+      {!target&&number.shown&&<div className="admin-msg" role="note">Labels belong to one WhatsApp number. Choose a number above to see its labels; these are the figures of all numbers together{range.from||range.to?', for every date (the dates apply once a number is chosen)':''}.</div>}
+      {dated&&<div className="admin-msg" role="note">Counting customers whose chat was last active in {rangeLabel(range)}. Choose All in the dates to count everyone.</div>}
       <div className="crm-charts">
         {labels&&<article className="crm-card wide">
           <h2>Customers in each label</h2>

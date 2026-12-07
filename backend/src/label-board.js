@@ -34,7 +34,7 @@ const jidOf=row=>{
   return typeof id==='string'?id:id?._serialized??(id?.user && id.server?id.user+'@'+id.server:null);
 };
 
-export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,ttlMs=30000,now=Date.now,workers=4,
+export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,onLearn=()=>{},ttlMs=30000,now=Date.now,workers=4,
   maxLabels=60,maxMembers=3000,maxLookups=300}){
   let copy=null,building=null,gen=0,listed=-Infinity,last=null;
   const lids=new Map(),misses=new Map();
@@ -49,6 +49,8 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,ttlM
     if(lids.size>=LID_CACHE && !lids.has(lid))lids.delete(lids.keys().next().value);
     misses.delete(lid);lids.set(lid,String(phone));
   };
+  // From WAHA's list (not through lidPhone): told to whoever keeps linked IDs for good.
+  const listed_=(lid,phone)=>{learn(lid,phone);try{onLearn(lid,phone);}catch{/* keeping it is optional */}};
   // Every linked ID WAHA already knows the phone of. A WAHA without this list,
   // or a failed page, just leaves the rest to the one-by-one lookups.
   async function readKnown(started,wanted){
@@ -60,7 +62,7 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,ttlM
         if(started!==gen || !Array.isArray(rows))return;
         for(const row of rows){
           const lid=lidDigits(row?.lid),phone=phoneDigits(row?.pn);
-          if(lid && phone && wanted.has(lid))learn(lid,phone);
+          if(lid && phone && wanted.has(lid))listed_(lid,phone);
         }
         if(rows.length<LID_PAGE)return;
       }
@@ -139,7 +141,21 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,ttlM
 // and see everything. A regular user gets only the labels given to them and, in
 // each, only their own customers; `total` stays the label's whole size (a count,
 // never who), so an empty column can be explained.
-export function boardView(copy,access){
+// seen: {phone(phone), chat(chatId)} -> when that customer's chat was last active
+// (seconds, or null), read now from the chat list, so the board's 30 s copy never
+// shows an old time. Each member gets it as `at`; `clients` (phones assigned on
+// this number) get theirs in `clientActivity`, for clients that carry no label.
+// stamp changes whenever the labels or the chat list did.
+export function boardView(copy,access,{seen=null,clients=[],version=0}={}){
+  const view=plainView(copy,access);
+  if(!seen)return view;
+  const at=member=>member.phone?seen.phone(member.phone):seen.chat(member.lid+'@lid');
+  const clientActivity={};
+  for(const phone of clients){const when=seen.phone(String(phone));if(when)clientActivity[phone]=when;}
+  return {...view,stamp:copy.at+'|'+version,clientActivity,
+    labels:view.labels.map(label=>({...label,members:label.members.map(member=>{const when=at(member);return when?{...member,at:when}:member;})}))};
+}
+function plainView(copy,access){
   const labels=access?copy.labels.filter(label=>access.labels===null || access.labels===undefined || access.labels.includes(label.id)):copy.labels;
   // account (admins only): the number's own phone, which a write about its customers must name (X-Campaign-Phone).
   return {at:copy.at,...(access?{}:{account:copy.account}),labels:labels.map(label=>access

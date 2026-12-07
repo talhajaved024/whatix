@@ -8,12 +8,14 @@ import { chatList } from './chat-list.js';
 import { profilePhotos } from './profile-photos.js';
 import { assignmentNotices } from './assignment-notices.js';
 import { contactAliases } from './contact-aliases.js';
-import { intakeRequirements, requirementStore, requirementRange, senderPhone, receivedDate } from './offline-requirements.js';
+import { intakeRequirements, requirementStore, requirementRange, senderPhone, linkedPhone, receivedDate } from './offline-requirements.js';
 import 'dotenv/config';
 import { dirname, join, resolve } from 'node:path';
 import { sentMessages, validMessageId } from './sent-messages.js';
 import { businessLabelRoutes } from './business-labels.js';
 import { labelBoard, boardView } from './label-board.js';
+import { messageStore } from './message-store.js';
+import { connectDatabase } from './sqlite.js';
 import { labelDeletionRoutes } from './label-deletion.js';
 import { personalChats } from './personal-chats.js';
 import { callEvents, createCalls } from './calls.js';
@@ -73,6 +75,12 @@ const {db,cipher}=await openWhatix({
   admin:USERNAME,bootstrapPassword:process.env.ADMIN_PASSWORD,legacyJson:process.env.APP_USERS_JSON,
   secret:process.env.WHATIX_PASSWORD_SECRET || ACCESS_SECRET
 });
+// Whatix's own copy of messages and contacts (message-store.js) writes on a
+// connection of its own, so a batch of messages never queues in front of a
+// sign-in or a send on the main one. MESSAGE_STORE=off switches the copy off.
+const storePath=resolve(process.env.WHATIX_DB_PATH || join(dataDir,'whatix.db'));
+const storeDb=process.env.WHATIX_DB_PATH===':memory:'?db:await connectDatabase(storePath);
+const STORE_MESSAGES=process.env.MESSAGE_STORE!=='off';
 const accounts=accountStore(db,USERNAME,cipher);
 // ADMIN_PASSWORD only seeds a new database, so the check above cannot see a
 // default password that is already stored. Warn loudly instead of refusing to
@@ -1673,7 +1681,20 @@ async function createInboxRouter(SESSION){
   // continuing from `offset` (the `next` of the previous page): the chat tab
   // shows the first page at once and loads the rest as the admin scrolls or the
   // browser is idle. Without it, the whole list (the contact popups).
-  const chats=chatList({base:WAHA,session:SESSION,headers:wahaHeaders});
+  // A linked ID's phone, for the chat list and the CRM board: WAHA's lookup, else the
+  // phone carried by that chat's own messages (offline-requirements.js linkedPhone).
+  // Looked up once: a phone learnt for a linked ID is kept in the database
+  // (message-store.js) and answered from there after a restart, without asking WAHA.
+  const store=messageStore({db:storeDb,session:SESSION,enabled:STORE_MESSAGES,account:()=>access.identity({maxAgeMs:60000}).catch(()=>null)});
+  const lidPhoneOf=async id=>{
+    const lid=/^(\d+)@lid$/.exec(id)?.[1];
+    const kept=lid?await store.phoneOfLid(lid).catch(()=>null):null;
+    if(kept)return Number(kept);
+    const phone=await linkedPhone(id,WAHA,SESSION,wahaHeaders,await access.identity({maxAgeMs:60000}).catch(()=>null));
+    if(lid && phone)store.learnLid(lid,phone).catch(()=>{});
+    return phone;
+  };
+  const chats=chatList({base:WAHA,session:SESSION,headers:wahaHeaders,lidPhone:lidPhoneOf});
   app.get('/api/chat-list',adminAccess,async(req,res)=>{
     res.set('Cache-Control','no-store');
     const paged=req.query.limit!==undefined;
@@ -1705,6 +1726,11 @@ async function createInboxRouter(SESSION){
     if(!/^[1-9]\d{5,19}$/.test(phone))return res.status(400).json({error:'Expected a phone number with country code'});
     res.set('Cache-Control','no-store').json({ids:chats.idsFor(phone)});
   });
+  // How Whatix's own copy of this number's messages and contacts is doing (message-store.js).
+  app.get('/api/message-store',adminAccess,async(_req,res)=>{
+    try{res.set('Cache-Control','no-store').json(await store.status());}
+    catch{res.status(503).json({error:'The message store is unavailable.'});}
+  });
   // The CRM board's Labels view (label-board.js): this number's WhatsApp Business
   // labels with the customers carrying each, from one copy shared by everyone.
   const board=labelBoard({
@@ -1713,8 +1739,9 @@ async function createInboxRouter(SESSION){
       if(!response.ok){await response.body?.cancel();throw Error('WAHA label read failed');}
       return response.json();
     },
-    knownPhone:lid=>chats.phoneOfLid(lid),
-    lidPhone:lid=>senderPhone(lid+'@lid',WAHA,SESSION,wahaHeaders)});
+    knownPhone:lid=>chats.phoneOfLid(lid) || store.peekLid(lid),
+    onLearn:(lid,phone)=>{store.learnLid(lid,phone).catch(()=>{});},
+    lidPhone:lid=>lidPhoneOf(lid+'@lid')});
   app.get('/api/label-board',async(req,res)=>{
     res.set('Cache-Control','no-store');
     try{
@@ -1722,12 +1749,19 @@ async function createInboxRouter(SESSION){
       const account=await access.identity({maxAgeMs:AVAILABILITY_MAX_AGE_MS});
       if(!account)return res.status(409).json({error:'This WhatsApp number is not connected.'});
       const copy=await board.get(account);
+      // Last chat activity comes from the shared chat list. If nobody has opened
+      // it yet it is built now, but the board waits at most 4 s for it.
+      await Promise.race([chats.get({stale:true,account}).catch(()=>null),new Promise(done=>setTimeout(done,4000).unref?.())]);
       if(await access.identity()!==account){
         board.reset();
         return res.status(409).json({error:'This WhatsApp number changed. Try again.'});
       }
       // A regular user (req.campaign, set by the campaign gate) sees their own labels and customers.
-      res.json(boardView(copy,req.campaign));
+      // Whose activity besides the label members: the customers assigned on this number
+      // (a regular user's own; for an admin, everyone's), so a client with no label has it too.
+      const clients=req.campaign?[...req.campaign.numbers]
+        :(await campaignStoreDb.contacts(SESSION,account).catch(()=>[])).map(row=>String(row.phoneNumber));
+      res.json(boardView(copy,req.campaign,{clients,version:chats.version(),seen:{phone:phone=>chats.lastActive(phone),chat:id=>chats.lastActiveChat(id)}}));
     }catch{res.status(502).json({error:'The WhatsApp labels could not be loaded.'});}
   });
   app.get('/api/contacts/name',async(req,res)=>{
@@ -1827,7 +1861,7 @@ async function createInboxRouter(SESSION){
             await sent.record(id,chatId,req.userId);
           }
           // The chat moves to the top of the shared chat list for every admin.
-          if(typeof chatId==='string' && receipt && typeof receipt==='object')chats.sent(chatId,receipt);
+          if(typeof chatId==='string' && receipt && typeof receipt==='object'){chats.sent(chatId,receipt);store.saw(chatId,receipt);}
         }catch{console.warn('Sent message ownership could not be recorded');}
         // Preserve the successful send response even if deletion metadata is unavailable.
         return res.end(bytes);
@@ -1903,7 +1937,11 @@ async function createInboxRouter(SESSION){
         phones.invalidate(SESSION);identityAnswer=null;directory.invalidate?.();chats.recheck();photos.reset();board.stale();
       }
       // Messages and receipts update the shared chat list in place (chat-list.js).
-      if(event?.session===SESSION && (event.event==='message' || event.event==='message.ack'))chats.observe(event);
+      if(event?.session===SESSION && (event.event==='message' || event.event==='message.ack')){
+        chats.observe(event);
+        // Whatix's own copy (message-store.js): queued in memory, written in the background.
+        store.observe(event);
+      }
       // Call state is shared server-side (admins subscribe to it), so it is
       // recorded before any stream's own visibility filter.
       calls.observe(event);
@@ -2010,9 +2048,9 @@ async function createInboxRouter(SESSION){
     });
   });
   // The number left this session (number-retirement.js): drop what is held for it in memory.
-  app.forget=async()=>{await broadcasts.clear();chats.reset();recipientsSeen.reset();photos.reset();board.reset();phones.invalidate(SESSION);identityAnswer=null;};
+  app.forget=async()=>{await broadcasts.clear();await store.erase().catch(()=>console.error('Stored messages of a removed number could not be erased'));chats.reset();recipientsSeen.reset();photos.reset();board.reset();phones.invalidate(SESSION);identityAnswer=null;};
   // The number was removed: its WAHA socket closes at once (it otherwise lingers after the last stream).
-  app.shutdown=()=>{broadcasts.close();upstream.close();if(!primary)auto?.stop();};
+  app.shutdown=()=>{store.close().catch(()=>{});broadcasts.close();upstream.close();if(!primary)auto?.stop();};
   return app;
 }
 const defaultSession=SESSION;

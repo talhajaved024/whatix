@@ -6,6 +6,8 @@ import ReminderDialog,{blankReminder,reminderDraft} from './components/ReminderD
 import StageSwitch from './components/StageSwitch.jsx';
 import {authorizedFetch} from './auth.js';
 import {ACTIONS,REMINDERS_CHANGED,actionLabel,announceReminders,clientFor,crmApi,crmPath,filterLabel,filterOptions,fromDate,lastAnswer,localDate,useCrmLists,useCrmNumber,userOptions} from './crm.js';
+import DateRange from './components/DateRange.jsx';
+import {useDateRange} from './date-range.js';
 import './crm.css';
 
 // Calendar: one month at a time, with each user's reminders as sticky notes on
@@ -105,11 +107,19 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   useEffect(()=>{if(flash&&data)document.getElementById('crm-note-'+flash)?.scrollIntoView({block:'nearest'});},[flash,data]);
   // A highlight set by a move or a click fades by itself.
   useEffect(()=>{if(!flash||focus?.id===flash)return;const timer=setTimeout(()=>setFlash(null),2500);return ()=>clearTimeout(timer);},[flash,focus]);
+  // The shared dates (date-range.js). While they are the default (this month) the
+  // calendar is not limited, so moving to another month still shows that month.
+  // Once dates are chosen, only reminders due inside them are shown and counted,
+  // and the month they start in is opened.
+  const range=useDateRange();
+  const reminders=useMemo(()=>(data?.reminders??[]).filter(r=>!range.custom || ((!range.from || r.dueDate>=range.from) && (!range.to || r.dueDate<=range.to))),[data,range]);
+  const rangeFrom=range.custom?range.from:'';
+  useEffect(()=>{if(rangeFrom){setMonth(monthStart(fromDate(rangeFrom)));setSelected(rangeFrom);}},[rangeFrom]);
   const byDay=useMemo(()=>{
     const map=new Map();
-    for(const r of data?.reminders??[])if(!hidden.has(r.action))map.set(r.dueDate,[...(map.get(r.dueDate)??[]),r]);
+    for(const r of reminders)if(!hidden.has(r.action))map.set(r.dueDate,[...(map.get(r.dueDate)??[]),r]);
     return map;
-  },[data,hidden]);
+  },[reminders,hidden]);
   const changed=()=>{load();announceReminders();};
   async function patch(reminder,body){
     setError('');
@@ -144,14 +154,14 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   const dragProps=r=>r.mine?{draggable:true,
     onDragStart:e=>{e.stopPropagation();e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',actionLabel(r.action));setDragging(r);},
     onDragEnd:()=>{setDragging(null);setOver(null);}}:{};
-  const open=(data?.reminders??[]).filter(r=>!r.done);
+  const open=reminders.filter(r=>!r.done);
   const stats={today:open.filter(r=>r.dueDate===today).length,overdue:open.filter(r=>r.dueDate<today).length,
-    done:(data?.reminders??[]).filter(r=>r.done).length};
+    done:reminders.filter(r=>r.done).length};
   // What comes next after today, for the side panel.
   const upcoming=open.filter(r=>r.dueDate>today&&r.dueDate!==selected&&!hidden.has(r.action)).slice(0,4);
   const shortDate=text=>fromDate(text).toLocaleDateString([],{weekday:'short',day:'numeric',month:'short'});
   const thisMonth=month.getFullYear()===new Date().getFullYear()&&month.getMonth()===new Date().getMonth();
-  const shownCount=(data?.reminders??[]).filter(r=>!hidden.has(r.action)).length;
+  const shownCount=reminders.filter(r=>!hidden.has(r.action)).length;
   return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel crm-calendar-panel">
     {/* One compact bar on top, like the Board, so the month and the notes get the screen. */}
     <header className="crm-topbar">
@@ -164,6 +174,7 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
         {admin&&<Dropdown variant="pill" icon="users" label="Show reminders of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
         {admin&&<Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>}
         {admin&&<Dropdown variant="pill" icon="tag" label="Campaign" value={campaign} options={filterOptions('campaigns',lists.campaigns)} onChange={setCampaign}/>}
+        <DateRange compact about="reminders"/>
         <button type="button" className="crm-add" onClick={()=>setDraft(blank(selected<today?today:selected))}><Icon name="plus" size={16}/>Add reminder</button>
       </div>
     </header>

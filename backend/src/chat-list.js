@@ -458,5 +458,15 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
     for(const [lid,known] of lidPhones)if(known===phone)ids.push(lid+'@lid');
     return ids;
   }
-  return {get,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor};
+  // When a chat was last active (seconds), from the list in memory; null when the
+  // list is not built or does not hold the chat. Never a WAHA request.
+  const timeOf=row=>row?(Number(row._chat?.t) || Number(row.lastMessage?.timestamp) || null):null;
+  const lastActiveChat=chatId=>timeOf(list?.index.get(chatId));
+  // A customer: the newest of their phone chat and the linked-ID chats known to be them.
+  function lastActive(phone){
+    let newest=null;
+    for(const id of idsFor(String(phone))){const at=lastActiveChat(id);if(at && (!newest || at>newest))newest=at;}
+    return newest;
+  }
+  return {get,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor,lastActive,lastActiveChat,version:()=>version};
 }

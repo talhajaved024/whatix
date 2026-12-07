@@ -43,6 +43,8 @@ import {announceReminders, openReminder, useDueReminders} from "./crm.js";
 import {openTask, useNewTasks} from "./tasks.js";
 const ManageLabels = lazyComponent(() => import("./components/ManageLabels.jsx"));
 import { lazyComponent } from "./lazy.js";
+import DateRange from "./components/DateRange.jsx";
+import { rangeLabel, setDateRange, showsTime, useDateRange } from "./date-range.js";
 import { applyHistoryChange, chatDeletionTimes, cleanSavedHistory, loadHistory, save, saveViewed } from "./history.js";
 import { receipt, mergeAck } from "./receipts.js";
 import Constellation from "./Constellation.jsx";
@@ -619,7 +621,9 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     ? chatsWord(labelTotal) + (labelTotal === 1 ? " has" : " have") + " this campaign, but none are assigned to you. An admin can assign them on the Assign Contacts tab."
     : "No individual chats are in this campaign yet. Add contacts to it with Manage campaigns.";
   const selectedId = view && !labelId && !view.includes(",") ? (view.includes("@") ? view : view+"@c.us") : "";
-  const remote = useWahaHistory(selectedId,contacts,!restricted,rememberLidPhones);
+  // The dates shown in the open chat (date-range.js): this month until changed.
+  const dateRange = useDateRange();
+  const remote = useWahaHistory(selectedId,contacts,!restricted,rememberLidPhones,dateRange);
   refreshChats.current = remote.refresh;
   const chatTimes=useMemo(()=>chatDeletionTimes(historyChanges,contacts),[historyChanges,contacts]);
   useEffect(()=>{
@@ -663,7 +667,11 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     return times;
   }, [remote.activity,contacts]);
   const lastActive = ([id,items]) => items.at(-1)?.timestamp || activityByKey.get(id) || 0;
-  const visible = threads.get(key) || [];
+  // The open conversation, limited to the chosen dates. The chat list is built from
+  // every message (threads), so a chat never disappears from it because of the dates.
+  const wholeThread = threads.get(key) || [];
+  const visible = useMemo(()=>wholeThread.filter(item=>showsTime(item.timestamp,dateRange)),[wholeThread,dateRange]);
+  const outsideRange = wholeThread.length - visible.length;
   const activeKey = key;
   const groupId = !restricted && isGroupChat(key) ? key : "";
   const [detailsFor,setDetailsFor] = useState("");
@@ -1110,6 +1118,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
           <div><h1>{activeKey && !isBroadcast && !groupId ? directLabel(activeKey) : title}{aliases && /^\d+$/.test(activeKey) &&
             <button type="button" className="rename-button" aria-label={(aliases.has(activeKey) ? "Rename" : "Name") + " this contact (only you see it)"} title="Rename for yourself"
               onClick={() => setRenaming(activeKey)}><Icon name="edit" size={15}/></button>}</h1><small>{isBroadcast && numbers.length > 0 && <>{highlightedRecipients(numbers)} · </>}<span role="status">{receiveStatus}</span></small></div>
+          {activeKey && <DateRange compact about="messages"/>}
           {activeKey && <label className="read-preference"><input type="checkbox" checked={allowRead}
             onChange={e=>changeReadPreference(e.target.checked)}/> Allow messages to be read</label>}
         </header>
@@ -1117,6 +1126,9 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         <div className="thread" ref={viewport} role="log" aria-label="Chat messages">
           <div className="thread-content">
           {remote.older && <button type="button" onClick={()=>remote.older()}>Load older messages</button>}
+          {activeKey && (dateRange.from || dateRange.to) && <div className="range-note" role="note">
+            <span>Showing messages of {rangeLabel(dateRange)}{outsideRange>0 ? " · "+outsideRange+" other"+(outsideRange===1?"":"s")+" hidden" : ""}</span>
+            <button type="button" onClick={()=>setDateRange("","")}>Show all dates</button></div>}
           {!visible.length && (labelId && filterLoaded && !campaignMembers.length
             ? <div className="empty"><Icon name="contacts" /><h2>No one to message in this campaign</h2><p>{emptyLabelReason}</p></div>
             : <div className="empty"><Icon name="chat" /><h2>Start a conversation</h2><p>{key ? "Type a message or attach a file." : "Select a chat or enter recipients to begin."}</p></div>)}

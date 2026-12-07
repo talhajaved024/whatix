@@ -311,7 +311,24 @@ CREATE TABLE crm_project_users(item_id INTEGER NOT NULL REFERENCES crm_projects(
  assigned_at TEXT NOT NULL,PRIMARY KEY(item_id,user_id)) WITHOUT ROWID;
 CREATE INDEX crm_project_users_user ON crm_project_users(user_id);
 `;
-export const SCHEMA_VERSION=17;
+// Schema version 18: Whatix's own copy of what WAHA tells it (message-store.js).
+// Every row belongs to one session and the phone it was paired to (account), and
+// goes when that number is removed or re-paired (number-retirement.js).
+// - wa_contacts: the phone behind a WhatsApp linked ID, learnt once.
+// - wa_messages: one row per message. The primary key is the message; the index
+//   is the order a chat is read in (newest first, a page at a time), so a page of
+//   history is one short range scan however many messages there are.
+export const messageStoreSchema=`
+CREATE TABLE wa_contacts(session TEXT NOT NULL,account TEXT NOT NULL,lid TEXT NOT NULL,phone TEXT NOT NULL,learnt_at TEXT NOT NULL,
+ PRIMARY KEY(session,account,lid)) WITHOUT ROWID;
+CREATE INDEX wa_contacts_phone ON wa_contacts(session,account,phone);
+CREATE TABLE wa_messages(session TEXT NOT NULL,account TEXT NOT NULL,message_id TEXT NOT NULL,chat_id TEXT NOT NULL,
+ ts INTEGER NOT NULL,from_me INTEGER NOT NULL CHECK(from_me IN (0,1)),ack INTEGER,kind TEXT,body TEXT,
+ has_media INTEGER NOT NULL DEFAULT 0 CHECK(has_media IN (0,1)),data TEXT NOT NULL,
+ PRIMARY KEY(session,account,message_id)) WITHOUT ROWID;
+CREATE INDEX wa_messages_chat ON wa_messages(session,account,chat_id,ts DESC,message_id DESC);
+`;
+export const SCHEMA_VERSION=18;
 
 export function records(db,namespace){
   return {

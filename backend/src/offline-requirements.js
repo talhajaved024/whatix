@@ -146,6 +146,35 @@ export function intakeRequirements(store,origin){
   };
 }
 
+// The customer's phone as a message of their linked-ID chat carries it: WhatsApp
+// sends the phone beside the linked ID (the "alt" address). Only the other side's
+// address is read: for a message we sent, the recipient's; for one we received,
+// the sender's. Null when the message has none.
+const altDigits=jid=>typeof jid==='string' && /^([1-9]\d{5,14})(?::\d+)?@(?:c\.us|s\.whatsapp\.net)$/.exec(jid)?.[1];
+export function peerPhone(message){
+  const data=message?._data;
+  if(!data || typeof data!=='object')return null;
+  const fromMe=message.fromMe===true || data.key?.fromMe===true || data.Info?.IsFromMe===true;
+  const info=data.Info??{};
+  const found=[data.key?.remoteJidAlt,fromMe?info.RecipientAlt:info.SenderAlt,fromMe?null:data.key?.senderPn,fromMe?null:data.senderPn].map(altDigits).find(Boolean);
+  return found?Number(found):null;
+}
+// A linked ID's phone: WAHA's own lookup first (senderPhone), else read from the
+// newest messages of that chat (peerPhone). own: this number's phone, never the answer.
+export async function linkedPhone(chatId,waha,session,headers,own=null){
+  const known=await senderPhone(chatId,waha,session,headers);
+  if(known || !/^\d+@lid$/.test(chatId))return known;
+  try{
+    const res=await fetch(waha+'/api/'+encodeURIComponent(session)+'/chats/'+encodeURIComponent(chatId)+'/messages?limit=5&downloadMedia=false',
+      {headers:headers(),redirect:'error',signal:AbortSignal.timeout(8000)});
+    if(!res.ok){await res.body?.cancel();return null;}
+    const rows=await res.json();
+    if(!Array.isArray(rows))return null;
+    const mine=own==null?null:Number(own);
+    for(const row of rows){const phone=peerPhone(row);if(phone && phone!==mine)return phone;}
+    return null;
+  }catch{return null;}
+}
 export async function senderPhone(chatId,waha,session,headers){
   const digits=jid=>typeof jid==='string' && /^([1-9]\d{0,14})@(?:c\.us|s\.whatsapp\.net)$/.exec(jid)?.[1];
   if(digits(chatId))return Number(digits(chatId));

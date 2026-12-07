@@ -123,3 +123,18 @@ test('a regular user sees only their labels and their own customers',async()=>{
   // The shared copy itself is untouched.
   assert.equal(copy.labels[0].members.length,3);
 });
+
+test('each member carries when their chat was last active, and a regular user only gets their own',async()=>{
+  const source=waha([{id:'1',name:'Hot'}],{1:[{id:'923001@c.us'},{id:'923002@c.us'},{id:'777@lid'}]});
+  const copy=await labelBoard({read:source.read}).get('111');
+  const times={923001:1700000100,923003:1700000300},seen={phone:phone=>times[phone]??null,chat:id=>id==='777@lid'?1700000777:null};
+  const admin=boardView(copy,undefined,{seen,clients:['923001','923003','923004'],version:7});
+  assert.deepEqual(admin.labels[0].members,[{phone:'923001',at:1700000100},{phone:'923002'},{lid:'777',at:1700000777}]);
+  assert.deepEqual(admin.clientActivity,{923001:1700000100,923003:1700000300});
+  assert.equal(admin.stamp,copy.at+'|7');
+  const user=boardView(copy,{labels:null,numbers:new Set(['923001'])},{seen,clients:['923001'],version:7});
+  assert.deepEqual(user.labels[0].members,[{phone:'923001',at:1700000100}]);
+  assert.deepEqual(user.clientActivity,{923001:1700000100});
+  // Without activity asked for, the answer is as before.
+  assert.equal(boardView(copy).stamp,undefined);
+});

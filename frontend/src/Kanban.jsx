@@ -5,6 +5,8 @@ import MyTags from './components/MyTags.jsx';
 import Icon from './components/Icon.jsx';
 import ReminderDialog,{blankReminder} from './components/ReminderDialog.jsx';
 import LabelBoard from './components/LabelBoard.jsx';
+import DateRange from './components/DateRange.jsx';
+import {useDateRange} from './date-range.js';
 import {LIST_KINDS,announceReminders,crmApi,crmPath,filterLabel,filterOptions,fromDate,lastAnswer,localDate,stageOf,useCrmLists,useCrmNumber,userOptions} from './crm.js';
 import './crm.css';
 
@@ -28,6 +30,8 @@ const since=iso=>{
 };
 export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
   const [user,setUser]=useState('');const[project,setProject]=useState('');const[campaign,setCampaign]=useState('');
+  // Only customers whose chat was last active in these dates (this month until changed).
+  const range=useDateRange();
   const number=useCrmNumber(),session=number.value;
   const path=crmPath('/clients',{session,user,project,campaign});
   // Opened again: what it showed last, at once (refreshed right after).
@@ -118,6 +122,7 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
         {number.shown&&<Dropdown variant="pill" icon="phone" label="WhatsApp number" value={session} options={number.options} onChange={number.choose}/>}
         {admin&&<Dropdown variant="pill" icon="users" label="Show clients of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
         {admin&&<Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>}
+        <DateRange compact about="customers"/>
         <label className="cp-search"><Icon name="search" size={16}/><span className="idle-sr">Search clients</span>
           <input type="search" value={search} placeholder={admin?'Search number, name, user, project or campaign':'Search number, name, project or campaign'} onChange={e=>setSearch(e.target.value)}/></label>
       </div>
@@ -125,7 +130,7 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
     {!admin&&<MyTags compact lists={lists} value={{projects:project,campaigns:campaign}} onChange={(kind,id)=>kind==='projects'?setProject(id):setCampaign(id)}/>}
     {error&&<div className="admin-msg error" role="alert">{error}</div>}
     <LabelBoard session={number.target} canChoose={number.shown} numberLabel={number.targetLabel} admin={admin} clients={data?.clients} narrowed={!!(user||project||campaign)}
-      needle={needle} digits={digits} aliases={aliases} onOpenChat={onOpenChat} onRemind={remind} onMove={move} renderTags={tags} onAssigned={load}/>
+      needle={needle} digits={digits} aliases={aliases} range={range} onOpenChat={onOpenChat} onRemind={remind} onMove={move} renderTags={tags} onAssigned={load}/>
     {reminder&&<ReminderDialog key={reminder.clientId} draft={reminder} aliases={aliases} admin={admin} lists={lists}
       onClose={()=>setReminder(null)} onClientChanged={load}
       onSaved={r=>{setReminder(null);setSaved(r);announceReminders();}}/>}

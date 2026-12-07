@@ -554,6 +554,8 @@
 .crm-unassigned{font-style:italic;color:#7c8f86}
 @media(max-width:680px){.crm-board.by-label{grid-auto-columns:min(82vw,340px)}}
 .crm-label-card[draggable=true]{cursor:grab}
+/* Cards scrolled out of view are not laid out or painted; the size is remembered once seen. */
+.crm-label-card{content-visibility:auto;contain-intrinsic-size:auto 170px}
 .crm-label-card.saving{opacity:.65}
 .crm-board.by-label .crm-column.over{outline:2px solid var(--stage);outline-offset:-2px}
 .crm-column.no-label{background:#f3f6f4}

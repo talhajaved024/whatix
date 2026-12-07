@@ -7,6 +7,7 @@ import { SESSION } from "./sender.js";
 import { isGroupChat, quotedMessageId } from "./conversations.js";
 import { receipt } from "./receipts.js";
 import { whenIdle } from "./lazy.js";
+import { rangeQuery } from "./date-range.js";
 
 // Read at call time: the open inbox can change without a page reload.
 const base = () => "/api/" + encodeURIComponent(SESSION) + "/chats";
@@ -23,9 +24,10 @@ const BACKGROUND_PAGE = 50;
 const backgroundAllowed = () => !(navigator.connection?.saveData || (navigator.deviceMemory || 8) <= 2);
 const direct = /^\d+@(?:c\.us|lid|s\.whatsapp\.net)$/;
 
-async function page(path, offset, signal, size = limit) {
+// filter: extra query for a messages page (the shared date range, date-range.js).
+async function page(path, offset, signal, size = limit, filter = "") {
   const messages = path.endsWith("/messages");
-  const url = base() + path + "?limit=" + size + "&offset=" + offset + "&downloadMedia=";
+  const url = base() + path + "?limit=" + size + "&offset=" + offset + filter + "&downloadMedia=";
   let response = await authorizedFetch(url + messages, {signal});
   if ([502,503,504].includes(response.status)) {
     await response.body?.cancel();
@@ -130,7 +132,10 @@ export function mergeHistory(local, remote) {
 
 // includeGroups: an admin's view (every chat of the number, groups included).
 // onPhones: told the phone behind each linked ID before the chats are shown.
-export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
+// range: the shared date range. The open chat's messages are read for that period
+// only (WAHA filters them), a page at a time; the chat list is not affected.
+export function useWahaHistory(selectedId, contacts, includeGroups, onPhones, range) {
+  const filter = range ? rangeQuery(range) : "";
   const [messages,setMessages] = useState(new Map());
   const [directory,setDirectory] = useState(new Map());
   // When each chat was last active, including system notices, so a chat whose
@@ -281,16 +286,17 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones) {
     setMessageError("");
     setMore(null);
     if (!chatId) return;
-    const offset = request?.chatId === chatId ? request.offset : 0;
+    // "Load older" belongs to one chat and one period: another period starts at its newest page.
+    const offset = request?.chatId === chatId && request.filter === filter ? request.offset : 0;
     const controller = new AbortController();
-    page("/"+encodeURIComponent(chatId)+"/messages",offset,controller.signal).then(rows=>{
+    page("/"+encodeURIComponent(chatId)+"/messages",offset,controller.signal,limit,filter).then(rows=>{
       const times = pageTimestamps(rows);
       append(rows.map((msg,index)=>historicalMessage(chatId,msg,times[index])));
-      if (rows.length >= limit) setMore({chatId,offset:offset+limit});
+      if (rows.length >= limit) setMore({chatId,filter,offset:offset+limit});
     }).catch(err=>{if (!controller.signal.aborted) setMessageError(err.message);});
     return () => controller.abort();
-  },[chatId,request,retry]);
+  },[chatId,request,retry,filter]);
   return {messages,directory,activity,loading,error:overviewError || messageError,retry:()=>setRetry(n=>n+1),
     more:!loading && cursor !== null ? () => loadMore() : null,loadingMore,moreError,refresh,
-    older:more?.chatId === chatId && more ? ()=>setRequest(more) : null};
+    older:more?.chatId === chatId && more.filter === filter ? ()=>setRequest(more) : null};
 }

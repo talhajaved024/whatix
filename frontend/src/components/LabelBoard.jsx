@@ -17,14 +17,20 @@
 //   shows who handles them, their campaign and project, the stage dots and the
 //   reminder bulb. An admin or manager can take an unassigned customer themselves
 //   ("Assign to me"). The chat button opens the customer in a pop-up chat window.
-// - A column renders SHOWN cards and more on request, so a label of thousands
-//   stays smooth.
+// - Paging: a column draws its first SHOWN (30) cards. Scrolling to the end of a
+//   column draws the next 30, and so on; the button there does the same for the
+//   keyboard. The whole board comes in one answer (the server bounds it), so the
+//   next page needs no request: only the drawing is paged, which is what costs.
+//   A column scrolled out of view sideways draws nothing more until it is seen,
+//   and cards scrolled out of view are skipped by the browser (content-visibility).
+//   Changing the number, the search or a filter starts every column at 30 again.
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {authorizedFetch,onAuthChange} from '../auth.js';
 import {campaignApi} from '../inbox.js';
 import {labelPalette} from '../business-labels.js';
 import {STAGES,stageOf} from '../crm.js';
 import Icon from './Icon.jsx';
+import {inRange,rangeBounds,rangeLabel} from '../date-range.js';
 
 const POLL=30000,SHOWN=30,NONE='';
 const remembered=new Map();
@@ -63,7 +69,7 @@ export function useLabelBoard(session){
         if(!response.ok || !Array.isArray(body?.labels))throw new Error(typeof body?.error==='string'?body.error:'The WhatsApp labels could not be loaded (HTTP '+response.status+').');
         remembered.set(session,body);
         // The same answer again changes nothing on screen.
-        setState(previous=>previous.session===session && previous.data?.at===body.at && !previous.error?previous:{session,data:body,error:''});
+        setState(previous=>previous.session===session && previous.data?.at===body.at && previous.data?.stamp===body.stamp && !previous.error?previous:{session,data:body,error:''});
       }catch(error){
         if(!controller.signal.aborted)setState(previous=>({...previous,session,error:error.message||'The WhatsApp labels could not be loaded.'}));
       }
@@ -92,10 +98,31 @@ export function useLabelBoard(session){
   return {...(state.session===session?state:{session,data:null,error:''}),change};
 }
 
+// The end of a column: seen while scrolling, it asks for the next page. A button,
+// so it also works by keyboard and where the observer is missing.
+function NextPage({count,total,onMore}){
+  const ref=useRef(null),more=useRef(onMore);
+  more.current=onMore;
+  useEffect(()=>{
+    if(typeof IntersectionObserver==='undefined' || !ref.current)return;
+    const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))more.current();});
+    observer.observe(ref.current);
+    return ()=>observer.disconnect();
+  // Observed again after each page: still in view (a short page) loads the next one.
+  },[total-count]);
+  return <button type="button" ref={ref} className="crm-more" onClick={onMore}>Show {Math.min(SHOWN,total-count)} more of {total}</button>;
+}
+
 // clients: the CRM clients on screen (already narrowed by the board's filters).
 // narrowed: a user, project or campaign filter is on, so only those clients' cards show.
+// range: the shared date range (date-range.js). With a range, a card shows only if
+// that customer's chat was last active inside it (`at` on the member, or
+// `clientActivity` for a client with no label); a customer with no known activity
+// is hidden until "All" dates is chosen.
 // renderTags(client): the campaign and project pickers. onAssigned(): a customer was taken, read the clients again.
-export default function LabelBoard({session,canChoose,numberLabel,admin,clients,narrowed,needle,digits,aliases,onOpenChat,onRemind,onMove,renderTags,onAssigned}){
+export default function LabelBoard({session,canChoose,numberLabel,admin,clients,narrowed,needle,digits,aliases,range,onOpenChat,onRemind,onMove,renderTags,onAssigned}){
+  const dated=!!range && !!(range.from || range.to);
+  const bounds=useMemo(()=>dated?rangeBounds(range):null,[dated,range]);
   const {data,error,change}=useLabelBoard(session);
   const [more,setMore]=useState({});
   const [drag,setDrag]=useState(null),[over,setOver]=useState(null);
@@ -103,6 +130,7 @@ export default function LabelBoard({session,canChoose,numberLabel,admin,clients,
   const [busy,setBusy]=useState(()=>new Set()),[failure,setFailure]=useState('');
   const [taking,setTaking]=useState('');
   useEffect(()=>{setMenu(null);setFailure('');},[session]);
+  useEffect(()=>{setMore({});},[session,needle,narrowed,bounds]);
   useEffect(()=>{if(!failure)return;const timer=setTimeout(()=>setFailure(''),8000);return ()=>clearTimeout(timer);},[failure]);
   // phone -> this number's clients with that phone (a customer can sit with several users).
   const byPhone=useMemo(()=>{
@@ -124,8 +152,13 @@ export default function LabelBoard({session,canChoose,numberLabel,admin,clients,
     return map;
   },[data]);
   const columns=useMemo(()=>{
+    const activity=data?.clientActivity??{};
     const matches=(member,found)=>{
       if(narrowed && !found)return false;
+      if(bounds){
+        const at=member.at ?? (member.phone?activity[member.phone]:null);
+        if(!at || !inRange(at*1000,bounds))return false;
+      }
       if(!needle)return true;
       const name=member.phone?aliases[member.phone]:'';
       return (digits && (member.phone||member.lid).includes(digits)) ||
@@ -143,7 +176,7 @@ export default function LabelBoard({session,canChoose,numberLabel,admin,clients,
     if(data)for(const [phone,found] of byPhone)if(!carried.has(phone) && matches({phone},found))loose.push({member:{phone},found});
     loose.sort((a,b)=>a.member.phone.localeCompare(b.member.phone));
     return loose.length?[{label:{id:NONE,name:'No label',total:loose.length,members:loose},cards:loose,color:'#9aa9a1',none:true},...list]:list;
-  },[data,byPhone,carried,narrowed,needle,digits,aliases]);
+  },[data,byPhone,carried,narrowed,needle,digits,aliases,bounds]);
 
   async function apply(member,add,remove){
     const key=keyOf(member);
@@ -260,8 +293,8 @@ export default function LabelBoard({session,canChoose,numberLabel,admin,clients,
                 </div>
               </article>;
             })}
-            {!cards.length&&!target&&<p className="crm-column-empty"><Icon name="contacts" size={22}/>{needle||narrowed?'No match here':label.total>0&&!admin?'None of this label’s chats are assigned to you':'No customer carries this label yet'}</p>}
-            {cards.length>limit&&<button type="button" className="crm-more" onClick={()=>setMore(m=>({...m,[label.id]:limit+SHOWN}))}>Show {Math.min(SHOWN,cards.length-limit)} more of {cards.length}</button>}
+            {!cards.length&&!target&&<p className="crm-column-empty"><Icon name="contacts" size={22}/>{needle||narrowed?'No match here':dated&&label.total>0?'No chat active in '+rangeLabel(range):label.total>0&&!admin?'None of this label’s chats are assigned to you':'No customer carries this label yet'}</p>}
+            {cards.length>limit&&<NextPage count={limit} total={cards.length} onMore={()=>setMore(m=>({...m,[label.id]:(m[label.id]??SHOWN)+SHOWN}))}/>}
           </div>
         </section>;
       })}
