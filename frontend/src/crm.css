@@ -537,3 +537,32 @@
   .crm-subtabs button[aria-selected=false] span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .crm-subtabs button[aria-selected=false]{padding:0 9px}
 }
+
+/* Board columns switch (Stages / Labels) and the Labels view (LabelBoard.jsx). */
+.crm-board.by-label{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:minmax(250px,300px);justify-content:start}
+.crm-board.by-label .crm-count,.crm-board.by-label .crm-column:nth-child(4) .crm-count{color:#183a34;background:color-mix(in srgb,var(--stage) 50%,#fff)}
+.crm-board.by-label .crm-column-head h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.crm-board-panel .crm-column-head small.crm-label-note{display:block}
+.crm-label-card{cursor:default}
+.crm-label-card .crm-client-foot small{display:inline-flex;align-items:center;gap:6px}
+.crm-unassigned{font-style:italic;color:#7c8f86}
+@media(max-width:680px){.crm-board.by-label{grid-auto-columns:min(82vw,340px)}}
+.crm-label-card[draggable=true]{cursor:grab}
+.crm-label-card.saving{opacity:.65}
+.crm-board.by-label .crm-column.over{outline:2px solid var(--stage);outline-offset:-2px}
+.crm-column.no-label{background:#f3f6f4}
+.crm-take{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;font:inherit;font-size:12px;font-weight:700;color:#167456;background:#e8f5ef;border:1px solid #bfe0d1;border-radius:999px;cursor:pointer}
+.crm-take:hover:not(:disabled){background:#d9eee4}.crm-take:disabled{opacity:.6;cursor:default}
+.crm-take:focus-visible,.crm-labels-toggle:focus-visible{outline:2px solid #167456;outline-offset:2px}
+.crm-labels{margin-top:8px;border-top:1px solid #edf2ee;padding-top:7px}
+.crm-labels-toggle{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 9px;font:inherit;font-size:12px;font-weight:700;color:#3d5a4f;background:#f1f5f2;border:0;border-radius:999px;cursor:pointer}
+.crm-labels-toggle:hover:not(:disabled){background:#e4ece7}
+.crm-labels-also{display:inline-flex;align-items:center;gap:3px}
+.crm-labels-also i,.crm-labels-list i{flex:none;width:10px;height:10px;border-radius:50%}
+.crm-labels-also b{font-size:11px;color:#52675e}
+.crm-labels-list{display:grid;gap:1px;margin-top:6px;max-height:210px;overflow-y:auto;overscroll-behavior:contain}
+.crm-labels-list label{display:flex;align-items:center;gap:8px;min-height:32px;padding:2px 6px;font-size:13px;border-radius:8px;cursor:pointer}
+.crm-labels-list label:hover{background:#f1f5f2}.crm-labels-list label.on{font-weight:700}
+.crm-labels-list span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crm-labels-list input{flex:none;width:16px;height:16px;accent-color:#167456}
+@media(pointer:coarse){.crm-labels-list label{min-height:40px}.crm-labels-toggle,.crm-take{min-height:34px}}

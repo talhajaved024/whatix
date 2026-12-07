@@ -70,7 +70,10 @@ export function useCrmNumber(){
   const options=[{value:'',label:'All numbers',description:'Every WhatsApp number you can see',icon:'phone'},
     ...(sessions??(current?[{name:current}]:[])).map(row=>({value:row.name,label:row.phone?'+'+row.phone:row.name,
       description:[row.name,row.name===inbox?'open in chat':'',row.status && row.status!=='WORKING'?'offline':''].filter(Boolean).join(' · ')}))];
-  return {value:current,choose,options,shown:!!sessions && !single,label:current?phoneOf(current):''};
+  // The one number a per-number view (the board's Labels view) is about: the chosen
+  // one, or the only one this person has. '' while "All numbers" of several is chosen.
+  const target=current || (single && sessions[0]?.name) || '';
+  return {value:current,choose,options,shown:!!sessions && !single,label:current?phoneOf(current):'',target,targetLabel:target?phoneOf(target):''};
 }
 
 const two=n=>String(n).padStart(2,'0');

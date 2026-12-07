@@ -29,7 +29,8 @@ import RecipientPicker from "./components/RecipientPicker.jsx";
 import BulkWarning from "./components/BulkWarning.jsx";
 import { BULK_MAX, QUEUED_FROM, checkRecipients } from "./bulk.js";
 import AccountMenu from "./components/AccountMenu.jsx";
-import { takePendingChat } from "./inbox.js";
+import { PENDING_CHAT, takePendingChat } from "./inbox.js";
+import { linkify } from "./linkify.jsx";
 import { SESSION, markAttended, sendFile, sendImage, sendSeen, sendText, sendVideo, sendVoice, uploadSizeError } from "./sender.js";
 
 import { isGroupChat, conversationKey, groupConversations } from "./conversations.js";
@@ -349,7 +350,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const [revision,refreshLabels] = useState(0);
   const hasAdminAccess=role==="admin" || role==="super_user";
   // Admins: who handles each customer in this number, changeable from the chat list.
-  const assignees=useContactAssignees(hasAdminAccess);
+  const assignees=useContactAssignees(hasAdminAccess,{username,name:fullName});
   const [deletingLabel,setDeletingLabel]=useState(false);
   const [personalChats,setPersonalChats]=useState({});
   const [deletingChat,setDeletingChat]=useState(null);
@@ -472,9 +473,15 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   useEffect(() => {
     if (!loaded) return;
     const stream = new EventSource(inboxUrl("/api/incoming-text"));
+    // WhatsApp reported a status change for this number (it also does so while the
+    // number keeps working). The availability check asks again at once and decides
+    // whether this view stays (inbox-availability.js); the stream is kept, and the
+    // chat list is read again in case messages were missed meanwhile.
+    let statusRefresh;
     stream.addEventListener('inbox-status',()=>{
-      stream.close();
       window.dispatchEvent(new Event('whatix-inbox-status'));
+      clearTimeout(statusRefresh);
+      statusRefresh=setTimeout(()=>refreshChats.current?.(),4000);
     });
     listenForCalls(stream, dispatchCall);
     stream.addEventListener("ready", () => {
@@ -560,6 +567,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         ? previous : [...previous, {...item, time}]);
     };
     return () => {
+      clearTimeout(statusRefresh);
       stream.close();
       dispatchCall({type:"clear"});
     };
@@ -807,7 +815,18 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     setView(next);
   }
   // Arrived from another tab to open a particular customer in this inbox.
-  useEffect(() => { const key = takePendingChat(SESSION); if (key) openChat(key); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // A customer to open here, asked for from outside the Chat tab (openChatIn): when this
+  // view mounts, and later while it stays open. A view of another inbox (about to be
+  // replaced after a switch) leaves it for the one that follows.
+  const takePending = useRef(null);
+  takePending.current = () => { const key = takePendingChat(SESSION); if (key) { setLabelFilter(""); openChat(key); } };
+  useEffect(() => {
+    const opened = SESSION;
+    takePending.current();
+    const asked = () => { if (SESSION === opened) takePending.current(); };
+    window.addEventListener(PENDING_CHAT,asked);
+    return () => window.removeEventListener(PENDING_CHAT,asked);
+  }, []);
   const longest = numbers.reduce((a,b) => a.length >= b.length ? a : b, "");
   const file = attachment?.file;
   const url = attachment?.url?.trim();
@@ -977,14 +996,14 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   }
 
   function messageBody(item) {
-    if (!groupId || !item.text?.includes("@")) return item.text;
+    if (!groupId || !item.text?.includes("@")) return linkify(item.text);
     const currentMember = id => roster?.groupId === groupId && membersById.get(id);
     const knownId = digits => {
       const matches = [digits+"@lid",digits+"@c.us"].filter(id => currentMember(id) || groupContacts.has(id) || isSelfMention(id,sessionIdentity));
       return matches.length === 1 ? matches[0] : null;
     };
     return mentionParts(item.text,item.mentions || [],knownId).map((part,index) => {
-      if (typeof part === "string") return part;
+      if (typeof part === "string") return <Fragment key={index}>{linkify(part)}</Fragment>;
       const member = currentMember(part.id);
       const phone = member?.phone || groupContacts.get(part.id)?.phone || contacts.get(part.id);
       const self = isSelfMention(part.id,sessionIdentity,phone);

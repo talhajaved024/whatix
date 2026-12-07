@@ -1,0 +1,113 @@
+import {isBusinessLabel} from './business-labels.js';
+
+// The CRM board's "Labels" view: every WhatsApp Business label of one number with
+// the customers that carry it, as one answer.
+// - One copy per number, shared by everyone who opens the board, kept for `ttlMs`
+//   (30 s); people asking at the same moment share one read. WAHA is asked once
+//   for the labels and once per label, a few at a time, whoever is looking and
+//   however many boards are open.
+// - A member is a direct chat: {phone} when its phone is known, else {lid} (a
+//   WhatsApp linked ID nobody has resolved yet). The same customer listed under
+//   both IDs is one member. Linked IDs are answered from what the chat list
+//   already knows (`knownPhone`, no request); the rest are looked up here, at most
+//   `maxLookups` per read, and remembered: a linked ID's phone never changes. One
+//   WAHA cannot resolve is not asked again for 10 minutes.
+// - Bounded: `maxLabels` labels, `maxMembers` members of each; `total` is how
+//   many direct chats carry the label in all.
+// - Never shared across phones: the copy belongs to the phone the session was
+//   paired to when it was read (`account`), and reset() forgets everything,
+//   linked IDs included (the number was re-paired or removed).
+// - stale(): a label or its members were changed through Whatix; the next
+//   request reads again.
+const DIRECT=/^(\d{1,20})@(c\.us|s\.whatsapp\.net|lid)$/;
+const LID_CACHE=5000,LID_MISS_MS=10*60*1000;
+const jidOf=row=>{
+  const id=typeof row==='string'?row:row?.id??row?.jid??row?.JID;
+  return typeof id==='string'?id:id?._serialized??(id?.user && id.server?id.user+'@'+id.server:null);
+};
+
+export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,ttlMs=30000,now=Date.now,workers=4,
+  maxLabels=60,maxMembers=3000,maxLookups=150}){
+  let copy=null,building=null,gen=0;
+  const lids=new Map(),misses=new Map();
+  async function each(items,work){
+    const queue=[...items];
+    await Promise.all(Array.from({length:Math.min(workers,queue.length)},async()=>{
+      while(queue.length)await work(queue.shift());
+    }));
+  }
+  const phoneOf=lid=>lids.get(lid) || knownPhone(lid) || null;
+  async function build(account){
+    const started=gen;
+    const rows=await read('/labels');
+    if(!Array.isArray(rows))throw Error('Invalid label list');
+    const labels=rows.filter(row=>isBusinessLabel(row) && row.name).slice(0,maxLabels).map(row=>({
+      id:String(row.id),name:String(row.name).slice(0,120),color:Number.isInteger(Number(row.color))?Number(row.color):0,
+      colorHex:/^#[0-9a-f]{6}$/i.test(row.colorHex)?row.colorHex:null,ids:[],failed:false}));
+    await each(labels,async label=>{
+      try{
+        const chats=await read('/labels/'+encodeURIComponent(label.id)+'/chats');
+        if(!Array.isArray(chats))throw Error('Invalid label chats');
+        label.ids=chats.map(jidOf).filter(id=>typeof id==='string' && DIRECT.test(id));
+      }catch{label.failed=true;}   // this column says so; the others still show
+    });
+    const unknown=new Set();
+    for(const label of labels)for(const id of label.ids){
+      const [,digits,server]=DIRECT.exec(id);
+      if(server!=='lid' || phoneOf(digits))continue;
+      const missed=misses.get(digits);
+      if(missed===undefined || now()-missed>=LID_MISS_MS)unknown.add(digits);
+    }
+    await each([...unknown].slice(0,maxLookups),async lid=>{
+      let phone=null;
+      try{phone=await lidPhone(lid);}catch{/* asked again on a later read */}
+      if(started!==gen)return;
+      const target=phone?lids:misses;
+      if(target.size>=LID_CACHE)target.delete(target.keys().next().value);
+      if(phone){misses.delete(lid);lids.set(lid,String(phone));}
+      else misses.set(lid,now());
+    });
+    if(started!==gen)throw Error('The WhatsApp number changed while its labels were read');
+    return {account,at:now(),labels:labels.map(({ids,...label})=>{
+      const phones=new Set(),linked=new Set();
+      for(const id of ids){
+        const [,digits,server]=DIRECT.exec(id);
+        const phone=server==='lid'?phoneOf(digits):digits;
+        if(phone)phones.add(String(phone));else linked.add(digits);
+      }
+      const members=[...[...phones].sort().map(phone=>({phone})),...[...linked].sort().map(lid=>({lid}))];
+      return {...label,total:members.length,members:members.slice(0,maxMembers)};
+    })};
+  }
+  function get(account){
+    if(copy && copy.account===account && now()-copy.at<ttlMs)return Promise.resolve(copy);
+    if(building && building.account===account)return building.promise;
+    const mine={account};
+    mine.promise=build(account).then(built=>{
+      // Not kept when it was asked to go stale, or reset, while it was read.
+      if(building===mine){copy=built;building=null;}
+      return built;
+    },error=>{if(building===mine)building=null;throw error;});
+    building=mine;
+    return mine.promise;
+  }
+  return {get,
+    // The linked-ID chats this board resolved to that phone: a label can sit on one
+    // of them, so taking a label off a customer must look there too (business-labels.js).
+    idsOf(phone){const ids=[];for(const [lid,known] of lids)if(known===String(phone))ids.push(lid+'@lid');return ids.slice(0,3);},
+    stale(){copy=null;building=null;},
+    reset(){gen++;copy=null;building=null;lids.clear();misses.clear();}};
+}
+
+// What one person may see of the copy. `access` is a regular user's campaign
+// access ({labels: null | [ids], numbers: Set of phone digits}); admins pass none
+// and see everything. A regular user gets only the labels given to them and, in
+// each, only their own customers; `total` stays the label's whole size (a count,
+// never who), so an empty column can be explained.
+export function boardView(copy,access){
+  const labels=access?copy.labels.filter(label=>access.labels===null || access.labels===undefined || access.labels.includes(label.id)):copy.labels;
+  // account (admins only): the number's own phone, which a write about its customers must name (X-Campaign-Phone).
+  return {at:copy.at,...(access?{}:{account:copy.account}),labels:labels.map(label=>access
+    ?{...label,members:label.members.filter(member=>member.phone && access.numbers.has(member.phone))}
+    :label)};
+}

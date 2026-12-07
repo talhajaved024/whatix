@@ -27,8 +27,52 @@ export function campaignStore(db){
     if(!row)throw fail(422,'Assign this campaign to the user first');
     return row.ID;
   }
+  // An admin taking a customer themselves (selfAssign) needs a row to hold it: a
+  // grant of their own on this number, made the first time. It gives an admin no
+  // access (admins open their numbers by role and realm, never by grant) and is
+  // not offered anywhere as "holds this number": every list of holders is of
+  // regular users. It goes with the number (retire), with the account, when the
+  // number leaves their realm (realms.js), and when they stop being an admin
+  // (dropAdminGrants).
+  async function adminGrant(s,name,phone,userId){
+    const user=await s.get('SELECT USER_NAME,IS_ADMIN FROM users WHERE ID=?',[userId]);
+    if(!user || !user.IS_ADMIN)throw fail(403,'Only an admin or manager can take a customer themselves');
+    const id=await grantId(s,name,phone,userId) ?? (await s.run('INSERT INTO campaign_grants(session,campaign_phone,user_id,assigned_at,assigned_by) VALUES(?,?,?,?,?)',[name,phone,userId,now(),userId])).id;
+    return {id,username:user.USER_NAME};
+  }
+  // The customer ends up with the holder of `grant` only: they keep it if they
+  // had it, and everyone else on this number loses it. Inside a transaction.
+  async function moveTo(s,name,phone,phoneNumber,grant,username,actor){
+    const previous=(await s.all(`SELECT u.USER_NAME AS username FROM campaign_contacts c JOIN campaign_grants g ON g.ID=c.grant_id
+      JOIN users u ON u.ID=g.user_id WHERE g.session=? AND g.campaign_phone=? AND c.phone_number=? AND c.grant_id<>? ORDER BY u.USER_NAME`,
+      [name,phone,phoneNumber,grant])).map(row=>row.username);
+    // The client's progress (crm.js) moves with the client. (Without a holder now,
+    // the progress kept from its last assignment is taken back by the insert.)
+    const progress=await s.get(`SELECT stage,stage_at,crm_campaign_id,crm_project_id FROM campaign_contacts WHERE phone_number=? AND grant_id<>?
+      AND grant_id IN (SELECT ID FROM campaign_grants WHERE session=? AND campaign_phone=?) ORDER BY stage_at DESC LIMIT 1`,[phoneNumber,grant,name,phone]);
+    await s.run(`DELETE FROM campaign_contacts WHERE phone_number=? AND grant_id<>?
+      AND grant_id IN (SELECT ID FROM campaign_grants WHERE session=? AND campaign_phone=?)`,[phoneNumber,grant,name,phone]);
+    const kept=await s.get('SELECT ID,assigned_at FROM campaign_contacts WHERE grant_id=? AND phone_number=?',[grant,phoneNumber]);
+    const at=now();
+    const id=kept?kept.ID:(await s.run('INSERT INTO campaign_contacts(grant_id,phone_number,assigned_at,assigned_by,stage,stage_at,crm_campaign_id,crm_project_id) VALUES(?,?,?,?,?,?,?,?)',
+      [grant,phoneNumber,at,actor,progress?.stage??'new',progress?.stage_at??null,progress?.crm_campaign_id??null,progress?.crm_project_id??null])).id;
+    changed();
+    // fresh: the holder did not have this customer before (told to the user, not sent to the browser).
+    return {id,phoneNumber,username,assignedAt:kept?kept.assigned_at:at,removedFrom:previous,fresh:!kept};
+  }
   return {
     version:()=>version,
+    // An admin or manager takes one customer on this number themselves (the
+    // assignee menu's "me"): the same move as reassign, to their own grant.
+    selfAssign:(name,phone,phoneNumber,userId)=>db.transaction(async s=>{
+      if(!validPhone(phoneNumber))throw fail(400,'Enter a valid customer phone number');
+      const {id,username}=await adminGrant(s,name,phone,userId);
+      return moveTo(s,name,phone,phoneNumber,id,username,userId);
+    }),
+    // The account is no longer an admin: what they took themselves is released
+    // (the clients' progress is kept for their next assignment, crm_progress), so
+    // they do not become a regular user who holds numbers nobody gave them.
+    dropAdminGrants:userId=>db.use(async s=>changed((await s.run('DELETE FROM campaign_grants WHERE user_id=?',[userId])).changes)),
     // Grants were removed outside this store (a number changed realm, realms.js).
     touch:()=>{version++;},
     // One user's grant in one campaign, or null.
@@ -45,7 +89,7 @@ export function campaignStore(db){
     grants:(name,phone)=>db.use(async s=>{
       const rows=await s.all(`SELECT g.user_id AS userId,g.labels_limited AS limited,l.label_id AS label,g.assigned_at AS assignedAt,a.USER_NAME AS assignedBy,
         (SELECT COUNT(*) FROM campaign_contacts c WHERE c.grant_id=g.ID) AS customers
-        FROM campaign_grants g LEFT JOIN campaign_grant_labels l ON l.grant_id=g.ID LEFT JOIN users a ON a.ID=g.assigned_by
+        FROM campaign_grants g JOIN users h ON h.ID=g.user_id AND h.IS_ADMIN=0 LEFT JOIN campaign_grant_labels l ON l.grant_id=g.ID LEFT JOIN users a ON a.ID=g.assigned_by
         WHERE g.session=? AND g.campaign_phone=? ORDER BY g.user_id,l.label_id`,[name,phone]);
       const grants=new Map();
       for(const row of rows){
@@ -55,7 +99,8 @@ export function campaignStore(db){
       return [...grants.values()];
     }),
     // Users granted one campaign.
-    userIdsFor:(name,phone)=>db.use(async s=>(await s.all('SELECT user_id FROM campaign_grants WHERE session=? AND campaign_phone=?',[name,phone])).map(r=>r.user_id)),
+    // Regular users only: an admin's own grant (selfAssign) makes them nobody's choice of holder.
+    userIdsFor:(name,phone)=>db.use(async s=>(await s.all('SELECT g.user_id FROM campaign_grants g JOIN users u ON u.ID=g.user_id WHERE g.session=? AND g.campaign_phone=? AND u.IS_ADMIN=0',[name,phone])).map(r=>r.user_id)),
     // One page of a campaign's assigned customers; q matches the customer's digits.
     contactPage:(name,phone,{username,q='',offset,pageSize})=>db.use(async s=>{
       const digits=q.replace(/\D/g,'');
@@ -100,23 +145,7 @@ export function campaignStore(db){
     reassign:(name,phone,phoneNumber,username,actor=null)=>db.transaction(async s=>{
       if(typeof username!=='string' || !username)throw fail(400,'Choose a user');
       if(!validPhone(phoneNumber))throw fail(400,'Enter a valid customer phone number');
-      const grant=await regularGrant(s,name,phone,username);
-      const previous=(await s.all(`SELECT u.USER_NAME AS username FROM campaign_contacts c JOIN campaign_grants g ON g.ID=c.grant_id
-        JOIN users u ON u.ID=g.user_id WHERE g.session=? AND g.campaign_phone=? AND c.phone_number=? AND c.grant_id<>? ORDER BY u.USER_NAME`,
-        [name,phone,phoneNumber,grant])).map(row=>row.username);
-      // The client's progress (crm.js) moves with the client. (Without a holder now,
-      // the progress kept from its last assignment is taken back by the insert.)
-      const progress=await s.get(`SELECT stage,stage_at,crm_campaign_id,crm_project_id FROM campaign_contacts WHERE phone_number=? AND grant_id<>?
-        AND grant_id IN (SELECT ID FROM campaign_grants WHERE session=? AND campaign_phone=?) ORDER BY stage_at DESC LIMIT 1`,[phoneNumber,grant,name,phone]);
-      await s.run(`DELETE FROM campaign_contacts WHERE phone_number=? AND grant_id<>?
-        AND grant_id IN (SELECT ID FROM campaign_grants WHERE session=? AND campaign_phone=?)`,[phoneNumber,grant,name,phone]);
-      const kept=await s.get('SELECT ID,assigned_at FROM campaign_contacts WHERE grant_id=? AND phone_number=?',[grant,phoneNumber]);
-      const at=now();
-      const id=kept?kept.ID:(await s.run('INSERT INTO campaign_contacts(grant_id,phone_number,assigned_at,assigned_by,stage,stage_at,crm_campaign_id,crm_project_id) VALUES(?,?,?,?,?,?,?,?)',
-        [grant,phoneNumber,at,actor,progress?.stage??'new',progress?.stage_at??null,progress?.crm_campaign_id??null,progress?.crm_project_id??null])).id;
-      changed();
-      // fresh: the user did not have this customer before (told to the user, not sent to the browser).
-      return {id,phoneNumber,username,assignedAt:kept?kept.assigned_at:at,removedFrom:previous,fresh:!kept};
+      return moveTo(s,name,phone,phoneNumber,await regularGrant(s,name,phone,username),username,actor);
     }),
     // The number left this session (number-retirement.js): every grant on it goes,
     // with its labels and customers. keep: the phone paired now, whose grants stay.
@@ -230,6 +259,12 @@ export function campaignRoutes({store,session,primary,identity,adminAccess,readL
   }));
   // Body {phoneNumber, username}: the customer ends up assigned to that user
   // only. Returns {id, phoneNumber, username, assignedAt, removedFrom:[usernames]}.
+  // Body {phoneNumber}: the signed-in admin or manager takes the customer
+  // themselves; everyone else on this number loses it. Same answer as reassign.
+  router.put('/campaign-contacts/self',adminAccess,run(async(req,res,phone)=>{
+    const {fresh,...moved}=await store.selfAssign(session,phone,req.body?.phoneNumber,req.userId);
+    res.json(moved);
+  }));
   router.put('/campaign-contacts/reassign',adminAccess,run(async(req,res,phone)=>{
     const {fresh,...moved}=await store.reassign(session,phone,req.body?.phoneNumber,req.body?.username,req.userId);
     if(fresh)assigned(req,phone,moved);

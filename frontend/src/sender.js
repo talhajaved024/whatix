@@ -1,5 +1,5 @@
 import { authorizedFetch } from "./auth.js";
-import {SESSION} from "./inbox.js";
+import {SESSION,campaignApi} from "./inbox.js";
 export {SESSION};
 const MAX_BODY_BYTES = 50 * 1024 * 1024;
 
@@ -59,10 +59,12 @@ async function postMessage(endpoint, payload) {
   return response.json().catch(() => null);
 }
 
-export function sendText(number, text) {
+// inbox: the WhatsApp number to send from when it is not the open one (the pop-up
+// chat windows); the server checks the sender may use it, as for any other.
+export function sendText(number, text, inbox) {
   const chatId = recipientId(number);
-  return postMessage("/api/sendText", { chatId, id: chatId, mentions: null, reply_to: null,
-    text, linkPreview: true, linkPreviewHighQuality: false, session: SESSION });
+  return postMessage(inbox ? campaignApi(inbox, "/api/sendText") : "/api/sendText", { chatId, id: chatId, mentions: null, reply_to: null,
+    text, linkPreview: true, linkPreviewHighQuality: false, session: inbox || SESSION });
 }
 
 export function sendImage(number, file, caption) {

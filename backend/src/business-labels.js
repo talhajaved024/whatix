@@ -14,7 +14,9 @@ function contactId(value){
 // Favourites, Groups: types 1-3). Only these types are business labels.
 export const isBusinessLabel=label=>label?.id!=null && label.isActive!==false && [0,4,5,16].includes(Number(label.type??0));
 
-export function businessLabelRoutes(base,session,headers,adminAccess){
+// idsFor(phone): every chat ID that customer's labels may be under (the phone's own and
+// linked IDs known to be the same customer), read from memory; the phone's own when not given.
+export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor}={}){
   const router=express.Router();
   const endpoint=base+'/api/'+encodeURIComponent(session)+'/labels';
   const pending=new Map();
@@ -101,6 +103,68 @@ export function businessLabelRoutes(base,session,headers,adminAccess){
     try{res.json({labelId:id,chatId,status:await update});}
     catch(error){failure(res,error);}
     finally{if(pending.get(chatId)===update)pending.delete(chatId);}
+  });
+  // The CRM board: move a customer between labels, or give them one more.
+  // Body {contactId, add:[label IDs], remove:[label IDs]}. WAHA replaces a chat's
+  // whole label set, so the set is read first and only the named labels change:
+  // every other label the chat carries stays, including ones the caller cannot see.
+  // - Added labels go on the customer's own chat (checked to exist on WhatsApp
+  //   first, as above). Removed labels are taken off every chat ID known to be
+  //   this customer (idsFor), since a label can sit on the linked-ID chat.
+  // - Changes to one customer run one after another.
+  const labelList=value=>Array.isArray(value) && value.length<=20 && value.every(id=>typeof id==='string' && /^[A-Za-z0-9_-]{1,100}$/.test(id))?[...new Set(value)]:null;
+  router.post('/chat-labels',async(req,res)=>{
+    const chat=contactId(req.body?.contactId);
+    const add=labelList(req.body?.add??[]),remove=labelList(req.body?.remove??[]);
+    if(!chat || !add || !remove || (!add.length && !remove.length) || add.some(id=>remove.includes(id)))
+      return res.status(400).json({error:'Send a customer and the labels to add or remove'});
+    let target=chat;
+    if(add.length && chat.endsWith('@c.us')){
+      try{
+        const contact=await request(base+'/api/contacts/check-exists?'+new URLSearchParams({phone:chat.split('@')[0],session}));
+        if(contact?.numberExists===false)return res.status(422).json({error:'This number is not registered on WhatsApp'});
+        const resolved=contactId(contact?.chatId);
+        if(contact?.numberExists!==true || !resolved)throw new Error('Invalid WhatsApp contact lookup');
+        target=resolved;
+      }catch(error){return failure(res,error);}
+    }
+    const known=chat.endsWith('@c.us')?(idsFor?.(chat.split('@')[0])??[]):[];
+    const ids=[...new Set([target,chat,...known.filter(id=>typeof id==='string' && /^\d{1,20}@(lid|c\.us)$/.test(id))])].slice(0,4);
+    const prior=pending.get(chat)??Promise.resolve();
+    const update=prior.catch(()=>{}).then(async()=>{
+      if(add.length){
+        const labels=await request();
+        for(const id of add){
+          const label=labels.find(row=>String(row.id)===id);
+          if(!label)throw Object.assign(new Error('Label no longer exists'),{status:404});
+          if(!isBusinessLabel(label))throw Object.assign(new Error('Choose an active business label'),{status:422});
+        }
+      }
+      let changed=false;
+      for(const id of ids){
+        const path=endpoint+'/chats/'+encodeURIComponent(id);
+        let current;
+        try{
+          const list=await request(path);
+          if(!Array.isArray(list) || list.some(label=>label?.id==null))throw new Error('Invalid chat labels');
+          current=list.map(label=>String(label.id));
+        }catch(error){
+          // Another ID of the same customer that WhatsApp has no chat for: nothing to change there.
+          if(id!==target)continue;
+          throw error;
+        }
+        const next=current.filter(label=>!remove.includes(label));
+        if(id===target)for(const label of add)if(!next.includes(label))next.push(label);
+        if(next.length===current.length && next.every(label=>current.includes(label)))continue;
+        await request(path,'PUT',{labels:next.map(label=>({id:label}))});
+        changed=true;
+      }
+      return changed?'changed':'unchanged';
+    });
+    pending.set(chat,update);
+    try{res.json({chatId:target,status:await update});}
+    catch(error){failure(res,error);}
+    finally{if(pending.get(chat)===update)pending.delete(chat);}
   });
   return router;
 }

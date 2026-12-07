@@ -87,7 +87,8 @@ export function campaignAccess({session,base,headers,store,requirements,primary,
       const path=req.path,method=req.method;
       const get=method==='GET',post=method==='POST';
       const check=async id=>(await allowed(access,id))?next():res.sendStatus(403);
-      if(get && ['/inbox-availability','/campaign-contacts','/incoming-text','/business-labels/history-changes'].includes(path))return next();
+      // /label-board answers a regular user with their own labels and customers only (label-board.js boardView).
+      if(get && ['/inbox-availability','/campaign-contacts','/incoming-text','/business-labels/history-changes','/label-board'].includes(path))return next();
       if(get && path===root+'/labels'){
         const rows=await json(root+'/labels');
         return res.json(rows.filter(l=>isBusinessLabel(l) && labelAllowed(access,l.id)));
@@ -130,6 +131,13 @@ export function campaignAccess({session,base,headers,store,requirements,primary,
       const labelled=post && /^\/business-labels\/([\w-]+)\/contacts$/.exec(path);
       if(labelled){
         if(!labelAllowed(access,labelled[1]))return res.sendStatus(403);
+        const contact=typeof req.body?.contactId==='string'?req.body.contactId.replace(/[\s()-]/g,''):'';
+        return check(contact);
+      }
+      // ...and move one of their own chats between labels assigned to them (the CRM board).
+      if(post && path==='/business-labels/chat-labels'){
+        const named=[req.body?.add,req.body?.remove].flatMap(list=>Array.isArray(list)?list:[]);
+        if(named.some(id=>typeof id!=='string' || !labelAllowed(access,id)))return res.sendStatus(403);
         const contact=typeof req.body?.contactId==='string'?req.body.contactId.replace(/[\s()-]/g,''):'';
         return check(contact);
       }

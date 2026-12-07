@@ -2,6 +2,7 @@
 // a launcher with the contact list, and docked chat windows beside it.
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import Icon from "./Icon.jsx";
+import {linkify} from "../linkify.jsx";
 import {GROUP,endsOnClose,initials,isPrivileged,roleLabel} from "../team-chat.js";
 import "./team-chat.css";
 
@@ -69,7 +70,7 @@ function Thread({items, contact}) {
       const tail = !next || next.mine !== item.mine || next.at - item.at > 120000;
       const note = item.mine && statusText(item);
       return <div key={item.id} className={"tc-msg" + (item.mine ? " is-mine" : "") + (tail ? " is-tail" : "") + (item.status === "failed" ? " is-failed" : "")}>
-        <div className="tc-bubble" title={clock(item.at)}>{item.group && <span className="tc-group-tag">{item.mine ? "Group message" : "Sent to a group"}</span>}{item.text}</div>
+        <div className="tc-bubble" title={clock(item.at)}>{item.group && <span className="tc-group-tag">{item.mine ? "Group message" : "Sent to a group"}</span>}{linkify(item.text)}</div>
         {(tail || item.mine) && <span className="tc-meta">{note || <>{clock(item.at)}{item.mine && <Ticks status={item.status}/>}</>}</span>}
       </div>;
     })}
@@ -196,7 +197,8 @@ function ContactList({chat, onPick, onClose}) {
   </div>;
 }
 
-export default function TeamChatDock({chat}) {
+// children: more docked windows beside these (the customer chat pop-ups, CustomerChats.jsx).
+export default function TeamChatDock({chat, children}) {
   const [listOpen, setListOpen] = useState(false);
   const dock = useRef(null);
   const focusFor = id => chat.focus === id ? chat.focusTick : 0;
@@ -223,5 +225,6 @@ export default function TeamChatDock({chat}) {
       const contact = chat.contacts.find(c => c.id === w.id);
       return contact ? <ChatWindow key={w.id} chat={chat} contact={contact} minimized={w.minimized} focus={focusFor(w.id)}/> : null;
     })}
+    {children}
   </div>;
 }

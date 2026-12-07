@@ -273,13 +273,14 @@ export function crmRoutes({store,viewer,onReminder}){
   const staff=me=>me.people.filter(person=>!person.isAdmin);
   const clientsFor=async(req,me)=>{
     const session=number(req,me);
-    const rows=tagged(await visible(me,chosen(req,me,staff(me))),req.query);
+    // An admin's or manager's own clients (taken themselves) are among their realm's.
+    const rows=tagged(await visible(me,chosen(req,me,me.people)),req.query);
     return session?rows.filter(row=>row.session===session):rows;
   };
   // phone -> Set of the WhatsApp numbers it is a client on, among the clients this
   // person may see (an admin: their realm's on numbers they open; a user: their own).
   async function clientNumbers(me){
-    const rows=me.admin?(await store.clientNumbers(me.realm,staff(me).map(person=>person.id))).filter(row=>me.opens(row.session))
+    const rows=me.admin?(await store.clientNumbers(me.realm,me.people.map(person=>person.id))).filter(row=>me.opens(row.session))
       :await store.assignments(me.realm,me.id);
     const map=new Map();
     for(const row of rows){if(!map.has(row.phoneNumber))map.set(row.phoneNumber,new Set());map.get(row.phoneNumber).add(row.session);}
@@ -297,7 +298,8 @@ export function crmRoutes({store,viewer,onReminder}){
       :!row.phoneNumber || !links.has(row.phoneNumber) || links.get(row.phoneNumber).has(session));
   }
   const publicClient=({realm,...row})=>row;
-  const users=me=>me.admin?staff(me).map(({id,name,username})=>({id,name:name||username,username})):undefined;
+  // The user filter: the regular users, and first the admin themselves (clients they took, campaigns.js selfAssign).
+  const users=me=>me.admin?[...me.people.filter(person=>person.id===me.id),...staff(me)].map(({id,name,username})=>({id,name:(name||username)+(id===me.id?' (me)':''),username})):undefined;
   const mayChange=(row,me)=>row && (me.admin?row.realm===me.realm && me.opens(row.session) && me.people.some(person=>person.id===row.userId):row.userId===me.id);
 
   router.get('/clients',run(async(req,res,me)=>{
@@ -530,7 +532,7 @@ export function crmRoutes({store,viewer,onReminder}){
     if(typeof session!=='string' || !session || session.length>100)throw fail(400,'Send the WhatsApp number of the client.');
     if(!validPhone(phone))throw fail(400,'Send the client number, digits only.');
     // A regular user's own: from their (cached) assignments; an admin's: the clients they can see.
-    const rows=me.admin?await visible(me,staff(me).map(person=>person.id)):await store.assignments(me.realm,me.id);
+    const rows=me.admin?await visible(me,me.people.map(person=>person.id)):await store.assignments(me.realm,me.id);
     const row=rows.find(c=>c.session===session && c.phoneNumber===phone);
     if(!row)throw fail(404,'This client is no longer assigned.');
     return row;

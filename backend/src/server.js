@@ -13,6 +13,7 @@ import 'dotenv/config';
 import { dirname, join, resolve } from 'node:path';
 import { sentMessages, validMessageId } from './sent-messages.js';
 import { businessLabelRoutes } from './business-labels.js';
+import { labelBoard, boardView } from './label-board.js';
 import { labelDeletionRoutes } from './label-deletion.js';
 import { personalChats } from './personal-chats.js';
 import { callEvents, createCalls } from './calls.js';
@@ -985,6 +986,8 @@ app.route('/api/admin/users/:id')
         if(req.body.banLogin===true)revokeBanned(result.user);
         // No longer an admin: the numbers allotted to them as one are taken back.
         if(req.body.isAdmin===false && realms.adminSessions(req.accountId).length)await realms.setAdmin(req.accountId,[]).catch(()=>realms.refresh());
+        // ...and so are the customers they took themselves as an admin (campaigns.js selfAssign).
+        if(req.body.isAdmin===false && current.isAdmin)await campaignStoreDb.dropAdminGrants(req.accountId).catch(()=>console.error('An admin\'s own customers could not be released'));
         // A display-name change shows in that user's header without signing in again.
         const live=sessions.get(result.user.username);
         if(live && typeof result.user.name==='string' && result.user.name.trim()){
@@ -1567,17 +1570,22 @@ async function createInboxRouter(SESSION){
     try{res.json({personalChats:await myChats.remove(req.userId,ids)});}
     catch{res.status(503).json({error:'Could not save your chat list change.'});}
   });
+  // A label or its members changed through Whatix: the CRM board's copy is read again (label-board.js).
+  app.use('/api/business-labels',(req,res,next)=>{
+    if(req.method!=='GET' && req.method!=='HEAD')res.on('finish',()=>{if(res.statusCode<400)board.stale();});
+    next();
+  });
   app.use('/api/business-labels',labelDeletionRoutes({base:WAHA,session:SESSION,headers:wahaHeaders,adminAccess,
     personal: req=>roleOf(req.auth.sub)==='user'?{}:myChats.read(req.userId),
     store:records(db,'labels:'+sessionKey),
     visible:(req,id)=>!req.campaign||req.campaign.numbers.has(id.split('@')[0])}));
   // Each add asks WhatsApp whether the number exists; regular users are paced.
-  app.post('/api/business-labels/:id/contacts',(req,res,next)=>{
+  app.post(['/api/business-labels/:id/contacts','/api/business-labels/chat-labels'],(req,res,next)=>{
     if(roleOf(req.auth.sub)!=='user' || labelAddLimit.take(req.userId))return next();
     res.set('Retry-After',String(labelAddLimit.retryAfter(req.userId)));
     res.status(429).json({error:'Too many campaign changes. Wait a moment and try again.'});
   });
-  app.use('/api/business-labels',businessLabelRoutes(WAHA,SESSION,wahaHeaders,adminAccess));
+  app.use('/api/business-labels',businessLabelRoutes(WAHA,SESSION,wahaHeaders,adminAccess,{idsFor:phone=>[...chats.idsFor(phone),...board.idsOf(phone)]}));
   app.put('/api/reaction',async(req,res)=>{
     const {messageId,reaction}=req.body || {};
     const chatId=typeof messageId==='string' && /^(?:true|false)_(\d+@(?:c\.us|lid|s\.whatsapp\.net))_/.exec(messageId)?.[1];
@@ -1687,6 +1695,40 @@ async function createInboxRouter(SESSION){
       }
       res.json(answer);
     }catch{res.status(502).json({error:'The WhatsApp chat list could not be loaded.'});}
+  });
+  // The chat IDs one customer's messages may be under on this number, from what
+  // the chat list already knows (no WAHA request): the pop-up chat windows read
+  // the conversation under each. Admins only; a regular user's chats are always
+  // addressed by phone.
+  app.get('/api/chat-ids/:phone',adminAccess,(req,res)=>{
+    const phone=req.params.phone;
+    if(!/^[1-9]\d{5,19}$/.test(phone))return res.status(400).json({error:'Expected a phone number with country code'});
+    res.set('Cache-Control','no-store').json({ids:chats.idsFor(phone)});
+  });
+  // The CRM board's Labels view (label-board.js): this number's WhatsApp Business
+  // labels with the customers carrying each, from one copy shared by everyone.
+  const board=labelBoard({
+    read:async path=>{
+      const response=await fetch(WAHA+'/api/'+encodeURIComponent(SESSION)+path,{headers:wahaHeaders(),redirect:'error',signal:AbortSignal.timeout(15000)});
+      if(!response.ok){await response.body?.cancel();throw Error('WAHA label read failed');}
+      return response.json();
+    },
+    knownPhone:lid=>chats.phoneOfLid(lid),
+    lidPhone:lid=>senderPhone(lid+'@lid',WAHA,SESSION,wahaHeaders)});
+  app.get('/api/label-board',async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    try{
+      // As for the chat list: the answer belongs to the phone paired right now.
+      const account=await access.identity({maxAgeMs:AVAILABILITY_MAX_AGE_MS});
+      if(!account)return res.status(409).json({error:'This WhatsApp number is not connected.'});
+      const copy=await board.get(account);
+      if(await access.identity()!==account){
+        board.reset();
+        return res.status(409).json({error:'This WhatsApp number changed. Try again.'});
+      }
+      // A regular user (req.campaign, set by the campaign gate) sees their own labels and customers.
+      res.json(boardView(copy,req.campaign));
+    }catch{res.status(502).json({error:'The WhatsApp labels could not be loaded.'});}
   });
   app.get('/api/contacts/name',async(req,res)=>{
     const {contactId}=req.query;
@@ -1858,7 +1900,7 @@ async function createInboxRouter(SESSION){
       if(event?.session===SESSION && event.event==='session.status'){
         // The chat list is checked again before it is trusted; a different phone
         // on this session is noticed by its account check and starts from nothing.
-        phones.invalidate(SESSION);identityAnswer=null;directory.invalidate?.();chats.recheck();photos.reset();
+        phones.invalidate(SESSION);identityAnswer=null;directory.invalidate?.();chats.recheck();photos.reset();board.reset();
       }
       // Messages and receipts update the shared chat list in place (chat-list.js).
       if(event?.session===SESSION && (event.event==='message' || event.event==='message.ack'))chats.observe(event);
@@ -1968,7 +2010,7 @@ async function createInboxRouter(SESSION){
     });
   });
   // The number left this session (number-retirement.js): drop what is held for it in memory.
-  app.forget=async()=>{await broadcasts.clear();chats.reset();recipientsSeen.reset();photos.reset();phones.invalidate(SESSION);identityAnswer=null;};
+  app.forget=async()=>{await broadcasts.clear();chats.reset();recipientsSeen.reset();photos.reset();board.reset();phones.invalidate(SESSION);identityAnswer=null;};
   // The number was removed: its WAHA socket closes at once (it otherwise lingers after the last stream).
   app.shutdown=()=>{broadcasts.close();upstream.close();if(!primary)auto?.stop();};
   return app;

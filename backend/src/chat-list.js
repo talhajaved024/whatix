@@ -449,5 +449,14 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
     cancelSettle?.();cancelSettle=null;
     lidPhones.clear();lidMisses.clear();lidAsking.clear();noticeRows.clear();
   }
-  return {get,page,observe,sent,watch,recheck,reset};
+  // What is already known about one customer, read from memory (never a WAHA
+  // request): the phone behind a linked ID, and every chat ID this phone's
+  // messages may be under (its own, and the linked IDs known to be this phone).
+  const phoneOfLid=lid=>lidPhones.get(String(lid)) || null;
+  function idsFor(phone){
+    const ids=[phone+'@c.us'];
+    for(const [lid,known] of lidPhones)if(known===phone)ids.push(lid+'@lid');
+    return ids;
+  }
+  return {get,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor};
 }

@@ -5,12 +5,14 @@ import {useInboxAvailability} from './inbox-availability.js';
 import {useTeamChat} from './team-chat.js';
 import AccountBell from './components/AccountBell.jsx';
 import TeamChatDock from './components/TeamChat.jsx';
+import CustomerChats from './components/CustomerChats.jsx';
+import {openCustomerChat} from './customer-chats.js';
 import MobileTabs from './MobileTabs.jsx';
 import Icon from './components/Icon.jsx';
 import AccountMenu from './components/AccountMenu.jsx';
 import NumberHealthBanner from './components/NumberHealthBanner.jsx';
 import {AddNumber,InboxSwitcher} from './AddNumber.jsx';
-import {SESSION,campaignToResume,forgetResume,openChatIn,openInbox,secondary,useInboxSession} from './inbox.js';
+import {PRIMARY,SESSION,campaignToResume,forgetResume,openChatIn,openInbox,secondary,useInboxSession} from './inbox.js';
 import {OPEN_REMINDER} from './crm.js';
 import {OPEN_TASK} from './tasks.js';
 import App from './App.jsx';
@@ -79,7 +81,7 @@ function Tabs({tabs:TABS,tab,onChange}){
   {TABS.map(([id,label,icon])=><button key={id} id={'tab-'+id} type="button" role="tab" title={label} aria-selected={tab===id} aria-controls={'panel-'+id} tabIndex={tab===id?0:-1} onClick={()=>onChange(id)}><Icon name={icon} size={15}/><span>{label}</span></button>)}
  </nav>;
 }
-function Workspace({user,admin,superUser,impersonating,nav,tab,panel,onLogout,onShowChat}){
+function Workspace({user,admin,superUser,impersonating,nav,tab,panel,onLogout,onShowChat,onOpenFullChat}){
  // The open inbox; switching changes it in place (no page reload).
  const session=useInboxSession();
  const availability=useInboxAvailability(user.username,session);
@@ -141,7 +143,9 @@ function Workspace({user,admin,superUser,impersonating,nav,tab,panel,onLogout,on
         </section>}
         {typeof panel==='function'?panel(undefined,true):panel}</>}
    {dashboard && <AddNumber sending={Boolean(availability?.account && sending)}/>}
-   {!impersonating && <TeamChatDock chat={teamChat}/>}
+   {/* Customer chat pop-ups dock beside team chat; in an impersonation tab (no team chat) they dock alone. */}
+   {impersonating ? <div className="tc-dock tc-dock-solo"><Boundary name="customer chat windows" quiet><CustomerChats admin={admin} onOpenFull={onOpenFullChat}/></Boundary></div>
+    : <TeamChatDock chat={teamChat}><Boundary name="customer chat windows" quiet><CustomerChats admin={admin} onOpenFull={onOpenFullChat}/></Boundary></TeamChatDock>}
  </>;
 }
 // The bar shown only in an impersonation tab, to the Super Admin who opened it.
@@ -217,12 +221,12 @@ function AuthGate(){
   window.addEventListener(OPEN_REMINDER,show);window.addEventListener(OPEN_TASK,showTask);
   return ()=>{window.removeEventListener(OPEN_REMINDER,show);window.removeEventListener(OPEN_TASK,showTask);};
  },[selectTab]);
- // A client's chat lives in the WhatsApp number it is assigned on: open it there.
- const clientChat=openChat=>client=>{
-  const number=String(client.phoneNumber);
-  if(client.session===SESSION && openChat)openChat(number);else openChatIn(client.session,number);
-  toChat();
- };
+ // A chat button outside the Chat tab (CRM board, Calendar, Whatix AI) opens the
+ // customer in a pop-up chat window on the WhatsApp number the customer belongs to,
+ // so the screen it was pressed on stays (customer-chats.js).
+ const clientChat=client=>openCustomerChat(client.session||SESSION,client.phoneNumber);
+ // The pop-up's "Open in the Chat tab": the full chat, in that number's inbox.
+ const openFullChat=useCallback((session,number)=>{openChatIn(session===PRIMARY?null:session,number);toChat();},[toChat]);
  const impersonating=isImpersonating();
  if(state==='loading')return <div className="auth-loading" role="status">Checking session…</div>;
  // An impersonation tab never falls back to the sign-in page: it would try to
@@ -250,11 +254,11 @@ function AuthGate(){
  const crmTabs=<div className="um-scope crm-subtabs" role="tablist" aria-label="CRM views">
   {CRM_VIEWS.filter(([key])=>admin||!ADMIN_CRM_VIEWS.includes(key)).map(([key,label,icon])=><button key={key} type="button" role="tab" title={label} aria-selected={crmView===key} onClick={()=>{if(key!==crmView)smoothly(()=>{setReminderFocus(null);setCrmView(key);});}}><Icon name={icon} size={15}/><span>{label}</span></button>)}
  </div>;
- if(tab==='crm')panel=openChat=><Boundary key={'crm-'+crmView} name={crmView==='board'?'CRM board':crmView==='calendar'?'calendar':crmView}><Suspense fallback={<PanelLoading/>}>
+ if(tab==='crm')panel=<Boundary key={'crm-'+crmView} name={crmView==='board'?'CRM board':crmView==='calendar'?'calendar':crmView}><Suspense fallback={<PanelLoading/>}>
   {admin&&ADMIN_CRM_VIEWS.includes(crmView)?<Campaigns key={crmView} kind={crmView} id="panel-crm" labelledBy="tab-crm" subtabs={crmTabs} onForbidden={()=>setCrmView('board')}/>
    :crmView!=='calendar'
-   ?<Kanban id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} onOpenChat={clientChat(openChat)}/>
-   :<Calendar id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} focus={reminderFocus} onOpenChat={clientChat(openChat)}/>}
+   ?<Kanban id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} onOpenChat={clientChat}/>
+   :<Calendar id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} focus={reminderFocus} onOpenChat={clientChat}/>}
  </Suspense></Boundary>;
  if(tab==='tasks')panel=<Boundary key="tasks" name="tasks"><Suspense fallback={<PanelLoading/>}><Tasks id="panel-tasks" labelledBy="tab-tasks" admin={admin} focus={taskFocus}/></Suspense></Boundary>;
  if(admin&&tab==='users')panel=<Boundary key="users" name="user management"><Suspense fallback={<PanelLoading/>}><Users id="panel-users" labelledBy="tab-users" superUser={superUser} realmOwner={realmOwner} signedInUsername={user.username} onForbidden={toChat}/></Suspense></Boundary>;
@@ -263,11 +267,8 @@ function AuthGate(){
  if(admin&&tab==='assigned')panel=<Boundary key="assigned" name="assigned numbers"><Suspense fallback={<PanelLoading/>}><AssignedNumbers id="panel-assigned" labelledBy="tab-assigned" onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab===OFFLINE)panel=(openChat,sending)=><Boundary key={OFFLINE} name="offline requirements">
   <Suspense fallback={<PanelLoading/>}><OfflineRequirements onForbidden={toChat} sending={sending} onOpenChat={(number,receivedBy)=>{
-   // Received by another number than the one open: that customer's chat lives in its inbox.
-   if(receivedBy && (!receivedBy.main || secondary)){openChatIn(receivedBy.main?null:receivedBy.session,number);toChat();return;}
-   openChat(number);
-   toChat();
-   document.getElementById('tab-chat')?.focus();
+   // The customer's chat lives in the number that received the requirement (the open one when not recorded).
+   openCustomerChat(receivedBy?(receivedBy.main?PRIMARY:receivedBy.session):SESSION,number);
   }}/></Suspense>
  </Boundary>;
  return <><Boundary name="idle warning" quiet><IdleGuard/></Boundary>
@@ -277,7 +278,7 @@ function AuthGate(){
   {switchedTo && <div className="app-alert app-notice" role="status"><span>This browser is now signed in as <strong>{switchedTo}</strong>, because that account signed in in another tab. One browser holds one Whatix account at a time. Use a separate browser profile or a private window for a second account.</span>
    <button type="button" aria-label="Dismiss" onClick={()=>setSwitchedTo('')}><Icon name="close" size={16}/></button></div>}
   <Boundary name="chat workspace"><Workspace key={user.username} user={user} admin={admin} superUser={superUser} impersonating={impersonating} tab={tab}
-    onLogout={signOut} onShowChat={toChat} nav={<Tabs tabs={tabs} tab={tab} onChange={changeTab}/>} panel={panel}/></Boundary>
+    onLogout={signOut} onShowChat={toChat} onOpenFullChat={openFullChat} nav={<Tabs tabs={tabs} tab={tab} onChange={changeTab}/>} panel={panel}/></Boundary>
   <Boundary name="phone navigation" quiet><MobileTabs tabs={tabs} primary={admin?PHONE_TABS:USER_TAB_IDS} tab={tab} onChange={changeTab}/></Boundary></>;
 }
 createRoot(document.getElementById('root')).render(<AuthGate/>);

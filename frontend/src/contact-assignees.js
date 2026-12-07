@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {authorizedFetch} from './auth.js';
 import {SESSION,useInboxSession} from './inbox.js';
 import {announceAssignments,onAssignmentsChanged} from './campaign-directory.js';
@@ -16,7 +16,10 @@ const failure=async(response,fallback)=>{
   return Object.assign(new Error(typeof body?.error==='string'?body.error:fallback+' (HTTP '+response.status+').'),{status:response.status});
 };
 
-export function useContactAssignees(enabled){
+// me ({username, name}): the signed-in admin or manager. They are offered first in
+// the list of users, as "(me)", and picking them takes the customer themselves
+// (the server's /campaign-contacts/self); nobody else can be given to an admin.
+export function useContactAssignees(enabled,me){
   const session=useInboxSession();
   // {session, phone, byNumber: Map(digits -> [username]), users: [{id,name,username}]}
   const [state,setState]=useState(null);
@@ -61,9 +64,10 @@ export function useContactAssignees(enabled){
   // Move one customer to `username` only. Resolves with the server's answer.
   const reassign=useCallback(async(number,username)=>{
     if(!state || state.session!==SESSION)throw new Error('This number changed. Try again.');
-    const response=await authorizedFetch('/api/campaign-contacts/reassign',{method:'PUT',
+    const self=!!me?.username && username===me.username;
+    const response=await authorizedFetch('/api/campaign-contacts/'+(self?'self':'reassign'),{method:'PUT',
       headers:{'Content-Type':'application/json','X-Campaign-Phone':state.phone},
-      body:JSON.stringify({phoneNumber:Number(number),username})});
+      body:JSON.stringify(self?{phoneNumber:Number(number)}:{phoneNumber:Number(number),username})});
     if(!response.ok){
       const error=await failure(response,'The customer could not be moved');
       if(response.status===409 || response.status===422)load();
@@ -80,7 +84,7 @@ export function useContactAssignees(enabled){
       return {...previous,byNumber,ids};
     });
     return result;
-  },[state,load]);
+  },[state,load,me?.username]);
 
   // Take one customer away from `username`: nobody else gains it.
   const unassign=useCallback(async(number,username)=>{
@@ -104,9 +108,12 @@ export function useContactAssignees(enabled){
   },[state,load]);
 
   const current=enabled && state?.session===session ? state : null;
+  const myName=me?.username?(me.name||me.username)+' (me)':'';
+  const users=useMemo(()=>!current?[]:me?.username?[{id:null,username:me.username,name:myName,self:true},...current.users.filter(user=>user.username!==me.username)]:current.users,
+    [current,me?.username,myName]);
   return {
     ready:!!current,
-    users:current?.users??[],
+    users,
     assigneesOf:number=>current?.byNumber.get(String(number))??[],
     reassign,
     unassign

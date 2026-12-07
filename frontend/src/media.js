@@ -1,6 +1,8 @@
 import {inboxUrl} from "./inbox.js";
 
-export function receivedMedia(message) {
+// urlFor: where a WAHA file path is served from; the open inbox unless told otherwise
+// (a pop-up chat window reads another WhatsApp number's files).
+export function receivedMedia(message, urlFor = inboxUrl) {
   const media = message.media || {};
   const mime = String(media.mimetype || message._data?.mimetype || "").toLowerCase();
   const hint = message._data?.type || message.type;
@@ -13,7 +15,7 @@ export function receivedMedia(message) {
     try {
       const url = new URL(media.url,"http://localhost:3000");
       const path=url.pathname+url.search;
-      if (path.startsWith("/api/files/")) src = inboxUrl(path);
+      if (path.startsWith("/api/files/")) src = urlFor(path);
     } catch { /* WAHA can report unavailable media. */ }
   }
   return {kind, src, filename:media.filename || message._data?.filename ||

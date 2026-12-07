@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
 const primary=import.meta.env?.VITE_WAHA_SESSION || 'TEST_BULK';
+export const PRIMARY=primary;
 const validName=name=>typeof name==='string' && /^[a-zA-Z0-9_-]{1,100}$/.test(name);
 const fromLocation=()=>{
   const requested=new URLSearchParams(globalThis.location?.search).get('inbox');
@@ -40,7 +41,10 @@ let pendingChat=null;
 export function openChatIn(name,key,defaultSession=primary){
   pendingChat={session:name===null || name===defaultSession?primary:name,key};
   openInbox(name,defaultSession);
+  // That inbox is already open: its chat view takes the customer now (App.jsx).
+  globalThis.dispatchEvent?.(new Event(PENDING_CHAT));
 }
+export const PENDING_CHAT='whatix-pending-chat';
 export function takePendingChat(session){
   if(pendingChat?.session!==session)return null;
   const {key}=pendingChat;pendingChat=null;return key;

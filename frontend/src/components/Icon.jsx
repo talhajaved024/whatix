@@ -38,6 +38,7 @@ const icons = {
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M3 10h18",
   bulb: "M9 18h6 M10 21h4 M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.1V16h5v-.1c0-.8.4-1.6 1.1-2.1A6 6 0 0 0 12 3Z",
   list: "M4 6h1 M4 12h1 M4 18h1 M9 6h11 M9 12h11 M9 18h11",
+  expand: "M14 4h6v6 M20 4l-7 7 M10 20H4v-6 M4 20l7-7",
   alert: "M12 3.5 2.5 20h19L12 3.5Z M12 10v4.5 M12 17.5h.01",
 };
 export default function Icon({name,size=21}) {

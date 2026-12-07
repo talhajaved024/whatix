@@ -89,7 +89,8 @@ const placeholders = {image:"Photo",video:"Video",sticker:"Sticker",document:"Do
   location:"Location",vcard:"Contact card",multi_vcard:"Contact cards",revoked:"This message was deleted",
   ciphertext:"Waiting for this message",call_log:"Call",poll_creation:"Poll"};
 
-export function historicalMessage(chatId, msg, fallback = null) {
+// mediaUrl: passed to receivedMedia when the message is not the open inbox's.
+export function historicalMessage(chatId, msg, fallback = null, mediaUrl) {
   if ((!direct.test(chatId) && !isGroupChat(chatId)) || !msg || isSystemRow(msg)) return null;
   const {id,ack} = receipt(msg);
   if (!id) return null;
@@ -97,7 +98,7 @@ export function historicalMessage(chatId, msg, fallback = null) {
   const known = seconds(msg);
   const timestamp = known != null ? known * 1000 : fallback;
   if (!Number.isFinite(timestamp)) return null;
-  const media = receivedMedia(msg);
+  const media = receivedMedia(msg, mediaUrl);
   const item = { id:(msg.fromMe ? "remote:" : "incoming:") + id, remote:true,
     ...(isGroupChat(chatId) ? {mentions:mentionedIds(msg)} : {}),
     reactions:Array.isArray(msg._data?.reactions) ? msg._data.reactions.map(r => ({actor:r.key?.fromMe ? "self" : "peer",text:r.text,at:Number(r.senderTimestampMs)||0})) : [],

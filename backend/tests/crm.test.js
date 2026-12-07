@@ -83,7 +83,34 @@ test('client stages and reminders stay with their user and realm', {timeout:6000
   assert.deepEqual(await ids(adminS,'?user='+bea.id),[b1.id]);
   assert.equal((await call(adminS,'GET','/crm/clients?user='+oscar.id)).status,400);
   assert.deepEqual(await ids(outsider),[o1.id]);
-  assert.deepEqual((await call(boss,'GET','/crm/clients')).body.users.map(u=>u.username).sort(),['ali','bea']);
+  // The user filter lists the regular users, and the admin themselves for the clients they took.
+  assert.deepEqual((await call(boss,'GET','/crm/clients')).body.users.map(u=>u.username).sort(),['ali','bea','tester']);
+
+  // An admin or manager takes a customer themselves (the assignee menu's "me").
+  {
+    const before=await ids(boss);
+    const mine=await call(adminS,'PUT','/campaign-contacts/self',{phoneNumber:923000000055},main);
+    assert.equal(mine.status,200);
+    assert.deepEqual([mine.body.username,mine.body.removedFrom],['hadmin',[]]);
+    assert.equal((await call(aliS,'PUT','/campaign-contacts/self',{phoneNumber:923000000078},main)).status,403);   // regular users cannot
+    const me=(await call(adminS,'GET','/crm/clients')).body.users.find(u=>u.username==='hadmin');
+    assert.match(me.name,/\(me\)$/);
+    assert.deepEqual(await ids(adminS,'?user='+me.id),[mine.body.id]);                 // it is their client on the board
+    assert.deepEqual(await ids(boss),[...before,mine.body.id].sort());                 // and their realm's admins see it
+    assert.equal((await call(adminS,'PATCH','/crm/clients/'+mine.body.id,{stage:'interested'})).body.stage,'interested');
+    // It makes them nobody's choice of holder: not in the number's grants, not assignable by name.
+    assert.deepEqual((await call(boss,'GET','/campaign-grants')).body.grants.map(g=>g.userId).sort(),[ali.id,bea.id].sort());
+    assert.equal((await call(boss,'POST','/campaign-contacts',{phoneNumber:923000000079,username:'hadmin'},main)).status,422);
+    // Taking one a user holds moves it; giving it to a user takes it from the admin, progress kept.
+    const taken=await call(adminS,'PUT','/campaign-contacts/self',{phoneNumber:923000000055},main);
+    assert.equal(taken.body.id,mine.body.id);
+    const given=await call(boss,'PUT','/campaign-contacts/reassign',{phoneNumber:923000000055,username:'ali'},main);
+    assert.deepEqual([given.body.username,given.body.removedFrom],['ali',['hadmin']]);
+    assert.deepEqual(await ids(adminS,'?user='+me.id),[]);
+    assert.equal((await call(boss,'GET','/crm/clients')).body.clients.find(c=>c.id===given.body.id).stage,'interested');
+    assert.equal((await call(boss,'DELETE','/campaign-contacts/'+given.body.id,undefined,main)).status,204);
+    assert.deepEqual(await ids(boss),before);
+  }
   assert.equal((await call(aliS,'GET','/crm/clients')).body.users,undefined);
 
   // Moving a client between stages.
