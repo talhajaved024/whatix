@@ -24,6 +24,10 @@
 //   A column scrolled out of view sideways draws nothing more until it is seen,
 //   and cards scrolled out of view are skipped by the browser (content-visibility).
 //   Changing the number, the search or a filter starts every column at 30 again.
+// - Four columns at a time: on a desktop exactly ACROSS (4) columns fill the board
+//   (crm.css), and scrolling sideways stops at the next four. Columns are drawn a
+//   group ahead: the first eight, then four more whenever the last drawn one comes
+//   into view, so a number with dozens of labels does not draw them all at once.
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {authorizedFetch,onAuthChange} from '../auth.js';
 import {campaignApi} from '../inbox.js';
@@ -32,7 +36,7 @@ import {STAGES,stageOf} from '../crm.js';
 import Icon from './Icon.jsx';
 import {inRange,rangeBounds,rangeLabel} from '../date-range.js';
 
-const POLL=30000,SHOWN=30,NONE='';
+const POLL=30000,SHOWN=30,ACROSS=4,NONE='';
 const remembered=new Map();
 onAuthChange(signedIn=>{if(!signedIn)remembered.clear();});
 export const colorOf=label=>/^#[0-9a-f]{6}$/i.test(label.colorHex||'')?label.colorHex:labelPalette[label.color]||labelPalette[0];
@@ -129,7 +133,9 @@ export default function LabelBoard({session,canChoose,numberLabel,admin,clients,
   const [menu,setMenu]=useState(null);          // column id + '|' + customer key of the open label list
   const [busy,setBusy]=useState(()=>new Set()),[failure,setFailure]=useState('');
   const [taking,setTaking]=useState('');
-  useEffect(()=>{setMenu(null);setFailure('');},[session]);
+  // How many columns are drawn, and the board itself (the sideways scroller).
+  const [across,setAcross]=useState(ACROSS),strip=useRef(null);
+  useEffect(()=>{setMenu(null);setFailure('');setAcross(ACROSS);if(strip.current)strip.current.scrollLeft=0;},[session]);
   useEffect(()=>{setMore({});},[session,needle,narrowed,bounds]);
   useEffect(()=>{if(!failure)return;const timer=setTimeout(()=>setFailure(''),8000);return ()=>clearTimeout(timer);},[failure]);
   // phone -> this number's clients with that phone (a customer can sit with several users).
@@ -178,6 +184,17 @@ export default function LabelBoard({session,canChoose,numberLabel,admin,clients,
     return loose.length?[{label:{id:NONE,name:'No label',total:loose.length,members:loose},cards:loose,color:'#9aa9a1',none:true},...list]:list;
   },[data,byPhone,carried,narrowed,needle,digits,aliases,bounds]);
 
+  // The last drawn column came into view (it is at once for the first four): draw the next four.
+  const total=columns.length,drawn=Math.min(across,total);
+  useEffect(()=>{
+    const last=strip.current?.querySelector(':scope > .crm-column:last-of-type');
+    if(!last || drawn>=total)return;
+    if(typeof IntersectionObserver==='undefined'){setAcross(total);return;}
+    const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))setAcross(count=>count+ACROSS);},{root:strip.current,rootMargin:'0px 120px'});
+    observer.observe(last);
+    return ()=>observer.disconnect();
+  },[drawn,total,data?.at]);
+
   async function apply(member,add,remove){
     const key=keyOf(member);
     if(busy.has(key) || (!add.length && !remove.length))return;
@@ -219,8 +236,8 @@ export default function LabelBoard({session,canChoose,numberLabel,admin,clients,
   return <>
     {error&&<div className="admin-msg error" role="alert">{error} Showing the last labels read.</div>}
     {failure&&<div className="admin-msg error" role="alert">{failure}</div>}
-    <div className={'crm-board by-label'+(drag?' is-dragging':'')}>
-      {columns.map(({label,cards,color,none})=>{
+    <div ref={strip} className={'crm-board by-label'+(drag?' is-dragging':'')}>
+      {columns.slice(0,drawn).map(({label,cards,color,none})=>{
         const limit=more[label.id]??SHOWN;
         const hidden=none?0:label.total-label.members.length;
         const target=drag && drag.column!==label.id;
