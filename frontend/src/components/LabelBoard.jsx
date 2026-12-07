@@ -29,7 +29,7 @@ import Icon from './Icon.jsx';
 const POLL=30000,SHOWN=30,NONE='';
 const remembered=new Map();
 onAuthChange(signedIn=>{if(!signedIn)remembered.clear();});
-const colorOf=label=>/^#[0-9a-f]{6}$/i.test(label.colorHex||'')?label.colorHex:labelPalette[label.color]||labelPalette[0];
+export const colorOf=label=>/^#[0-9a-f]{6}$/i.test(label.colorHex||'')?label.colorHex:labelPalette[label.color]||labelPalette[0];
 const keyOf=member=>member.phone||'lid:'+member.lid;
 const order=(a,b)=>!a.phone===!b.phone?(a.phone||a.lid).localeCompare(b.phone||b.lid):a.phone?-1:1;
 
@@ -44,7 +44,8 @@ function changed(data,member,add,remove){
   })};
 }
 
-function useLabelBoard(session){
+// Also read by the Dashboard, which shares the remembered answer.
+export function useLabelBoard(session){
   const [state,setState]=useState(()=>({session,data:remembered.get(session)??null,error:''}));
   const [reload,setReload]=useState(0);
   // Changes still being saved: an answer read meanwhile would undo them on screen.

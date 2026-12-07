@@ -38,6 +38,12 @@
 .crm-tip{position:absolute;z-index:2;transform:translate(-50%,calc(-100% - 12px));padding:6px 10px;border-radius:9px;font-size:12.5px;white-space:nowrap;color:#fff;background:#183a34;box-shadow:0 8px 20px #04120f40;pointer-events:none}
 .crm-key{display:flex;flex-wrap:wrap;gap:6px 16px;margin:14px 0 0;padding:0;list-style:none;font-size:12.5px;color:#52675e}
 .crm-key li{display:flex;align-items:center;gap:6px}
+.crm-key-note{margin-left:auto;color:#6a7f75}
+.crm-bar-name .crm-dot{display:inline-block;margin-right:7px;vertical-align:baseline}
+.crm-card.wide .crm-bar-row{grid-template-columns:minmax(90px,200px) 1fr 44px}
+.crm-card.wide .crm-bars{max-height:420px}
+.crm-card-empty{margin:0;font-size:13.5px;color:#52675e}
+.crm-table th .crm-dot{display:inline-block;margin-right:4px}
 .crm-table-wrap{overflow-x:auto}
 .crm-table{width:100%;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
 .crm-table th,.crm-table td{padding:9px 12px;text-align:right;border-bottom:1px solid #d2dbd199}
