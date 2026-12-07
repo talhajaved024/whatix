@@ -631,6 +631,7 @@ main[hidden]{display:none !important}
 .an-list label{display:flex;align-items:center;gap:10px;padding:6px 8px;border-radius:10px;cursor:pointer}
 .an-list label:hover{background:#e6efe7}.an-list input,.an-all input{width:16px;height:16px;flex:none;accent-color:#167456}
 .an-list .um-who{flex:1}.an-taken{opacity:.7;cursor:default}
+.an-list .an-more{padding:2px 8px 6px}.an-list .an-more .label-show-all{margin-top:2px}
 .an-status{font-size:12px;font-weight:600;color:#6a7f75;white-space:nowrap}.an-status.added{color:#12573e}.an-status.failed{color:#a13026}
 .an-row-error{display:block;padding:0 8px 4px 34px;font-size:12px}
 .an-extra{display:flex;gap:8px;align-items:flex-start}.an-extra .um-field{flex:1}.an-extra .admin-refresh{margin-top:22px}

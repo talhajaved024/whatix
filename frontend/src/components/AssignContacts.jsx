@@ -8,6 +8,9 @@ import {campaignClient} from '../campaign-directory.js';
 import Dropdown from './Dropdown.jsx';
 // Assign one or more WhatsApp contacts of one campaign number to a single regular user. The API takes
 // one number per POST, so selections are saved one at a time with a status per contact; failures can be retried.
+// Long lists are drawn this many rows at a time (as in the Unassigned contacts popup), so a number with
+// thousands of contacts stays smooth on slow machines and only the rows on screen ask for a photo.
+const PAGE=200;
 const PHONE=/^[1-9]\d{0,14}$/;
 const digitsOf=value=>String(value??'').replace(/[+\s()\-]/g,'');
 const offline=err=>err instanceof TypeError?'Could not reach the server. Check your connection and try again.':err.message;
@@ -47,7 +50,12 @@ export default function AssignContacts({users,campaign,initialUsername,handled,o
   return [...extras.filter(phone=>!known.has(phone)).map(phone=>({phone,name:''})),...list];
  },[directory,extras]);
  const needle=query.trim().toLowerCase(),needleDigits=digitsOf(query);
- const visible=contacts.filter(c=>!needle||c.name.toLowerCase().includes(needle)||(needleDigits&&/^\d+$/.test(needleDigits)&&c.phone.includes(needleDigits)));
+ const visible=useMemo(()=>contacts.filter(c=>!needle||c.name.toLowerCase().includes(needle)||(needleDigits&&/^\d+$/.test(needleDigits)&&c.phone.includes(needleDigits))),[contacts,needle,needleDigits]);
+ const [shown,setShown]=useState(PAGE);
+ useEffect(()=>setShown(PAGE),[needle,campaign.name]);
+ // The first `shown` rows, plus every row being saved or already saved in this run, so no result is hidden.
+ const drawn=visible.length<=shown?visible:visible.filter((c,index)=>index<shown||results?.has(c.phone));
+ const hidden=visible.length-drawn.length;
  const isAssigned=phone=>!!assigned?.has(phone)||results?.get(phone)?.status==='added';
  const selectable=visible.filter(c=>!isAssigned(c.phone));
  const selected=[...checked].filter(phone=>!isAssigned(phone));
@@ -118,7 +126,7 @@ export default function AssignContacts({users,campaign,initialUsername,handled,o
       <label className="an-all"><input type="checkbox" checked={allVisible} disabled={!selectable.length} onChange={e=>toggleVisible(e.target.checked)}/>{needle?'Select all shown':'Select all'}</label>
      </div>
      {!visible.length?<small role="status">{contacts.length?'No contacts match your search.':'No direct chats were found in WhatsApp.'}</small>
-     :<ul className="an-list">{visible.map(c=>{
+     :<ul className="an-list">{drawn.map(c=>{
       const r=results?.get(c.phone),already=isAssigned(c.phone)&&!r;
       return <li key={c.phone}><label className={already?'an-taken':undefined}>
        <input type="checkbox" checked={already||checked.has(c.phone)} disabled={already||assigned===null} onChange={e=>toggle(c.phone,e.target.checked)}/>
@@ -126,7 +134,8 @@ export default function AssignContacts({users,campaign,initialUsername,handled,o
        <span className="um-who"><strong><ContactHighlight id={c.phone}>{c.name||'+'+c.phone}</ContactHighlight></strong>{c.name&&<small><ContactHighlight id={c.phone}>+{c.phone}</ContactHighlight></small>}</span>
        {already&&<span className="um-badge">Assigned</span>}
        {r&&<span className={'an-status '+r.status} title={r.error||undefined}>{statusText[r.status]??''}</span>}
-      </label>{r?.status==='failed'&&r.error&&<small className="um-error an-row-error">{r.error}</small>}</li>;})}</ul>}
+      </label>{r?.status==='failed'&&r.error&&<small className="um-error an-row-error">{r.error}</small>}</li>;})}
+      {hidden>0&&<li className="an-more"><button type="button" className="label-show-all" onClick={()=>setShown(value=>value+PAGE)}>Show more ({hidden} not shown)</button></li>}</ul>}
      {directory.empty>0&&<small role="status">{directory.empty} chat{directory.empty===1?'':'s'} with no messages {directory.empty===1?'is':'are'} not listed.</small>}
      {directory.unresolved>0&&<small role="status">{directory.unresolved} chat{directory.unresolved===1?'':'s'} without a known phone number {directory.unresolved===1?'is':'are'} not listed.</small>}
     </>}

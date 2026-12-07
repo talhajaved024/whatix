@@ -5,6 +5,7 @@ import {campaignAccess,AVAILABILITY_MAX_AGE_MS} from './campaign-access.js';
 import { mountNumberManagement, dashboardUpgrade, validInboxName } from './numbers.js';
 import { upstreamHub } from './upstream-hub.js';
 import { chatList } from './chat-list.js';
+import { profilePhotos } from './profile-photos.js';
 import { assignmentNotices } from './assignment-notices.js';
 import { contactAliases } from './contact-aliases.js';
 import { intakeRequirements, requirementStore, requirementRange, senderPhone, receivedDate } from './offline-requirements.js';
@@ -1703,28 +1704,37 @@ async function createInboxRouter(SESSION){
       res.json({name:name?.trim() || null});
     }catch{return res.status(502).json({error:'Contact lookup unavailable'});}
   });
+  // One contact's photo address from WAHA, or null when there is none to show.
+  async function photoLookup(chatId){
+    const query=new URLSearchParams({contactId:chatId,session:SESSION});
+    const upstream=await fetch(WAHA+'/api/contacts/profile-picture?'+query,{
+      headers:wahaHeaders(),redirect:'error',signal:AbortSignal.timeout(15000)
+    });
+    if(!upstream.ok){
+      await upstream.body?.cancel();
+      if(upstream.status===404)return null;
+      throw Object.assign(Error('WAHA profile picture lookup failed'),{refused:true});
+    }
+    const {profilePictureURL}=await upstream.json();
+    if(!profilePictureURL)return null;
+    const url=new URL(profilePictureURL);
+    if(url.protocol!=='https:' || url.username || url.password)throw Error('Invalid photo URL');
+    return url.href;
+  }
+  const photos=profilePhotos({lookup:photoLookup});
   app.get('/api/contacts/profile-picture',async(req,res)=>{
     const {contactId}=req.query;
     if(typeof contactId!=='string' || !/^\+?\d{1,20}$|^\d{1,20}@(c\.us|s\.whatsapp\.net|lid)$/.test(contactId)){
       return res.status(400).json({error:'Enter a phone number with country code or a direct WhatsApp chat ID'});
     }
     const chatId=contactId.includes('@') ? contactId.replace(/@s\.whatsapp\.net$/,'@c.us') : contactId.replace(/^\+/,'')+'@c.us';
-    const query=new URLSearchParams({contactId:chatId,session:SESSION});
     try{
-      const upstream=await fetch(WAHA+'/api/contacts/profile-picture?'+query,{
-        headers:wahaHeaders(),redirect:'error',signal:AbortSignal.timeout(15000)
-      });
-      if(!upstream.ok){
-        await upstream.body?.cancel();
-        if(upstream.status===404)return res.json({profilePictureURL:null});
-        return res.status(502).json({error:'WAHA profile picture lookup failed'});
-      }
-      const {profilePictureURL}=await upstream.json();
-      if(!profilePictureURL)return res.json({profilePictureURL:null});
-      const url=new URL(profilePictureURL);
-      if(url.protocol!=='https:' || url.username || url.password)throw Error('Invalid photo URL');
-      res.json({profilePictureURL:url.href});
-    }catch{return res.status(502).json({error:'WAHA profile picture unavailable'});}
+      // Remembered per contact for a few minutes (profile-photos.js), for the
+      // phone this session is paired to now. A number that is not paired is
+      // asked directly and nothing is kept.
+      const account=await access.identity({maxAgeMs:AVAILABILITY_MAX_AGE_MS});
+      res.json({profilePictureURL:account?await photos.get(chatId,account):await photoLookup(chatId)});
+    }catch(error){return res.status(502).json({error:error?.refused?'WAHA profile picture lookup failed':'WAHA profile picture unavailable'});}
   });
   app.use('/api',async(req,res,next)=>{
     if(req.path==='/incoming-text') return next();
@@ -1848,7 +1858,7 @@ async function createInboxRouter(SESSION){
       if(event?.session===SESSION && event.event==='session.status'){
         // The chat list is checked again before it is trusted; a different phone
         // on this session is noticed by its account check and starts from nothing.
-        phones.invalidate(SESSION);identityAnswer=null;directory.invalidate?.();chats.recheck();
+        phones.invalidate(SESSION);identityAnswer=null;directory.invalidate?.();chats.recheck();photos.reset();
       }
       // Messages and receipts update the shared chat list in place (chat-list.js).
       if(event?.session===SESSION && (event.event==='message' || event.event==='message.ack'))chats.observe(event);
@@ -1958,7 +1968,7 @@ async function createInboxRouter(SESSION){
     });
   });
   // The number left this session (number-retirement.js): drop what is held for it in memory.
-  app.forget=async()=>{await broadcasts.clear();chats.reset();recipientsSeen.reset();phones.invalidate(SESSION);identityAnswer=null;};
+  app.forget=async()=>{await broadcasts.clear();chats.reset();recipientsSeen.reset();photos.reset();phones.invalidate(SESSION);identityAnswer=null;};
   // The number was removed: its WAHA socket closes at once (it otherwise lingers after the last stream).
   app.shutdown=()=>{broadcasts.close();upstream.close();if(!primary)auto?.stop();};
   return app;

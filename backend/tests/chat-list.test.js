@@ -72,7 +72,7 @@ test('rows are kept and sent slim: only what the browser reads',async()=>{
       message:{extendedTextMessage:{contextInfo:{mentionedJid:['5@c.us']}}}}}});
   const fake=waha({chats:[heavy]});
   const list=make(fake);
-  assert.deepEqual((await list.page({limit:5})).chats,[row]);  // read from WAHA while the copy is built
+  assert.deepEqual((await list.page({limit:5})).chats,[row]);  // from the build, while the copy is made
   assert.deepEqual((await list.get()).chats,[row]);
   assert.deepEqual((await list.page({limit:5})).chats,[row]);  // and from the copy
 });
@@ -83,7 +83,7 @@ test('the copy is built once and then serves every page, tab and admin',async()=
   const fake=waha({chats});
   const list=make(fake,{now:()=>clock});
   list.watch(true);
-  // The first pages are read from WAHA while the copy is built behind them.
+  // The first pages are answered from the build while it reads the rest.
   const [first]=await Promise.all([list.page({limit:2}),list.page({limit:2})]);
   assert.deepEqual(ids(first),['1@c.us','2@c.us']);
   await list.get();
@@ -292,28 +292,98 @@ test('pages from the copy skip what the browser would not show and continue wher
   assert.equal((await list.page({offset:100,limit:2})).next,null);
 });
 
-test('before the copy exists, a page from WAHA holds `limit` shown chats and reads at most `scanLimit` rows',async()=>{
+// A fake WAHA whose overview answers wait, from the given offset on, until released.
+function held(fake,from){
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const request=async url=>{
+    const {pathname,searchParams}=new URL(url);
+    if(pathname.endsWith('/chats/overview') && Number(searchParams.get('offset'))>=from)await gate;
+    return fake.request(url);
+  };
+  return {...fake,request,release};
+}
+
+test('while the copy is built, pages come from what the build has read: WAHA is read once',async()=>{
+  const chats=Array.from({length:8},(_,i)=>({id:i+1+'@c.us',lastMessage:text('m'+i,'hi '+i,100-i)}));
+  const fake=held(waha({chats}),3);                         // the first batch answers; the rest wait
+  const list=make(fake);
+  // Several admins and tabs open the cold number at the same moment.
+  const firsts=await Promise.all([1,2,3].map(()=>list.page({limit:2})));
+  for(const first of firsts){assert.deepEqual(ids(first),['1@c.us','2@c.us']);assert.equal(first.next,2);}
+  assert.equal(fake.overviews(),1);                         // one first batch for all three (the second is held)
+  // A page past what has been read waits for the build, and asks WAHA nothing itself.
+  let later=null;
+  const waiting=Promise.all([list.page({offset:2,limit:3}),list.page({offset:2,limit:3})]).then(pages=>{later=pages;});
+  await idle();
+  assert.equal(later,null);
+  assert.equal(fake.calls.length,1);
+  fake.release();
+  await waiting;
+  for(const page of later){assert.deepEqual(ids(page),['3@c.us','4@c.us','5@c.us']);assert.equal(page.next,5);}
+  let next=5;const rest=[];
+  while(next!==null){const page=await list.page({offset:next,limit:2});rest.push(...ids(page));next=page.next;}
+  assert.deepEqual(rest,['6@c.us','7@c.us','8@c.us']);
+  await list.get();
+  assert.equal(fake.overviews(),3);                         // 3 + 3 + 2 rows: one pass, whoever asked
+});
+
+test('while the copy is built, a page holds `limit` shown chats and looks at no more than `scanLimit` rows',async()=>{
   const chats=[
     {id:'1@c.us',lastMessage:text('a','one')},
-    {id:'2@c.us',lastMessage:notice},
+    {id:'2@c.us',lastMessage:notice},                    // notice-only: not sent
     {id:'3@c.us',lastMessage:notice},
     {id:'status@broadcast',lastMessage:text('s','x')},
-    {id:'5@lid',lastMessage:notice},
-    {id:'6@c.us',lastMessage:text('b','six')}
+    {id:'5@lid',lastMessage:notice},                     // a real message behind the notice
+    {id:'6@c.us',lastMessage:text('b','six')},
+    {id:'7@c.us',lastMessage:text('c','seven')}
   ];
-  const fake=waha({chats},{'2@c.us':[notice],'3@c.us':[notice],'5@lid':[notice,text('d','five')]});
-  // The copy's build never finishes here, so every page comes from WAHA.
-  const slow={...fake,request:url=>/limit=3&/.test(url)?new Promise(()=>{}):fake.request(url)};
-  const list=make(slow);
-  const first=await list.page({offset:0,limit:2});
-  assert.deepEqual(ids(first),['1@c.us','2@c.us','3@c.us','status@broadcast','5@lid']);
+  const fake=held(waha({chats},{'2@c.us':[notice],'3@c.us':[notice],'5@lid':[notice,text('d','five')]}),6);
+  const list=make(fake);
+  const first=await list.page({offset:0,limit:2});          // needs the second batch for its second chat
+  assert.deepEqual(ids(first),['1@c.us','5@lid']);
+  assert.deepEqual(Object.keys(first.recent),['5@lid']);
   assert.equal(first.next,5);
+  fake.release();
   const many=Array.from({length:9},(_,i)=>({id:i+1+'@c.us',lastMessage:notice}));
-  const fake2=waha({chats:many},Object.fromEntries(many.map(chat=>[chat.id,[notice]])));
-  const list2=make({...fake2,request:url=>/limit=3&/.test(url)?new Promise(()=>{}):fake2.request(url)},{scanLimit:4});
-  const capped=await list2.page({limit:2});
-  assert.equal(capped.chats.length,4);
-  assert.equal(capped.next,4);
+  const fake2=held(waha({chats:many},Object.fromEntries(many.map(chat=>[chat.id,[notice]]))),6);
+  const capped=await make(fake2,{scanLimit:4}).page({limit:2});
+  assert.deepEqual(capped.chats,[]);                        // a stretch of notice-only chats: a short page
+  assert.equal(capped.next,4);                              // and where to go on
+  fake2.release();
+});
+
+test('a chat that moves while WAHA is read is kept once',async()=>{
+  const state={chats:Array.from({length:5},(_,i)=>({id:i+1+'@c.us',lastMessage:text('m'+i,'x',100-i)}))};
+  const base=waha(state);
+  // After the first batch, a new chat arrives on top: every row moves down one.
+  const fake={...base,request:async url=>{
+    const answer=await base.request(url);
+    if(url.includes('/overview') && url.includes('offset=0'))state.chats=[{id:'9@c.us',lastMessage:text('n','new',200)},...state.chats];
+    return answer;
+  }};
+  const all=await make(fake).get();
+  assert.deepEqual(ids(all),['1@c.us','2@c.us','3@c.us','4@c.us','5@c.us']);   // chat 3 came twice
+});
+
+test('requests waiting on a build are told when it fails or its number changes',async()=>{
+  const state={chats:Array.from({length:6},(_,i)=>({id:i+1+'@c.us',lastMessage:text('m'+i,'x',100-i)}))};
+  const fake=held(waha(state),3);
+  const list=make(fake);
+  await list.page({limit:2,account:'111'});
+  const waiting=list.page({offset:3,limit:2,account:'111'});
+  state.fail=true;
+  fake.release();
+  await assert.rejects(waiting,/HTTP 503/);
+  state.fail=false;
+  const fake2=held(waha(state),3);
+  const list2=make(fake2);
+  await list2.page({limit:2,account:'111'});
+  const stuck=list2.page({offset:3,limit:2,account:'111'});
+  await idle();                                             // it is waiting on the build
+  list2.reset();                                           // the number was removed: let go at once
+  await assert.rejects(stuck,/number changed/);
+  fake2.release();
 });
 
 test('a notice-only chat is read once while its latest row stays the same',async()=>{
@@ -361,20 +431,50 @@ test('a list built for one account is never answered for another',async()=>{
   assert.deepEqual(ids(await list.get({account:'222',stale:true})),['3@c.us']);
 });
 
-test('linked IDs are resolved once, only when asked, and misses are not asked every time',async()=>{
+test('linked IDs are looked up by the build and the checks, never by a request',async()=>{
   const asked=[];
   let clock=1000;
-  const fake=waha({chats:[{id:'11@lid',lastMessage:text('a','x')},{id:'22@lid',lastMessage:text('b','y')},{id:'5@c.us',lastMessage:text('c','z')}]});
-  const list=make(fake,{now:()=>clock,lidPhone:async id=>{asked.push(id);return id==='11@lid'?923001234567:null;}});
+  const state={chats:[{id:'11@lid',lastMessage:text('a','x')},{id:'22@lid',lastMessage:text('b','y')},{id:'5@c.us',lastMessage:text('c','z')},
+    {id:'33@lid',lastMessage:text('d','w')}]};
+  const fake=waha(state);
+  const list=make(fake,{now:()=>clock,lidPhone:async id=>{asked.push(id);return id==='22@lid'?null:Number('9230012345'+id.slice(0,2));}});
+  list.watch(true);
+  // The first page already carries its phones: the build looked them up with its batch.
+  const first=await list.page({limit:2,phones:true});
+  assert.deepEqual(first.phones,{'11':'923001234511'});
   await list.get();
-  assert.deepEqual(asked,[]);
-  assert.deepEqual((await list.get({phones:true})).phones,{'11':'923001234567'});
-  assert.deepEqual(asked.sort(),['11@lid','22@lid']);
-  await list.get({phones:true,stale:true});
-  assert.deepEqual(asked.sort(),['11@lid','22@lid']);       // neither is asked again soon
-  clock+=11*60000;
-  await list.get({phones:true,stale:true});
-  assert.deepEqual(asked.sort(),['11@lid','22@lid','22@lid']);   // the unknown one, after 10 minutes
+  assert.deepEqual(asked.sort(),['11@lid','22@lid','33@lid']);
+  for(let i=0;i<5;i++){
+    assert.deepEqual((await list.get({phones:true,stale:true})).phones,{'11':'923001234511','33':'923001234533'});
+    assert.deepEqual((await list.page({offset:2,limit:5,phones:true})).phones,{'33':'923001234533'});
+    assert.equal((await list.page({limit:5})).phones,undefined);
+  }
+  assert.equal(asked.length,3);                             // requests ask WAHA nothing
+  // A check asks again for one WAHA could not resolve, but not within 10 minutes.
+  clock+=61000;await list.page({limit:2});await idle();
+  assert.equal(asked.length,3);
+  clock+=10*60000;await list.page({limit:2});await idle();
+  assert.deepEqual(asked.slice(3),['22@lid']);
+  // A new chat known only by a linked ID is looked up by the check that finds it.
+  state.chats=[{id:'44@lid',lastMessage:text('e','new',50)},...state.chats];
+  clock+=61000;await list.page({limit:2});await idle();
+  assert.deepEqual(asked.slice(4),['44@lid']);
+  assert.equal((await list.page({limit:1,phones:true})).phones['44'],'923001234544');
+});
+
+test('a linked-ID lookup still under way for the old phone is not kept for the new one',async()=>{
+  const state={chats:[{id:'11@lid',lastMessage:text('a','x')}]};
+  let answer;
+  const pending=new Promise(resolve=>{answer=resolve;});
+  let calls=0;
+  const list=make(waha(state),{lidPhone:()=>++calls===1?pending:Promise.resolve(923002222222)});
+  const old=list.get({account:'111',phones:true}).catch(()=>null);
+  await idle();                                             // the first lookup is waiting
+  const current=await list.get({account:'222',phones:true});
+  assert.deepEqual(current.phones,{'11':'923002222222'});
+  answer(923001111111);                                     // the old phone's answer arrives late
+  await old;await idle();
+  assert.deepEqual((await list.get({account:'222',phones:true,stale:true})).phones,{'11':'923002222222'});
 });
 
 test('a failed build is an error, and the next request tries again',async()=>{

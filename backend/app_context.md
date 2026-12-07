@@ -1,6 +1,6 @@
 # WAHA backend application context
 
-Updated 5 December 2026.
+Updated 7 December 2026.
 
 This Node.js service connects a browser frontend to WhatsApp through WAHA (WhatsApp HTTP API). WAHA can hold several sessions, each paired to one of the business's WhatsApp numbers. The **main number** is the session named by `WAHA_SESSION`; every other connected session is a further inbox the frontend can switch to. The backend authenticates a configured super user, delegated admins and regular chat users, forwards selected requests with a server-held WAHA API key, and converts live WAHA events into a browser-readable stream. WAHA owns the WhatsApp sessions, messages, labels and files. The backend stores accounts, number assignments, requirements and large outbound broadcasts in SQLite, and runs a single background broadcast worker per process.
 
@@ -619,7 +619,14 @@ For read receipts, the server keeps an in-memory map of message ID to sender and
 ### Admin chat list in one request
 
 **One shared copy per number (5 December 2026).** `chatList` keeps each number's chat list in memory and keeps it current, so WAHA is read about once per number instead of once per admin, tab, sign-in, scroll and incoming message. The route, its answers and its gates are unchanged.
-- **Built once**, in the background, on the first `/api/chat-list` request for the number (not at server start, so a restart does not read every number at once). Until it is ready, pages are read from WAHA as before (`readPage`, shared for 15 s), so nobody waits. A server restart starts from nothing and builds again the same way.
+- **Built once**, in the background, on the first `/api/chat-list` request for the number (not at server start, so a restart does not read every number at once). A server restart starts from nothing and builds again the same way.
+- **The build is the only reader (7 December 2026).** Before, pages asked for while the copy was being built were read from WAHA separately (`readPage`). The browser's background loader walked the whole list that way next to the build, and on a busy number each admin read their own pages. So a cold number, which after a restart or deploy is every number at once, was read two or more times. Now:
+  - `startBuild` reads the list newest first, a batch at a time: a first batch of 20 (`firstSize`), so the first page of a cold number is quick, then 50 (`pageSize`). A batch is shown only when complete: its notice rows read and its linked IDs looked up.
+  - A page asked for meanwhile (`whileBuilding`) is answered from what the build has read so far, by the same rule as later (`pageOf`). If that is not enough it waits for the build to read further, and asks WAHA nothing itself. However many admins and tabs open a cold number together, it is read once.
+  - While building, a page looks at no more than 200 rows (`scanLimit`), so a stretch of notice-only chats gives a short page with `next` instead of a long wait.
+  - A chat that WAHA returns twice because the order shifted during the read is kept once.
+  - If the build fails, waiting requests get the error (502) and the next request starts a new build. If the number is removed or re-paired (`reset`), they are let go at once.
+  - A full rebuild behind an existing copy (every 3 hours, or after a large change) is not used for answers until it is finished.
 - **Kept current in place**, with no WAHA read:
   - an incoming `message` event moves its chat to the top with the new last message (`observe`);
   - a `message.ack` for a chat's last message updates its ticks;
@@ -634,7 +641,11 @@ For read receipts, the server keeps an in-memory map of message ID to sender and
 - **Full rebuild** every 3 hours (`fullMs`), quietly behind the current copy. Messages that arrive during it are caught by a check right after.
 - **Slim rows** (`slimChat`, `slimMessage`): only what the browser reads is kept and sent: `id`, `name`, `_chat.t`/`_chat.name`, and the last message without WhatsApp's raw record. The raw record (`_data`) can hold a base64 thumbnail and the full message, several KB per chat. Kept from it: type, times, mimetype, filename, reactions, the quote ID, mentions, author fields and the key. Answers are smaller too. `picture` is dropped; no screen used it.
 - **Paged answers from memory** skip what the browser would not show (notice-only and unlisted chats). They look at up to 2,000 rows per page, and `next` is still a position in the list. The whole-list answer (the contact popups) is unchanged and includes those rows, for its counts.
-- **Linked IDs:** a linked ID WAHA cannot resolve is not asked again for 10 minutes (`lidMisses`), so opening a contact popup does not ask for each one every time.
+- **Linked IDs (7 December 2026): looked up by the build and the checks, never by a request.** Before, every answer with `?phones=1` waited for its own unresolved lookups, one WAHA call each, the first page included.
+  - `resolveLids` runs on each build batch and on the rows a check reads (new chats, and the top of the list). `phonesOf` gives a request what is already known.
+  - A linked ID WAHA cannot resolve is not asked again for 10 minutes (`lidMisses`). After that it is asked again only by a check that reads its chat (the newest chats, at most once a minute) or by the 3-hourly rebuild. Until then the chat stays known only by its linked ID.
+  - A lookup under way is shared (`lidAsking`). One still running when the number changes is not kept for the new phone.
+  - The cache holds 10,000 phones, as many as a number's chats (it was 5,000, so a large number could push its own out).
 - **Memory:** one slim row is a few hundred bytes. A number is capped at 10,000 chats, and the notice-row cache at 10,000 chats.
 - **Number isolation** is unchanged: the copy belongs to the paired phone (`own(account)`). A removed number's copy is dropped (`reset`, via `app.forget`), and its router with it.
 - **The hub** keeps WAHA's socket open 15 s after the last stream leaves (`lingerMs`), so a reload by the only admin online never closes it: no event is missed and no check is needed. `app.shutdown` (a removed number) closes it at once (`close()`).
@@ -644,20 +655,20 @@ For read receipts, the server keeps an in-memory map of message ID to sender and
 - **Reloads, live messages and sends:** 3 reloads, a live message and a send cost 0 reads. Before, every request after a message read WAHA again.
 - **Messages with no live event:** a message sent from the phone appeared after the next one-minute check (2 reads). One written while the WAHA socket was down showed in the open page without a reload about 2 s after the socket came back.
 
-The sections below describe the routes and the page reading, which still apply before the copy is built.
+The sections below describe the routes. Where they describe pages read straight from WAHA before the copy exists, read "from the build" (see "The build is the only reader" above).
 
 `src/chat-list.js`, served per inbox as `GET /api/chat-list` (and `/api/inboxes/:name/api/chat-list`), admin roles only. The browser used to build the chat list itself: the overview 50 rows at a time, then one request per chat whose newest row is a system notice, then one per linked ID. On a number with about 230 chats that was over 100 requests and about 11 s. The backend now makes the same calls next to WAHA, up to 6 at a time, and answers once:
 - `chats`: WAHA's `chats/overview` rows, unchanged (up to 10,000).
 - `recent`: for each chat whose newest row is a system notice (`isSystemRow`, the same list as the browser's `waha-history.js`), its newest 10 rows, without media. A chat missing here could not be read, and the browser keeps it.
-- `phones` (only with `?phones=1`): linked-ID digits → phone digits for direct chats known only by `@lid`. These are cached in memory, up to 5,000.
+- `phones` (only with `?phones=1`): linked-ID digits → phone digits for direct chats known only by `@lid`: those already looked up by the build or a check (cached in memory, up to 10,000).
 
 **Caching** (since 5 December 2026: see the shared copy above). Concurrent requests share one build. `?stale=1` (the contact popups, which only need who the contacts are) never waits for a check.
 
 **Paged mode (4 December 2026), used by the chat tab.** With `?limit=N` (1–50) and `?offset=M` (0–10,000; 400 otherwise), the route answers one page, newest first: `{chats, recent, next, phones?}`. The whole-list form above stays for the Assign Contacts popup.
 - **Why.** In a demo, four newly paired numbers with long histories took a long time to show their chat list. Nothing appeared until the whole list was built: every overview page in turn, then one message read per notice-only chat. On a mock number with 1,500 chats and 150 ms per WAHA call, that was 19.5 s. The first page now takes 0.9 s, and each further page 0.4–0.7 s.
-- **Pages never come up short.** `readPage` reads overview rows `limit` at a time until it has `limit` chats the browser will show (`shown()`, the same rule as `waha-history.js`). Notice-only and unlisted chats ride along but do not count. `offset` and `next` are positions in WAHA's overview, not counts of shown chats. `next` is null at the end. One request reads at most 200 overview rows (`scanLimit`); a stretch of notice-only chats then returns a short page with `next`, and the browser asks on.
+- **Pages never come up short.** A page holds `limit` chats the browser will show (`shown()`, the same rule as `waha-history.js`); notice-only and unlisted chats are skipped and not sent (`pageOf`; since 7 December 2026 also while the copy is being built). `offset` and `next` are positions in the list, not counts of shown chats. `next` is null at the end. While the copy is being built one request looks at no more than 200 rows (`scanLimit`); a stretch of notice-only chats then returns a short page with `next`, and the browser asks on.
 - **Notice checks are remembered** (`noticeRows`, up to 10,000 chats) while a chat's latest row keeps the same ID, because no message has arrived since. The whole-list build uses the same cache. Before this, every rebuild read every such chat again (238 of 255 on TEST_BULK).
-- **Sharing.** Before the copy exists, a page (`offset:limit`) is shared by concurrent requests and reused for `ttlMs` (15 s) until a message arrives; after, pages come from the copy. `phones` resolves only the page's own linked IDs.
+- **Sharing.** Every page comes from the one build or the finished copy, so concurrent requests never read WAHA separately. `phones` carries the known phones of the page's own linked IDs.
 - **Number isolation.** As for the whole list: the page belongs to the paired phone. `own(account)` drops every page, notice answer and linked-ID phone when the phone changes, and the route still answers 409 if the number was re-paired mid-read.
 - **Paging shifts.** WAHA's order changes as messages arrive. A chat that jumps to the top can appear twice across pages (the browser keys chats by ID, so this is harmless). A chat deleted before the cursor can be skipped until the next reload.
 
@@ -674,7 +685,7 @@ Signed-in users can create shared WhatsApp Business labels through `POST /api/bu
 | Endpoint | Contract |
 | --- | --- |
 | `GET /api/health` | Public liveness check returning `{"ok":true}`. WAHA readiness is untested by this route. |
-| `GET /api/contacts/profile-picture?contactId=...` | Authenticated contact photo lookup using the configured WAHA session. Accepts international digits (optional leading +) or direct chat IDs ending in @c.us, @s.whatsapp.net or @lid. Returns JSON with a temporary HTTPS `profilePictureURL` or null. Invalid IDs return 400 and upstream errors return 502. |
+| `GET /api/contacts/profile-picture?contactId=...` | Authenticated contact photo lookup using the configured WAHA session. Accepts international digits (optional leading +) or direct chat IDs ending in @c.us, @s.whatsapp.net or @lid. Returns JSON with a temporary HTTPS `profilePictureURL` or null. Invalid IDs return 400 and upstream errors return 502. Answers are remembered per contact for 5 minutes (see "Contact photos remembered" under [Load on WAHA and the database](#load-on-waha-and-the-database)). |
 | `POST /api/auth/login` | Accepts a JSON object with a `credentials` string containing Base64-encoded JSON with string `username` and `password`. Each IP has separate limits for the configured super user and for all other login attempts, ten failed attempts per 15 minutes each, plus 30 failed attempts per 15 minutes per account from any address. Success sets access and refresh cookies. **Signing in takes over:** correct credentials from another browser or device end the account's existing session (its tabs are told `signed_in_elsewhere`) and start a new one. A browser already signed in as a *different* account gets 409 "Log out of the current account before switching users." |
 | `POST /api/auth/refresh`, `POST /api/auth/logout` | Refresh checks the signed cookie and its in-memory token ID, then replaces both tokens. The previous refresh token stays valid for 30 seconds, so a retry after a lost response still works. Reusing an older, rotated token ends the session (theft protection). A refresh token whose session this process ended by a sign-in elsewhere gets 401 with `reason:"signed_in_elsewhere"` and `takenOverBy:{at,ip,browser}` (when, the client IP and a coarse browser such as "Chrome on Android"), which the sign-in page shows so the owner can tell whether it was them. Takeovers are remembered by the ended session ID for seven days, in memory. Any other dead token (logged out, idle, revoked, or minted by another backend that shares the host and secrets, such as a second local instance on `localhost`) is just expired. When the live stream or team chat reports `signed_in_elsewhere`, the browser confirms with a refresh first: a tab of the same browser that has since signed in again keeps its session. Logout from the owning session revokes its access and refresh tokens, closes its live streams, and clears both cookies. |
 | `POST /api/auth/password` | Changes the signed-in user's own password; see [Accounts](#accounts). |
@@ -744,6 +755,12 @@ Changes from 28 November 2026 that cut repeated work without changing what users
 - **Availability probe** (PERF-04). `/api/inbox-availability` accepts a phone answer at most 5 s old (`maxAgeMs` in `src/session-phones.js`), shared by every tab, so WAHA gets one session lookup per number per 5 s instead of one per tab, and a re-paired number is still noticed on about the next probe. A session-status event clears it at once.
 - **Session list cached for 5 s** (`directory()` in `src/numbers.js`), with concurrent callers sharing one WAHA call. The Add Number dashboard asks fresh, and its pairing actions and session-status events clear the cache.
 - **`/api/session-identity` cached for 30 s** per inbox, cleared on session-status events.
+- **Contact photos remembered for 5 minutes** (7 December 2026, `src/profile-photos.js`, one per inbox). Every avatar row that scrolls into view asks `/api/contacts/profile-picture`, and a browser asks again every 2 minutes while the row stays on screen. Each of those was one WAHA call, per admin and per tab; scrolling the Assign Contacts popup on a large number made one per row.
+  - WAHA is now asked once per contact per 5 minutes, whoever asks. Requests arriving together share one lookup. "No photo" is remembered like a photo. A failed lookup (502) is not remembered.
+  - At most 5,000 contacts per number, oldest answer dropped first. Only the photo's address is kept, in memory.
+  - **Number isolation:** the answers belong to the phone the session is paired to (`access.identity`, at most 5 s old). Another phone on the session name, a `session.status` event or a removed number (`app.forget`) drops them all, and a lookup still running for the old phone is not kept. A number that is not paired is asked directly and nothing is kept.
+  - A regular user is still checked by the number gate before the route, for every request.
+  - **Trade-off:** a contact's new or removed photo shows up to 5 minutes late.
 
 See also [Load test (1000 people at once)](#load-test-1000-people-at-once) (2 December 2026).
 
@@ -784,6 +801,17 @@ At the final peak, every action's p95 was under 100 ms, except the admin chat li
 - **Limits of the test:** it ran on the development computer (16 cores) with a mock WAHA at 40 ms per answer. The real WAHA (one browser per number) and the VPS will set their own limits, so a check on the server itself is still worth doing once these changes are deployed. The first run's admin chat list also served 10,000 chats per number from the mock; later runs served each number's own customers.
 
 ## Verification and coverage
+
+**7 December 2026, later: contact photos remembered.** `npm test` passed all 123 tests, including the new `tests/profile-photos.test.js` (5 tests): one lookup shared by requests arriving together and reused for 5 minutes, "no photo" remembered, a failure not remembered, nothing kept across phones or after a reset, a late answer for the old phone dropped, and the size cap. The route's existing checks in `tests/single-session.test.js` and `tests/realm-chat-isolation.test.js` pass unchanged. Mock WAHA only; not checked against the live server.
+
+**7 December 2026, the build as the only reader, and linked IDs looked up by the build.** `npm test` passed all 118 tests. `tests/chat-list.test.js` now has 22 tests. New or rewritten:
+- three requests for a cold number share one first batch, a page past what was read waits and asks WAHA nothing, and the whole list costs one pass;
+- the `limit` and `scanLimit` rules while building;
+- a chat WAHA returns twice is kept once;
+- waiting requests are told when the build fails or the number is reset;
+- linked IDs: looked up by the build, never by a request, retried by a check only after 10 minutes, a new chat's looked up by the check that finds it, and a late answer for the old phone not kept.
+
+Checked with the unit tests and the full suite against the mock WAHA only. Not timed on a throwaway stack, and nothing was checked in a browser, against the live server or a real WAHA.
 
 **5 December 2026, shared chat list.** `npm test` passed all 114 tests:
 - `tests/chat-list.test.js`, rewritten (18 tests): built once, then every page from memory; in-place updates for messages, receipts and sends; one check for a new chat; checks that stop at an unchanged page; blind requests wait for a check; the first request after a reconnect gets what was missed; deleted chats dropped; an empty answer ignored; rebuilds for large change and every few hours; a live message not undone by a check; paging from memory; accounts never crossed; linked-ID misses not asked again; failures.
