@@ -59,19 +59,48 @@ test('a label that cannot be read is marked, and the others still show',async()=
   assert.deepEqual(labels.map(l=>[l.id,l.failed,l.members.length]),[['1',true,0],['2',false,1]]);
 });
 
-test('a copy read for one phone is never answered for another, and reset forgets linked IDs',async()=>{
+test('a copy read for one phone is never answered for another, and linked IDs are forgotten with the phone',async()=>{
   const chats={1:[{id:'555@lid'}]};const looked=[];
   const source=waha([{id:'1',name:'Hot'}],chats);
   const board=labelBoard({read:source.read,lidPhone:async lid=>{looked.push(lid);return '923001';}});
+  const labelReads=()=>source.asked.filter(path=>path.startsWith('/labels')).length;
   await board.get('111');
-  await board.get('222');
-  assert.equal(source.asked.length,4);
-  assert.equal(looked.length,1);
+  assert.deepEqual([labelReads(),looked.length],[2,1]);
+  // A status event (stale) reads the labels again but keeps what is known about linked IDs.
+  board.stale();
+  assert.deepEqual((await board.get('111')).labels[0].members,[{phone:'923001'}]);
+  assert.deepEqual([labelReads(),looked.length],[4,1]);
   assert.deepEqual([board.idsOf('923001'),board.idsOf('923002')],[['555@lid'],[]]);
+  // Another phone on the session: read again, and nothing learnt for the old one is kept.
+  await board.get('222');
+  assert.deepEqual([labelReads(),looked.length],[6,2]);
   board.reset();
   assert.deepEqual(board.idsOf('923001'),[]);
   await board.get('222');
-  assert.equal(looked.length,2);
+  assert.equal(looked.length,3);
+});
+
+test('linked IDs are resolved from the whole WAHA list before any is asked one by one',async()=>{
+  const looked=[],asked=[];
+  const known=[{lid:'555@lid',pn:'923001234501@c.us'},{lid:'556:2@lid',pn:'923001234502@s.whatsapp.net'},{lid:'999@lid',pn:'923009999999@c.us'},{lid:'557@lid',pn:null}];
+  const read=async path=>{
+    asked.push(path);
+    if(path==='/labels')return [{id:'1',name:'Hot'}];
+    if(path.startsWith('/lids?'))return known;
+    return [{id:'555@lid'},{id:'556@lid'},{id:'557@lid'},{id:'923001234501@c.us'}];
+  };
+  let clock=0;
+  const board=labelBoard({read,now:()=>clock,lidPhone:async lid=>{looked.push(lid);return null;}});
+  const {labels}=await board.get('111');
+  // 555 is the same customer as the phone chat; 556 came from the list; only 557 was asked for.
+  assert.deepEqual(labels[0].members,[{phone:'923001234501'},{phone:'923001234502'},{lid:'557'}]);
+  assert.deepEqual(looked,['557']);
+  assert.deepEqual(board.idsOf('923009999999'),[]);          // not on this board: not kept
+  // The list is not read again within a minute, and a WAHA without it changes nothing.
+  clock=31000;await board.get('111');
+  assert.equal(asked.filter(path=>path.startsWith('/lids?')).length,1);
+  const plain=labelBoard({read:async path=>{if(path.startsWith('/lids?'))throw Error('404');return path==='/labels'?[{id:'1',name:'Hot'}]:[{id:'555@lid'}];},lidPhone:async()=>'923001234509'});
+  assert.deepEqual((await plain.get('111')).labels[0].members,[{phone:'923001234509'}]);
 });
 
 test('members are bounded, with the full count kept',async()=>{

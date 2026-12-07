@@ -1900,7 +1900,7 @@ async function createInboxRouter(SESSION){
       if(event?.session===SESSION && event.event==='session.status'){
         // The chat list is checked again before it is trusted; a different phone
         // on this session is noticed by its account check and starts from nothing.
-        phones.invalidate(SESSION);identityAnswer=null;directory.invalidate?.();chats.recheck();photos.reset();board.reset();
+        phones.invalidate(SESSION);identityAnswer=null;directory.invalidate?.();chats.recheck();photos.reset();board.stale();
       }
       // Messages and receipts update the shared chat list in place (chat-list.js).
       if(event?.session===SESSION && (event.event==='message' || event.event==='message.ack'))chats.observe(event);

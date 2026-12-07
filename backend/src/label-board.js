@@ -11,7 +11,13 @@ import {isBusinessLabel} from './business-labels.js';
 //   both IDs is one member. Linked IDs are answered from what the chat list
 //   already knows (`knownPhone`, no request); the rest are looked up here, at most
 //   `maxLookups` per read, and remembered: a linked ID's phone never changes. One
-//   WAHA cannot resolve is not asked again for 10 minutes.
+//   WAHA cannot resolve is not asked again for 10 minutes. Before asking one by
+//   one, WAHA's whole list of known linked IDs is read (`/lids`, pages of
+//   `LID_PAGE`, at most once a minute), so a label of thousands is resolved in a
+//   few requests instead of thousands.
+// - What is known about linked IDs survives stale() and WAHA's status events (they
+//   come often, and once wiped every card fell back to "WhatsApp ID"). It is
+//   forgotten only when the session is paired to another phone, or on reset().
 // - Bounded: `maxLabels` labels, `maxMembers` members of each; `total` is how
 //   many direct chats carry the label in all.
 // - Never shared across phones: the copy belongs to the phone the session was
@@ -20,15 +26,17 @@ import {isBusinessLabel} from './business-labels.js';
 // - stale(): a label or its members were changed through Whatix; the next
 //   request reads again.
 const DIRECT=/^(\d{1,20})@(c\.us|s\.whatsapp\.net|lid)$/;
-const LID_CACHE=5000,LID_MISS_MS=10*60*1000;
+const LID_CACHE=20000,LID_MISS_MS=10*60*1000,LID_PAGE=1000,LID_PAGES=10,LID_LIST_MS=60000;
+const phoneDigits=value=>/^([1-9]\d{5,14})(?::\d+)?@(?:c\.us|s\.whatsapp\.net)$/.exec(typeof value==='string'?value:'')?.[1];
+const lidDigits=value=>/^(\d{1,20})(?::\d+)?@lid$/.exec(typeof value==='string'?value:'')?.[1];
 const jidOf=row=>{
   const id=typeof row==='string'?row:row?.id??row?.jid??row?.JID;
   return typeof id==='string'?id:id?._serialized??(id?.user && id.server?id.user+'@'+id.server:null);
 };
 
 export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,ttlMs=30000,now=Date.now,workers=4,
-  maxLabels=60,maxMembers=3000,maxLookups=150}){
-  let copy=null,building=null,gen=0;
+  maxLabels=60,maxMembers=3000,maxLookups=300}){
+  let copy=null,building=null,gen=0,listed=-Infinity,last=null;
   const lids=new Map(),misses=new Map();
   async function each(items,work){
     const queue=[...items];
@@ -37,6 +45,27 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,ttlM
     }));
   }
   const phoneOf=lid=>lids.get(lid) || knownPhone(lid) || null;
+  const learn=(lid,phone)=>{
+    if(lids.size>=LID_CACHE && !lids.has(lid))lids.delete(lids.keys().next().value);
+    misses.delete(lid);lids.set(lid,String(phone));
+  };
+  // Every linked ID WAHA already knows the phone of. A WAHA without this list,
+  // or a failed page, just leaves the rest to the one-by-one lookups.
+  async function readKnown(started,wanted){
+    if(now()-listed<LID_LIST_MS)return;
+    listed=now();
+    try{
+      for(let page=0;page<LID_PAGES;page++){
+        const rows=await read('/lids?limit='+LID_PAGE+'&offset='+page*LID_PAGE);
+        if(started!==gen || !Array.isArray(rows))return;
+        for(const row of rows){
+          const lid=lidDigits(row?.lid),phone=phoneDigits(row?.pn);
+          if(lid && phone && wanted.has(lid))learn(lid,phone);
+        }
+        if(rows.length<LID_PAGE)return;
+      }
+    }catch{/* one by one below */}
+  }
   async function build(account){
     const started=gen;
     const rows=await read('/labels');
@@ -58,14 +87,16 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,ttlM
       const missed=misses.get(digits);
       if(missed===undefined || now()-missed>=LID_MISS_MS)unknown.add(digits);
     }
+    if(unknown.size){
+      await readKnown(started,unknown);
+      for(const lid of [...unknown])if(lids.has(lid))unknown.delete(lid);
+    }
     await each([...unknown].slice(0,maxLookups),async lid=>{
       let phone=null;
       try{phone=await lidPhone(lid);}catch{/* asked again on a later read */}
       if(started!==gen)return;
-      const target=phone?lids:misses;
-      if(target.size>=LID_CACHE)target.delete(target.keys().next().value);
-      if(phone){misses.delete(lid);lids.set(lid,String(phone));}
-      else misses.set(lid,now());
+      if(phone)learn(lid,phone);
+      else{if(misses.size>=LID_CACHE)misses.delete(misses.keys().next().value);misses.set(lid,now());}
     });
     if(started!==gen)throw Error('The WhatsApp number changed while its labels were read');
     return {account,at:now(),labels:labels.map(({ids,...label})=>{
@@ -79,7 +110,11 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,ttlM
       return {...label,total:members.length,members:members.slice(0,maxMembers)};
     })};
   }
+  const forget=()=>{gen++;copy=null;building=null;lids.clear();misses.clear();listed=-Infinity;};
   function get(account){
+    // Paired to another phone since the last read: nothing learnt for the old one is kept.
+    if(last!==null && last!==account)forget();
+    last=account;
     if(copy && copy.account===account && now()-copy.at<ttlMs)return Promise.resolve(copy);
     if(building && building.account===account)return building.promise;
     const mine={account};
@@ -96,7 +131,7 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,ttlM
     // of them, so taking a label off a customer must look there too (business-labels.js).
     idsOf(phone){const ids=[];for(const [lid,known] of lids)if(known===String(phone))ids.push(lid+'@lid');return ids.slice(0,3);},
     stale(){copy=null;building=null;},
-    reset(){gen++;copy=null;building=null;lids.clear();misses.clear();}};
+    reset(){forget();last=null;}};
 }
 
 // What one person may see of the copy. `access` is a regular user's campaign
