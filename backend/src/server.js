@@ -8,7 +8,7 @@ import { chatList } from './chat-list.js';
 import { profilePhotos } from './profile-photos.js';
 import { assignmentNotices } from './assignment-notices.js';
 import { contactAliases } from './contact-aliases.js';
-import { intakeRequirements, requirementStore, requirementRange, senderPhone, linkedPhone, receivedDate } from './offline-requirements.js';
+import { intakeRequirements, requirementStore, requirementRange, senderPhone, linkedPhone, peerPhone, receivedDate } from './offline-requirements.js';
 import 'dotenv/config';
 import { dirname, join, resolve } from 'node:path';
 import { sentMessages, validMessageId } from './sent-messages.js';
@@ -1725,6 +1725,43 @@ async function createInboxRouter(SESSION){
     const phone=req.params.phone;
     if(!/^[1-9]\d{5,19}$/.test(phone))return res.status(400).json({error:'Expected a phone number with country code'});
     res.set('Cache-Control','no-store').json({ids:chats.idsFor(phone)});
+  });
+  // Why a card says "WhatsApp ID": what is known about one linked ID, step by step, in
+  // the order the app tries (admin roles, per inbox). Read-only; no message text is
+  // returned, only whether the chat's newest messages carry the customer's phone.
+  const lidChecks=windowLimiter({limit:30,windowMs:60_000});
+  app.get('/api/linked-id/:lid',adminAccess,async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    const lid=req.params.lid;
+    if(!/^\d{5,20}$/.test(lid))return res.status(400).json({error:'Send the digits of a WhatsApp ID.'});
+    if(!lidChecks.take(req.userId))return res.status(429).json({error:'Too many checks. Wait a moment and try again.'});
+    const waha=async path=>{
+      try{
+        const response=await fetch(WAHA+'/api/'+encodeURIComponent(SESSION)+path,{headers:wahaHeaders(),redirect:'error',signal:AbortSignal.timeout(8000)});
+        const body=await response.json().catch(()=>null);
+        return {status:response.status,body};
+      }catch{return {status:0,body:null};}
+    };
+    const digits=value=>/^([1-9]\d{5,14})(?::\d+)?@(?:c\.us|s\.whatsapp\.net)$/.exec(typeof value==='string'?value:'')?.[1]??null;
+    const own=await access.identity({maxAgeMs:60000}).catch(()=>null);
+    const [lookup,count,messages,labels]=await Promise.all([waha('/lids/'+lid),waha('/lids/count'),
+      waha('/chats/'+lid+'%40lid/messages?limit=5&downloadMedia=false'),waha('/labels/chats/'+lid+'%40lid')]);
+    const rows=Array.isArray(messages.body)?messages.body:[];
+    const fromMessages=rows.map(peerPhone).find(phone=>phone && String(phone)!==String(own))??null;
+    const report={lid,
+      saved:await store.phoneOfLid(lid).catch(()=>null),
+      chatList:chats.phoneOfLid(lid),
+      wahaLookup:{status:lookup.status,phone:digits(lookup.body?.pn)},
+      wahaKnownPairings:typeof count.body?.count==='number'?count.body.count:null,
+      chat:{status:messages.status,messagesRead:rows.length,newestAt:rows.map(row=>Number(row?.timestamp)||0).reduce((a,b)=>Math.max(a,b),0)||null,
+        phoneInMessages:fromMessages?String(fromMessages):null},
+      labels:Array.isArray(labels.body)?labels.body.map(label=>String(label?.name??label?.id)).slice(0,20):null};
+    report.phone=report.saved || report.chatList || report.wahaLookup.phone || report.chat.phoneInMessages || null;
+    report.reason=report.phone?'The number is known.'
+      :lookup.status===0?'WAHA could not be reached.'
+      :!rows.length?'WhatsApp has no number for this ID, and the chat under it holds no messages to read one from (a labelled chat with no conversation, or a second, empty chat of a customer who also has a chat under their number).'
+      :'WhatsApp has no number for this ID, and its newest messages do not carry one (the customer reached this number with their phone hidden).';
+    res.json(report);
   });
   // How Whatix's own copy of this number's messages and contacts is doing (message-store.js).
   app.get('/api/message-store',adminAccess,async(_req,res)=>{
