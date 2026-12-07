@@ -43,6 +43,9 @@
 .crm-card.wide .crm-bar-row{grid-template-columns:minmax(90px,200px) 1fr 44px}
 .crm-card.wide .crm-bars{max-height:420px}
 .crm-card-empty{margin:0;font-size:13.5px;color:#52675e}
+.crm-card-note{margin:12px 0 0;font-size:12.5px;color:#6a7f75}
+/* The ring's legend lists the board's labels: long names are cut, many labels scroll. */
+.crm-legend{max-height:236px;overflow-y:auto;align-content:start}.crm-legend li>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .crm-table th .crm-dot{display:inline-block;margin-right:4px}
 .crm-table-wrap{overflow-x:auto}
 .crm-table{width:100%;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}

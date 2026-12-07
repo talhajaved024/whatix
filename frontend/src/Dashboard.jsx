@@ -12,11 +12,12 @@ import './crm.css';
 // labels of one number, so for a chosen number (or the only one) this shows:
 // - tiles: customers carrying a label, how many of them someone handles, how many
 //   nobody does (admins), how many carry several labels, and clients with no label;
-// - "Customers in each label": one bar per label, largest first, split by how far
-//   the client has got (New, Interested, Closed, Waste) and, for admins, a grey
-//   part for customers nobody handles yet. A customer with several labels counts
-//   under each, as on the board;
-// - clients by stage, clients per user (admins), and a table with every figure.
+// - "Customers in each label": one bar per label, largest first, in the label's
+//   own colour, with a grey part for customers nobody handles yet (admins). A
+//   customer with several labels counts under each, as on the board;
+// - customers by label (ring) and clients per user split by label (admins): the
+//   legends are the board's columns, not the four stages;
+// - tables with every figure (the stage counts live there).
 // It reads the same two answers as the board (the label board of the number and
 // the clients list), so opening one after the other costs nothing new, and counts
 // in the browser. With "All numbers" of several chosen there are no labels to
@@ -24,34 +25,39 @@ import './crm.css';
 // A regular user sees their own clients; an admin everyone's in their realm, and
 // can narrow to one user (themselves included), campaign or project.
 const POLL=30000;
-// Part-to-whole of the four stages. Segments are arcs of one ring with a small
-// gap between them; hovering (or focusing) a stage shows its figure in the middle.
-function Donut({totals,active,onActive}){
-  const R=54,C=2*Math.PI*R,GAP=totals.total&&STAGES.filter(s=>totals[s.key]).length>1?3:0;
+// Part-to-whole ring. parts: {key,label,color,value} in order (the board's labels,
+// or the four stages when no number is chosen); centre: {value,label} shown at rest.
+// Segments are arcs with a small gap; hovering one shows its figure in the middle.
+function Donut({parts,centre,title,active,onActive}){
+  const sum=parts.reduce((n,part)=>n+part.value,0);
+  const R=54,C=2*Math.PI*R,GAP=parts.filter(part=>part.value).length>1?3:0;
   let offset=0;
-  const shown=active?STAGES.find(s=>s.key===active):null;
+  const shown=active?parts.find(part=>part.key===active):null;
   return <div className="crm-donut">
-    <svg viewBox="0 0 140 140" role="img" aria-label={'Clients by stage: '+STAGES.map(s=>totals[s.key]+' '+s.label).join(', ')}>
+    <svg viewBox="0 0 140 140" role="img" aria-label={title+': '+parts.map(part=>part.value+' '+part.label).join(', ')}>
       <circle cx="70" cy="70" r={R} fill="none" stroke="#e3ebe5" strokeWidth="16"/>
-      {totals.total>0&&STAGES.map(stage=>{
-        const length=totals[stage.key]/totals.total*C,start=offset;offset+=length;
+      {sum>0&&parts.map(part=>{
+        const length=part.value/sum*C,start=offset;offset+=length;
         if(!length)return null;
-        return <circle key={stage.key} cx="70" cy="70" r={R} fill="none" stroke={stage.color} strokeWidth={active===stage.key?20:16}
-          strokeDasharray={Math.max(0,length-GAP)+' '+(C-Math.max(0,length-GAP))} strokeDashoffset={-start} transform="rotate(-90 70 70)"
-          opacity={active&&active!==stage.key?.35:1} onMouseEnter={()=>onActive(stage.key)} onMouseLeave={()=>onActive(null)}/>;
+        const arc=Math.max(Math.min(length,1.5),length-GAP);
+        return <circle key={part.key} cx="70" cy="70" r={R} fill="none" stroke={part.color} strokeWidth={active===part.key?20:16}
+          strokeDasharray={arc+' '+(C-arc)} strokeDashoffset={-start} transform="rotate(-90 70 70)"
+          opacity={active&&active!==part.key?.35:1} onMouseEnter={()=>onActive(part.key)} onMouseLeave={()=>onActive(null)}/>;
       })}
     </svg>
     <div className="crm-donut-centre" aria-hidden="true">
-      <strong>{shown?totals[shown.key]:totals.total}</strong>
-      <span>{shown?shown.label+' · '+percent(totals[shown.key],totals.total)+'%':'Total clients'}</span>
+      <strong>{shown?shown.value:centre.value}</strong>
+      <span>{shown?shown.label+' · '+percent(shown.value,sum)+'%':centre.label}</span>
     </div>
   </div>;
 }
 // One stacked bar per row (a label, a user or a WhatsApp number), on one shared
 // scale. parts: the segments in order ({key,label,color}); a row holds a count per
-// part key, a total, a name and optionally the colour of its dot (a label's own).
+// part key, a total, a name and optionally the colour of its dot (a label's own),
+// which a part without a colour takes. A client with several labels is in several
+// parts, so the scale is the longest bar, not the largest total.
 function Bars({rows,parts=STAGES,active,onActive}){
-  const max=Math.max(1,...rows.map(row=>row.total));
+  const max=Math.max(1,...rows.map(row=>Math.max(row.total,parts.reduce((n,part)=>n+(row[part.key]||0),0))));
   const [tip,setTip]=useState(null);
   const box=useRef(null);
   const show=(event,row,part)=>{
@@ -64,7 +70,7 @@ function Bars({rows,parts=STAGES,active,onActive}){
     {rows.map(row=><div className="crm-bar-row" key={row.key}>
       <span className="crm-bar-name" title={row.name}>{row.dot&&<i className="crm-dot" style={{background:row.dot}}/>}{row.name}</span>
       <span className="crm-bar-track">
-        {parts.map(part=>row[part.key]>0&&<span key={part.key} className="crm-bar-part" style={{width:row[part.key]/max*100+'%',background:part.color,opacity:active&&active!==part.key?.35:1}}
+        {parts.map(part=>row[part.key]>0&&<span key={part.key} className="crm-bar-part" style={{width:row[part.key]/max*100+'%',background:part.color||row.dot,opacity:active&&active!==part.key?.35:1}}
           onMouseMove={event=>show(event,row,part)}/>)}
       </span>
       <span className="crm-bar-total">{row.total}</span>
@@ -74,7 +80,9 @@ function Bars({rows,parts=STAGES,active,onActive}){
 }
 // Nobody handles the customer yet: a neutral grey, not one of the stage colours.
 const OPEN={key:'open',label:'Not assigned',color:'#a9b6af'};
-const blank=()=>({total:0,new:0,interested:0,closed:0,waste:0,open:0});
+// A client carrying none of the number's labels: the board's "No label" column.
+const NONE={key:'none',label:'No label',color:'#9aa9a1'};
+const blank=()=>({total:0,new:0,interested:0,closed:0,waste:0,open:0,none:0});
 export default function Dashboard({id,labelledBy,admin}){
   const [user,setUser]=useState('');
   // Admins: narrow the figures to the clients filed under one campaign code.
@@ -123,10 +131,22 @@ export default function Dashboard({id,labelledBy,admin}){
     const activity=new Map(Object.entries(board.data?.clientActivity??{}));
     for(const label of board.data?.labels??[])for(const member of label.members)if(member.phone && member.at)activity.set(member.phone,member.at);
     const active=id=>{const at=activity.get(id);return !!at && inRange(at*1000,bounds);};
+    // phone -> the labels the customer carries on this number ('label:<id>' keys).
+    const tagged=new Map();
+    if(target && board.data)for(const label of board.data.labels)for(const member of label.members){
+      if(!member.phone || (bounds && !(member.at && inRange(member.at*1000,bounds))))continue;
+      if(!tagged.has(member.phone))tagged.set(member.phone,[]);
+      tagged.get(member.phone).push('label:'+label.id);
+    }
     for(const row of data.clients){
       if(bounds && !active(String(row.phoneNumber)))continue;
       const stage=STAGES.some(s=>s.key===row.stage)?row.stage:'new';
-      const add=(map,key,make)=>{if(!map.has(key))map.set(key,{...blank(),...make()});const item=map.get(key);item.total++;item[stage]++;};
+      const tags=row.session===target?tagged.get(String(row.phoneNumber)):null;
+      const add=(map,key,make)=>{
+        if(!map.has(key))map.set(key,{...blank(),...make()});
+        const item=map.get(key);item.total++;item[stage]++;
+        if(tags)for(const tag of tags)item[tag]=(item[tag]||0)+1;else item.none++;
+      };
       totals.total++;totals[stage]++;
       add(byUser,row.userId,()=>({key:row.userId,name:row.name||row.username,username:row.username}));
       add(byNumber,row.session,()=>({key:row.session,name:row.campaignPhone?'+'+row.campaignPhone:row.session}));
@@ -163,7 +183,15 @@ export default function Dashboard({id,labelledBy,admin}){
   const rows=perUser?figures?.byUser:figures?.byNumber;
   const chosen=data?.users?.find(u=>String(u.id)===user);
   const showOpen=admin&&!narrowed;
-  const parts=showOpen?[...STAGES,OPEN]:STAGES;
+  // The legends follow the board's columns: the number's labels, then "No label".
+  // Without a number chosen (or its labels unread) there are none: the stages show.
+  const byLabel=useMemo(()=>labels?[...labels.filter(row=>row.total>0).map(row=>({key:'label:'+row.key,label:row.name,color:row.dot,value:row.total})),
+    ...(summary.loose?[{...NONE,value:summary.loose}]:[])]:null,[labels,summary]);
+  const ring=byLabel??STAGES.map(stage=>({...stage,value:totals?.[stage.key]??0}));
+  const ringSum=ring.reduce((n,part)=>n+part.value,0);
+  const rowParts=byLabel?[...byLabel.filter(part=>part.key!==NONE.key),NONE]:STAGES;
+  const held={key:'assigned',label:admin?'Assigned to a user':'Your clients'};
+  const parts=showOpen?[held,OPEN]:[held];
   const who=admin?(user?'this user':'a user'):'you';
   return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel">
     <header className="admin-head">
@@ -213,22 +241,24 @@ export default function Dashboard({id,labelledBy,admin}){
           :!summary.customers?<p className="crm-card-empty">{narrowed?'No client matching these filters carries a label.':admin?'No customer carries a label yet. Add chats to a label in the Chat tab or on the CRM Board.':'None of your clients carries a label yet.'}</p>
           :<>
             <Bars rows={labels} parts={parts} active={active} onActive={setActive}/>
-            <ul className="crm-key">{parts.map(part=><li key={part.key}><i className="crm-dot" style={{background:part.color}}/>{part.label}</li>)}
+            <ul className="crm-key">{showOpen&&<><li><i className="crm-dot" style={{background:(labels.find(row=>row.assigned>0)||labels[0]).dot}}/>{held.label} (in the label’s colour)</li>
+              <li><i className="crm-dot" style={{background:OPEN.color}}/>{OPEN.label}</li></>}
               <li className="crm-key-note">A customer with several labels is counted under each.</li></ul>
           </>}
         </article>}
-        {totals.total>0&&<article className="crm-card">
-          <h2>Clients by stage{target?' on '+number.targetLabel:''}</h2>
+        {ringSum>0&&<article className="crm-card">
+          <h2>{byLabel?'Customers by label on '+number.targetLabel:'Clients by stage'}</h2>
           <div className="crm-stage-chart">
-            <Donut totals={totals} active={active} onActive={setActive}/>
-            <ul className="crm-legend">{STAGES.map(stage=><li key={stage.key} className={active===stage.key?'on':undefined} onMouseEnter={()=>setActive(stage.key)} onMouseLeave={()=>setActive(null)}>
-              <i className="crm-dot" style={{background:stage.color}}/><span>{stage.label}</span><strong>{totals[stage.key]}</strong><em>{percent(totals[stage.key],totals.total)}%</em></li>)}</ul>
+            <Donut parts={ring} title={byLabel?'Customers by label':'Clients by stage'} centre={byLabel?{value:summary.customers+summary.loose,label:'Customers'}:{value:totals.total,label:'Total clients'}} active={active} onActive={setActive}/>
+            <ul className="crm-legend">{ring.map(part=><li key={part.key} className={active===part.key?'on':undefined} onMouseEnter={()=>setActive(part.key)} onMouseLeave={()=>setActive(null)}>
+              <i className="crm-dot" style={{background:part.color}}/><span title={part.label}>{part.label}</span><strong>{part.value}</strong><em>{percent(part.value,ringSum)}%</em></li>)}</ul>
           </div>
+          {byLabel&&summary.several>0&&<p className="crm-card-note">A customer with several labels is counted under each, so the shares are of {ringSum} label places.</p>}
         </article>}
         {totals.total>0&&(perUser||!target)&&<article className="crm-card">
           <h2>{perUser?'Clients per user':'Clients per WhatsApp number'}</h2>
-          <Bars rows={rows} active={active} onActive={setActive}/>
-          <ul className="crm-key" aria-hidden="true">{STAGES.map(stage=><li key={stage.key}><i className="crm-dot" style={{background:stage.color}}/>{stage.label}</li>)}</ul>
+          <Bars rows={rows} parts={rowParts} active={active} onActive={setActive}/>
+          <ul className="crm-key" aria-hidden="true">{rowParts.map(part=><li key={part.key}><i className="crm-dot" style={{background:part.color}}/>{part.label}</li>)}</ul>
         </article>}
         {labels&&labels.length>0&&<article className="crm-card wide">
           <h2>Figures per label</h2>
