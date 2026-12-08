@@ -189,8 +189,23 @@ export async function login(username,password){
       if(Number.isFinite(retryAt.getTime()))throw new Error('Too many failed login attempts. Try again at '+retryAt.toLocaleTimeString()+'.');
     }
   }
-  if(!response.ok)throw new Error(await reason(response,response.status===429?'Too many attempts. Try again later.':'Login failed'));
+  if(!response.ok){
+    const body=await response.json().catch(()=>({}));
+    // A realm whose subscription is over: its owner gets a ticket to ask for a renewal from here.
+    throw Object.assign(new Error(body.error||(response.status===429?'Too many attempts. Try again later.':'Login failed')),
+      typeof body.renewalTicket==='string'?{renewalTicket:body.renewalTicket,renewalPlan:body.renewalPlan==='monthly'?'monthly':'demo'}:{});
+  }
   const result=await response.json();remember(result);schedule(result.expiresIn);adopt(result,{force:true,sent});notify(true);return result;
+}
+// The owner of a realm whose subscription is over asks the provider to renew it, from the
+// sign-in screen, with the ticket the refused sign-in gave (server: /api/auth/renewal-request).
+// kind: 'renewal' or 'demo' (subscriptions.js). Its receipt follows with putReceipt to
+// /api/auth/renewal-request/receipt, the ticket in X-Renewal-Ticket (Login.jsx).
+export async function requestRenewalAtSignIn(ticket,note,kind){
+  let response;
+  try{response=await fetch('/api/auth/renewal-request',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,note:note||undefined,kind:kind||undefined})});}
+  catch{throw new Error('Could not reach the server. Check your connection and try again.');}
+  if(!response.ok)throw new Error(await reason(response,'Your request could not be sent (HTTP '+response.status+').'));
 }
 // Success ends this session on the server; sign-in shows why.
 export async function changePassword(currentPassword,newPassword){

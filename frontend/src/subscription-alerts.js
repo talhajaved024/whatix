@@ -3,8 +3,9 @@ import {authorizedFetch} from './auth.js';
 
 // The Super Admin's bell: Outsiders whose demo or subscription ends within 2 days
 // (`due` from the server, NOTICE_DAYS in subscriptions.js) or has already ended, and
-// owners who reached their realm's user limit and asked for more (kind 'users').
-// Each alert is the subscription row with `kind` ('end' or 'users') and its own key.
+// owners who reached their realm's user limit and asked for more (kind 'users'), and
+// owners who asked for a renewal or extension (kind 'renewal').
+// Each alert is the subscription row with `kind` ('end', 'users' or 'renewal') and its own key.
 // Read from GET /api/admin/subscriptions every 5 minutes while the page is visible,
 // when it is shown again, and at once after a change on the Subscriptions tab.
 // Dismissing hides an entry in this browser for that end date: a renewal, an
@@ -29,7 +30,21 @@ export function endsInWords(endsAt,now=Date.now()){
   return days<=0?'today':days===1?'tomorrow':days<7?'on '+new Date(ends).toLocaleDateString([],{weekday:'long'}):'in '+days+' days';
 }
 // A request is dismissed for that request: a new one (after an answer) shows again.
-const keyOf=item=>item.kind==='users'?'users|'+item.id+'|'+item.usersRequest?.at:item.id+'|'+item.endsAt;
+// The owner of an Outsider's realm asks the provider to renew or extend it (while it is
+// ending); note: their optional message; kind: 'renewal' (a paid period) or 'demo' (more
+// demo days), or undefined for what their plan suggests. Answers GET /api/my-subscription's body.
+// Its payment receipt follows with putReceipt (receipts/receipt-image.js) to MY_RECEIPT.
+export const MY_RECEIPT='/api/my-subscription/renewal-request/receipt';
+export const myReceiptPath=id=>'/api/my-subscription/receipts/'+id;
+export async function requestRenewal(note,kind){
+  let response;
+  try{response=await authorizedFetch('/api/my-subscription/renewal-request',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({note:note||undefined,kind:kind||undefined})});}
+  catch{throw new Error('Could not reach the server. Check your connection and try again.');}
+  const body=await response.json().catch(()=>null);
+  if(!response.ok)throw new Error(typeof body?.error==='string'?body.error:'Your request could not be sent (HTTP '+response.status+').');
+  return body;
+}
+const keyOf=item=>item.kind==='users'?'users|'+item.id+'|'+item.usersRequest?.at:item.kind==='renewal'?'renewal|'+item.id+'|'+item.renewalRequest?.at:item.id+'|'+item.endsAt;
 const readDismissed=()=>{try{const list=JSON.parse(localStorage.getItem(DISMISSED)||'[]');return Array.isArray(list)?list:[];}catch{return [];}};
 export function useSubscriptionAlerts(enabled){
   const [items,setItems]=useState([]);
@@ -41,6 +56,7 @@ export function useSubscriptionAlerts(enabled){
       const body=await response.json();
       if(Array.isArray(body?.subscriptions))setItems(body.subscriptions.flatMap(item=>[
         ...(item.due || item.status==='expired'?[{...item,kind:'end'}]:[]),
+        ...(item.renewalRequest?[{...item,kind:'renewal'}]:[]),
         ...(item.usersRequest?[{...item,kind:'users'}]:[])]));
     }catch{ /* keep what is shown; the next read tries again */ }
   },[]);

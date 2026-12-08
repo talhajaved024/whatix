@@ -8,7 +8,11 @@ This Node.js service connects a browser frontend to WhatsApp through WAHA (Whats
 
 ## Running and configuring the service
 
-From the backend directory, use Node.js 20.17 or newer (CI uses 22), install locked dependencies with `npm ci`, and start the service with `npm start`. For development, `npm run dev` restarts Node on source changes. Both commands run `src/server.js`, which defines the HTTP server. Account storage is in `src/accounts.js`, number assignments in `src/campaigns.js` and `src/campaign-access.js`, and number management in `src/numbers.js`. `package.json` declares the commands and dependencies, and `package-lock.json` pins the dependency tree. `.github/workflows/ci.yml` runs `npm ci`, `npm test` and `npm audit --omit=dev --audit-level=high` on every push to `main` and every pull request. **Dependency overrides** in `package.json`: `exceljs` → `uuid` 11.1.1, and `tar` → `^8.0.5` (2 December 2026). `tar` comes in only through `sqlite3` and its build tool `node-gyp`, which use it at install or build time; the app never unpacks archives itself. Every `tar` up to 8.0.1 has High-severity advisories, and both `sqlite3` 6.0.1 and `node-gyp` still ask for `tar` 7.x, so the audit step failed CI until the override. With it, `sqlite3` installs and works, all tests pass and the audit finds nothing. Drop the `tar` override once `sqlite3` itself depends on a fixed `tar`.
+From the backend directory, use Node.js 20.17 or newer (CI uses 22), install locked dependencies with `npm ci`, and start the service with `npm start`. For development, `npm run dev` restarts Node on source changes. Both commands run `src/server.js`, which defines the HTTP server. Account storage is in `src/accounts.js`, number assignments in `src/campaigns.js` and `src/campaign-access.js`, and number management in `src/numbers.js`. `package.json` declares the commands and dependencies, and `package-lock.json` pins the dependency tree. `.github/workflows/ci.yml` runs `npm ci`, `npm test` and `npm audit --omit=dev --audit-level=high` on every push to `main` and every pull request. **Dependency overrides** in `package.json`: `exceljs` → `uuid` 11.1.1, and `tar` → `^8.0.5` (2 December 2026). `tar` comes in only through `sqlite3` and its build tool `node-gyp`, which use it at install or build time; the app never unpacks archives itself. Every `tar` up to 8.0.1 has High-severity advisories, and both `sqlite3` 6.0.1 and `node-gyp` still ask for `tar` 7.x, so the audit step failed CI until the override. With it, `sqlite3` installs and works, all tests pass and the audit finds nothing. Drop the `tar` override once `sqlite3` itself depends on a fixed `tar`. Also `exceljs` → `unzipper` `^0.12.5` (8 December 2026). exceljs 4.4.0, still the latest, asks for `unzipper` 0.10.x, and every version up to 0.12.3 has a High-severity Zip Slip advisory (GHSA-2756-j7rr-9464), so the audit step failed CI.
+  - The app never runs that code: `whatix.js` and `label-import.js` only call `workbook.xlsx.load` (JSZip). unzipper is used only by exceljs's streaming reader, which still works on 0.12.5.
+  - The override also removes unzipper 0.10's old dependency tree (`fstream`, `rimraf` 2, `binary`, and the `es-abstract` polyfills).
+  - Still reported, as moderate, which does not fail CI: `glob` 7 (GHSA-c6wh-w8c3-cv3g) through exceljs → `archiver` (the .xlsx writer, which the app does not use). There is no fixed `glob` 7.x, and forcing `glob` 10+ under archiver would change the API it calls.
+  - Drop both exceljs overrides once a new exceljs depends on fixed versions.
 
 | Setting | Behavior |
 | --- | --- |
@@ -1139,3 +1143,56 @@ An Outsider's realm can be tagged as the provider's own (`subscriptions.own`): a
   - `POST /:id/users {limit 1–10000, amount?, note?}`: sets the limit, records `users_limit` and clears the request. Refused (409) for an own realm or a realm with no row.
   - `DELETE /:id/users-request`: dismisses the request without changing the limit.
 - The list rows and the dialog carry `userLimit`, `usedUsers` (Outsider plus the people they created) and `usersRequest {at,tries}`. The summary has `usersRequests`, and the list has `defaultUsers`. `/api/my-subscription` adds `users:{limit,used}` and includes `users_limit` history entries, without note or actor.
+
+## Renewal requests, chat CRM row, message replies (8 December 2026)
+- **Renewal requests** (schema v23, `renewalRequestSchema`): `subscriptions.renewal_requested_at`, `renewal_request_tries` and `renewal_note`.
+  - `state()` adds `renewable` (expired, or ends within WARN_DAYS=5) and `renewalRequest {at,tries,note}`. The request is shown only while the realm is renewable.
+  - `store.requestRenewal(realm,{note})`: 409 unless renewable. Asking again keeps the first time, counts the try and replaces the note if a new one is sent.
+  - `renew`, `extendDemo` and `setOwn(true)` clear the request (`answerRenewal`). So does `DELETE /api/admin/subscriptions/:id/renewal-request` (the Super Admin dismisses it). The summary gains `renewalRequests`.
+  - Owner, signed in: `POST /api/my-subscription/renewal-request {note?}` (note up to 300 characters). It returns the same body as GET. It is refused for Managers, Agents and the Super Admin, and while the Super Admin is looking in as the owner. GET and POST share `mySubscription()`.
+  - Owner whose subscription has ended (cannot sign in):
+    - `accounts.login` returns `ended:{owner,realm}`, and the login route answers 403 `code:'subscription_ended'`. For the owner only (password already checked) it adds `renewalTicket`.
+    - The ticket is random, kept in memory for 15 minutes, good for 3 uses, and at most 1000 are kept.
+    - `POST /api/auth/renewal-request {ticket,note?}` (no session): limited to 10 per 15 minutes per IP. It answers 204, or 401 for a bad or used-up ticket.
+- **Replies**:
+  - `send-body.js` already took `reply_to`. For a regular user, a quote from another chat is still refused, except the same customer's linked-ID chat (`…@lid`). That chat is checked through `sameChat` → `senderPhone` (the WAHA lids lookup).
+  - `chat-list.js slimReplyTo` keeps only `{id, participant, body≤500}` of `msg.replyTo`, and drops a base64 thumbnail sent in place of text. `slimMessage` applies it, so the message store and chat list keep it.
+  - Live incoming events carry `quotedId` and `quoteText`.
+- Tests: subscriptions.test.js (renewal flow, sign-in ticket) and the new send-body.test.js (reply rules, quote slimming). 154 pass.
+
+## Payment receipts (8 December 2026, schema v24)
+- `receiptSchema`:
+  - `subscriptions.renewal_kind` ('renewal' = a paid period, 'demo' = more demo days).
+  - Table `subscription_receipts(realm, event_id, mime, size, width, height, data BLOB, uploaded_by, created_at)`:
+    - `event_id` NULL means the open request's receipt; the partial unique index allows at most one per realm.
+    - `event_id` is UNIQUE and points to a history entry; deleting the entry deletes its receipt.
+    - Both foreign keys use ON DELETE CASCADE, so receipts go with the Outsider.
+- **receipts.js**:
+  - `imageInfo` recognises JPEG, PNG and WebP by their first bytes and reads the size from the header without decoding.
+  - `receiptImage` refuses:
+    - anything else (SVG, HTML, PDF);
+    - more than MAX_BYTES (1.5 MB, 413);
+    - more than MAX_SIDE (6000 px) either way, which would be a decompression bomb for the viewer's browser.
+  - `receiptBody`: `express.raw`, on the receipt routes only. The body is raw bytes, not base64, and is read only after the caller is checked.
+  - `sendReceipt`: `private, no-store`, `Cross-Origin-Resource-Policy: same-origin`, nosniff, inline.
+- **subscriptions.js**:
+  - `requestRenewal(realm,{note,kind})`:
+    - 'demo' is refused (409) for a realm that has paid.
+    - Switching the request to 'demo' deletes its receipt.
+  - `attachRequestReceipt` needs an open 'renewal' request and replaces any receipt already there.
+  - `renew` files the request's receipt under the new 'renewed' entry. `answerRenewal` (demo days, the "our own" tag, a dismissal) deletes any receipt still waiting.
+  - `attachEventReceipt` / `removeEventReceipt` work on PAID_KINDS (renewed, users_limit) of that realm only.
+  - `history()` carries `receiptId`; `state().renewalRequest` carries `kind` and `receipt:{id}`. The image data is never read for lists.
+  - Super Admin routes:
+    - `GET /:id/receipts/:receiptId`
+    - `PUT` and `DELETE /:id/events/:eventId/receipt`
+- **server.js**:
+  - Owner routes:
+    - `PUT /api/my-subscription/renewal-request/receipt`: owner only, not while the Super Admin is looking in as the owner, 20 per 15 minutes per owner.
+    - `GET /api/my-subscription/receipts/:id`: that realm's receipts only.
+  - The owner's history adds `receiptId` for paid entries.
+  - Sign-in screen:
+    - `PUT /api/auth/renewal-request/receipt` with the `X-Renewal-Ticket` header. The ticket is checked before the body is read, and the route shares the 10-per-15-minutes IP limit.
+    - Tickets now allow 6 uses.
+  - The refused sign-in adds `renewalPlan`, and both request routes take `kind`.
+- Tests: receipts.test.js (format and size checks, the store flow, cascade) and receipt routes in subscriptions.test.js. 156 pass.

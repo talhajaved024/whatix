@@ -89,3 +89,32 @@
 .my-sub-asked{padding:9px 12px;color:#8a4b00;border:1px solid #f3d39a;border-radius:10px;background:#fff7e6}
 @media(max-width:900px){.my-sub-tiles.four{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.my-sub-tiles.four{grid-template-columns:1fr}}
+/* The owner's renewal request (MySubscription.jsx). */
+.my-sub-renew{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px 12px;max-width:640px;margin:12px 0 0;padding:12px 14px;border:1px solid #f3d39a;border-radius:12px;background:#fff7e6}
+.my-sub-renew>div{grid-column:1/-1;display:grid;gap:2px;min-width:0}
+.my-sub-renew strong{font-size:14px;color:#6b3d00}
+.my-sub-renew small{font-size:12.5px;color:#7a5a2a;line-height:1.4}
+.my-sub-renew input[type=text]{min-width:0;height:36px;padding:0 11px;font:inherit;font-size:13px;border:1px solid #e9cf9c;border-radius:9px;background:#fff}
+.my-sub-renew input[type=text]:focus-visible{outline:2px solid #b7791f;outline-offset:1px}
+.my-sub-renew .sub-act{white-space:nowrap}
+.my-sub-renew-error{grid-column:1/-1;color:#a13026 !important;font-weight:600}
+@media(max-width:480px){.my-sub-renew{grid-template-columns:1fr}.my-sub-renew .sub-act{justify-self:start}}
+.sub-renewal{margin-top:10px}
+.sub-renewal>svg{color:#b7791f}
+.sub-renewal q{display:block;margin-top:3px;font-style:italic;color:#5b3a07}
+.sub-renewal small{display:block;margin-top:2px;color:#7a5a2a}
+.sub-asks.renew{color:#7a2f00;background:#ffdcc2}
+
+/* Receipts (receipts/receipts.css has the picker and viewer). */
+.sub-history li>div>strong{margin-right:auto}
+.sub-history li>div{flex-wrap:wrap;row-gap:4px}
+.my-sub-renew>.my-sub-kind,.my-sub-renew>.receipt-pick{grid-column:1/-1}
+.my-sub-renew>.receipt-pick{gap:6px}
+.my-sub-kind{margin:0;padding:0;border:0}
+.my-sub-kind legend{margin-bottom:6px;font-size:12.5px;font-weight:650;color:#7a5a2a}
+.my-sub-receipt{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.sub-renewal .receipt-chip{margin-top:4px}
+.sub-receipt-note{display:block;margin-top:2px}
+.sub-entry-receipt{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px}
+.my-sub-kind{flex-wrap:wrap}
+.sub-history li>.sub-entry-receipt{justify-content:flex-start}

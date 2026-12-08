@@ -12,7 +12,9 @@ const media=new Set(['sendImage','sendFile','sendVideo','sendVoice']);
 const invalid=error=>({status:400,error});
 const optionalString=(value,max)=>value===undefined || value===null || (typeof value==='string' && value.length<=max);
 
-export async function wahaSendBody(route,input,{session,restricted}){
+// sameChat(replyChat, chatId): for a regular user, whether a quoted message's chat (a
+// linked ID, "…@lid") is the same customer as the chat sent to; resolves true or false.
+export async function wahaSendBody(route,input,{session,restricted,sameChat}){
   if(!input || typeof input!=='object' || Array.isArray(input))return invalid('Invalid message.');
   const {chatId}=input;
   if(typeof chatId!=='string' || !chatPattern.test(chatId))return invalid('Invalid chat.');
@@ -21,7 +23,8 @@ export async function wahaSendBody(route,input,{session,restricted}){
     const reply=input.reply_to;
     if(!validMessageId(reply))return invalid('Invalid reply.');
     // A regular user may only quote messages from the same chat.
-    if(restricted && !reply.startsWith('true_'+chatId+'_') && !reply.startsWith('false_'+chatId+'_'))
+    const replyChat=/^(?:true|false)_([^_]+)_/.exec(reply)?.[1];
+    if(restricted && replyChat!==chatId && !(replyChat?.endsWith('@lid') && /^\d+@c\.us$/.test(chatId) && await sameChat?.(replyChat,chatId)))
       return {status:403,error:'You can only reply to messages in this chat.'};
     body.reply_to=reply;
   }else if(route!=='sendSeen' && route!=='sendVoice')body.reply_to=null;

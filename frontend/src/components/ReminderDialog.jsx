@@ -3,6 +3,7 @@ import Dropdown from './Dropdown.jsx';
 import FollowUps from './FollowUps.jsx';
 import Icon from './Icon.jsx';
 import StageSwitch from './StageSwitch.jsx';
+import '../crm.css';
 import {ACTIONS,actionLabel,announceReminders,clientFor,crmApi,fromDate,pickOptions,stageOf} from '../crm.js';
 
 // The reminder window, shared by the Calendar and the Board. Besides the sticky

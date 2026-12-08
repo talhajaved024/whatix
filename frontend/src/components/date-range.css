@@ -15,11 +15,49 @@
 @media(max-width:680px){.date-range{border-radius:14px}.date-range label span{display:none}.date-range input{width:128px}.chat-head .date-range{order:5;width:100%;margin-left:0}}
 @media(pointer:coarse){.date-range input,.date-range button{height:34px}}
 /* The open chat's Campaign and Project (ChatCrm.jsx): their own row under the date range. */
-.chat-head .chat-crm{flex:1 0 100%;display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px 12px;min-width:0}
-.chat-crm-field{display:inline-flex;align-items:center;gap:6px;min-width:0}
-.chat-crm-field>span{font-size:12px;font-weight:700;color:#52675e}
-.chat-crm-pick{width:clamp(150px,18vw,210px)}
+/* The chat header's tools row (App.jsx .chat-tools): the date chip, then ChatCrm.jsx
+   (campaign, project, stage dots, reminder bulb). One line on a normal window; it
+   wraps, never overflows, on a narrow one. */
+.chat-head .chat-tools{flex:1 0 100%;display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-width:0}
+.date-chip-wrap{position:relative;flex:none}
+.date-chip{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;font:inherit;font-size:12.5px;font-weight:600;color:#3d5a4f;white-space:nowrap;border:1px solid #d5e2da;border-radius:999px;background:#ffffffb3;cursor:pointer;transition:background .15s,border-color .15s}
+.date-chip:hover{background:#fff;border-color:#b9d3c5}
+.date-chip svg{flex:none;color:#167456}
+.date-chip.set{border-color:#bfe0d1;background:#eef8f3}
+.date-chip[aria-expanded=true]{border-color:#167456}
+.date-chip:focus-visible{outline:2px solid #167456;outline-offset:1px}
+.date-chip-pop{position:absolute;z-index:40;top:calc(100% + 6px);left:0;display:flex;align-items:center;gap:8px;white-space:nowrap;padding:10px;border:1px solid #d5e2da;border-radius:14px;background:#fff;box-shadow:0 14px 34px #04120f2e;animation:date-chip-in .15s ease-out both}
+.date-chip-pop .date-range{flex-wrap:nowrap;border:0;background:none;padding:0;min-height:0}
+.date-chip-done{flex:none;height:28px;padding:0 14px;font:inherit;font-size:12px;font-weight:700;color:#fff;border:0;border-radius:999px;background:#167456;cursor:pointer}
+@keyframes date-chip-in{from{opacity:0;transform:translateY(-4px)}}
+.chat-tools .chat-crm{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-width:0;flex:1 1 auto}
+.chat-crm-pick{width:clamp(118px,13vw,170px);flex:0 1 auto;min-width:0}
 .chat-crm-pick .dd-trigger.dd-trigger{min-height:30px;padding-block:3px}
+.chat-crm-stage{display:inline-flex;align-items:center;gap:6px;flex:none}
+.chat-crm-stage .crm-steps{display:inline-flex;gap:5px;padding:4px 7px;border-radius:999px;background:#ffffffb3;border:1px solid #d5e2da}
+.chat-crm-stage .crm-steps button{width:14px;height:14px;padding:0;border-radius:50%;border:2px solid var(--step);background:transparent;cursor:pointer;transition:transform .15s,background .15s,box-shadow .15s}
+.chat-crm-stage .crm-steps button:hover{transform:scale(1.3);background:color-mix(in srgb,var(--step) 35%,#fff)}
+.chat-crm-stage .crm-steps button[aria-pressed=true]{background:var(--step);box-shadow:0 0 0 3px color-mix(in srgb,var(--step) 25%,transparent);cursor:default;transform:none}
+.chat-crm-stage .crm-steps button:focus-visible{outline:2px solid #183a34;outline-offset:2px}
+/* The "Reminder set" toast (the Board's look). */
+.chat-crm .crm-toast{position:fixed;z-index:30;left:50%;bottom:28px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;max-width:calc(100vw - 32px);padding:10px 10px 10px 16px;border-radius:999px;font-size:13.5px;color:#fff;background:#183a34;box-shadow:0 14px 34px #04120f59}
+.chat-crm .crm-toast span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-crm .crm-toast-close{flex:none;display:inline-grid;place-items:center;width:28px;height:28px;padding:0;color:#cfe9dc;border:0;border-radius:50%;background:transparent;cursor:pointer}
+.chat-crm-stage .crm-steps button:disabled{cursor:progress}
+.chat-crm-stage-name{min-width:62px;font-size:12px;font-weight:700;color:color-mix(in srgb,var(--step) 75%,#183a34)}
+.chat-crm-bulb{flex:none;display:inline-grid;place-items:center;width:30px;height:30px;padding:0;color:#b7791f;border:1px solid #f0dcae;border-radius:50%;background:#fff8e8;cursor:pointer;transition:background .15s,transform .15s}
+.chat-crm-bulb:hover{background:#ffefc7;transform:translateY(-1px)}
+.chat-crm-bulb:focus-visible{outline:2px solid #b7791f;outline-offset:1px}
 .chat-crm-note{font-size:12px;color:#6a7f75}
 .chat-crm-note.error{color:#a13026;font-weight:600}
-@media(max-width:680px){.chat-head .chat-crm{order:6;justify-content:flex-start}.chat-crm-field{flex:1 1 140px}.chat-crm-field>span{display:none}.chat-crm-pick{width:100%}}
+@media(max-width:680px){
+  /* Two rows: the dates, stage and bulb, then the two pickers side by side. */
+  .chat-head .chat-tools{gap:6px}
+  .chat-tools .chat-crm{display:contents}
+  .chat-crm-stage{order:1}.chat-crm-bulb{order:2;margin-left:auto}
+  .chat-crm-pick{order:3;flex:1 1 40%;width:auto}
+  .chat-crm-note{order:4;flex-basis:100%}
+  .chat-crm-stage-name{min-width:0}
+  .date-chip-pop{flex-direction:column;align-items:stretch;max-width:calc(100vw - 32px)}.date-chip-pop .date-range{flex-wrap:wrap}.date-chip-done{align-self:flex-end}
+}
+@media(prefers-reduced-motion:reduce){.date-chip-pop{animation:none}.chat-crm-bulb{transition:none}}

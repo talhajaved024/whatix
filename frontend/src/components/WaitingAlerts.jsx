@@ -97,7 +97,7 @@ export default function WaitingAlerts({ alerts, onOpen, onDismiss, reminderAlert
   const latestChat = chatAlerts[0];
   const latestAssignment = assignmentAlerts[0];
   // The newest of the three kinds is what a screen reader hears.
-  const announcement = subscriptionAlerts.length ? (subscriptionAlerts[0].kind === "users" ? (subscriptionAlerts[0].name || subscriptionAlerts[0].username) + " asks for more users." : subscriptionText(subscriptionAlerts[0], Date.now())) : taskAlerts.length ? "New task: " + taskAlerts[0].title : reminderAlerts.length ? reminderText(reminderAlerts[0]) : latestAssignment && latestAssignment.at >= Math.max(latest?.since || 0, latestChat?.since || 0)
+  const announcement = subscriptionAlerts.length ? (subscriptionAlerts[0].kind === "users" ? (subscriptionAlerts[0].name || subscriptionAlerts[0].username) + " asks for more users." : subscriptionAlerts[0].kind === "renewal" ? (subscriptionAlerts[0].name || subscriptionAlerts[0].username) + " asks to renew." : subscriptionText(subscriptionAlerts[0], Date.now())) : taskAlerts.length ? "New task: " + taskAlerts[0].title : reminderAlerts.length ? reminderText(reminderAlerts[0]) : latestAssignment && latestAssignment.at >= Math.max(latest?.since || 0, latestChat?.since || 0)
     ? (groups[0].length > 1 ? latestAssignment.assignedBy.name + " assigned " + groups[0].length + " customers to you." : plainText(latestAssignment))
     : latestChat ? latestChat.name + " sent you a message." : latest ? (latest.phoneNumber || latest.chatId) + " is waiting for your reply." : "";
   return <div className="waiting-alerts" ref={box}>
@@ -112,6 +112,17 @@ export default function WaitingAlerts({ alerts, onOpen, onDismiss, reminderAlert
       <div className="waiting-head">Notifications</div>
       {count ? <ul>
         {subscriptionAlerts.map(item => {
+          // An owner who asks for a renewal or extension of an ending or ended subscription.
+          if (item.kind === "renewal") return <li key={"renewal-" + item.id} className="waiting-subscription renewal">
+            <button type="button" className="waiting-item" onClick={() => { setOpen(false); onOpenSubscription?.(item); }}>
+              <span><strong>{item.name || item.username}</strong> <small>@{item.username}</small> · {item.renewalRequest.kind === "demo" ? "asks for more demo days" : item.plan === "monthly" ? "asks to renew" : "asks to start a paid subscription"}: {subscriptionWhat(item)} {subscriptionLeft(item, now)}.
+                {item.renewalRequest.note && <> “{item.renewalRequest.note.slice(0, 120)}”</>}</span>
+              <time dateTime={item.renewalRequest.at}>Asked {endStamp(item.renewalRequest.at)}{item.renewalRequest.receipt ? " · receipt attached" : ""} · {item.renewalRequest.kind === "demo" ? "Extend" : "Renew"}</time>
+            </button>
+            <button type="button" className="waiting-dismiss" aria-label={"Dismiss: " + (item.name || item.username) + " asks to renew"} onClick={() => onDismissSubscription?.(item)}>
+              <Icon name="close" />
+            </button>
+          </li>;
           // An owner who reached their realm's user limit and asks for more.
           if (item.kind === "users") return <li key={"users-" + item.id} className="waiting-subscription users">
             <button type="button" className="waiting-item" onClick={() => { setOpen(false); onOpenSubscription?.(item); }}>

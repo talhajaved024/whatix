@@ -4,7 +4,7 @@ import { authorizedFetch } from "./auth.js";
 import { receivedMedia } from "./media.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SESSION } from "./sender.js";
-import { isGroupChat, quotedMessageId } from "./conversations.js";
+import { isGroupChat, quotedMessageId, quotedText } from "./conversations.js";
 import { receipt } from "./receipts.js";
 import { whenIdle } from "./lazy.js";
 import { rangeQuery } from "./date-range.js";
@@ -106,8 +106,10 @@ export function historicalMessage(chatId, msg, fallback = null, mediaUrl) {
     reactions:Array.isArray(msg._data?.reactions) ? msg._data.reactions.map(r => ({actor:r.key?.fromMe ? "self" : "peer",text:r.text,at:Number(r.senderTimestampMs)||0})) : [],
     text:media.kind==="voice" ? "" : msg.body || (msg.hasMedia ? "" : placeholders[rowType(msg)] || "Message"), ...media, timestamp,
     time:new Date(timestamp).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) };
-  if (!msg.fromMe) return {...item,sender:chatId,...(isGroupChat(chatId) ? messageAuthor(msg) : {}),alreadyRead:ack >= 3,quotedId:quotedMessageId(msg)};
-  return {...item,chatId,recipients:[number],total:1,results:[{number,id,ack,ok:true}]};
+  // A reply: the ID of the message it quotes, and its text when WhatsApp sent it.
+  const quote = quotedMessageId(msg) ? {quotedId:quotedMessageId(msg),quoteText:quotedText(msg)} : {};
+  if (!msg.fromMe) return {...item,sender:chatId,...(isGroupChat(chatId) ? messageAuthor(msg) : {}),alreadyRead:ack >= 3,...quote};
+  return {...item,chatId,recipients:[number],total:1,results:[{number,id,ack,ok:true}],...quote};
 }
 
 // A non-numeric time must never reach the comparator: NaN leaves items unsorted.
@@ -118,11 +120,12 @@ export function mergeHistory(local, remote) {
   for (const item of local) for (const r of item.results || []) if (r.id && !(item.formerLabel && item.recipients?.length>1)) ids.add("remote:"+r.id);
   const enriched = local.map(item => {
     const quote = !item.quotedId && item.sender && remote.get(item.id)?.quotedId;
+    const quoteText = item.quoteText || remote.get(item.id)?.quoteText;
     const media = !item.src && remote.get(item.id);
     const restored = media?.src ? {...item,src:media.src,kind:media.kind,filename:media.filename} : item;
     const match = remote.get(item.id) || (item.results?.length === 1 && remote.get("remote:"+item.results[0].id));
     const withMentions = match?.mentions?.length ? {...restored,mentions:match.mentions} : restored;
-    const row = quote ? {...withMentions,quotedId:quote} : withMentions;
+    const row = quote ? {...withMentions,quotedId:quote,quoteText} : withMentions;
     if (!isGroupChat(item.sender) || !remote.get(item.id)?.participant) return row;
     const author = remote.get(item.id);
     return {...row, participantAlt:author.participant, participantLid:author.participantLid || row.participantLid, participantName:row.participantName || author.participantName};

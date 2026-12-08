@@ -4,7 +4,7 @@ import {badPage,pageMeta,pageRequest,searchTerm} from './paging.js';
 import {campaignAccess,AVAILABILITY_MAX_AGE_MS} from './campaign-access.js';
 import { mountNumberManagement, dashboardUpgrade, validInboxName } from './numbers.js';
 import { upstreamHub } from './upstream-hub.js';
-import { chatList } from './chat-list.js';
+import { chatList, slimReplyTo } from './chat-list.js';
 import { profilePhotos } from './profile-photos.js';
 import { assignmentNotices } from './assignment-notices.js';
 import { contactAliases } from './contact-aliases.js';
@@ -36,7 +36,8 @@ import { realmStore, HOME } from './realms.js';
 import { crmRoutes, crmStore } from './crm.js';
 import { taskRoutes, taskStore } from './tasks.js';
 import { accountStore } from './accounts.js';
-import { subscriptionRoutes, subscriptionStore, expired as subscriptionOver, state as subscriptionState, NOTICE_DAYS } from './subscriptions.js';
+import { receiptBody, receiptImage, sendReceipt } from './receipts.js';
+import { subscriptionRoutes, subscriptionStore, PAID_KINDS, expired as subscriptionOver, state as subscriptionState, NOTICE_DAYS } from './subscriptions.js';
 import { impersonationLog } from './impersonation.js';
 import { records, replyMarkers } from './sqlite.js';
 import { assignmentStore } from './assigned-numbers.js';
@@ -468,8 +469,72 @@ app.post('/api/auth/login',limitLogin,async(req,res)=>{
       await Promise.race([coverage.changed().catch(()=>{}),new Promise(done=>setTimeout(done,3000).unref?.())]);
       return res.json(result.body);
     }
+    // The realm's subscription is over: its owner, who has just proved the password,
+    // gets a short-lived ticket to ask the provider for a renewal from the sign-in screen.
+    // renewalPlan: whether the realm ever paid ('monthly') or is on its demo, so the
+    // sign-in screen offers a demo extension only to a demo.
+    if(result.ended)return res.status(403).json({error:result.error,code:'subscription_ended',
+      ...(result.ended.owner?{renewalTicket:renewalTickets.issue(result.ended.realm),renewalPlan:realmPlans.get(result.ended.realm)==='monthly'?'monthly':'demo'}:{})});
     res.status(result.status).json({error:result.error || (result.status===403?'Login is banned. Contact your admin.':'Invalid username or password')});
   }catch{res.status(503).json({error:'Account database unavailable.'});}
+});
+// Renewal tickets: random, kept in memory for RENEWAL_TICKET_MS, a few uses each
+// (a request, its receipt, and sending again).
+// Only the owner of a realm whose subscription is over gets one, after a correct password.
+const RENEWAL_TICKET_MS=15*60000;
+const renewalTickets=(()=>{
+  const tickets=new Map();
+  return {
+    issue(realm){
+      const now=Date.now();
+      for(const [key,ticket] of tickets)if(ticket.expires<=now)tickets.delete(key);
+      while(tickets.size>=1000)tickets.delete(tickets.keys().next().value);
+      const key=crypto.randomBytes(24).toString('base64url');
+      tickets.set(key,{realm,expires:now+RENEWAL_TICKET_MS,uses:0});
+      return key;
+    },
+    use(key){
+      const ticket=typeof key==='string' && key.length<=64?tickets.get(key):null;
+      if(!ticket || ticket.expires<=Date.now() || ticket.uses>=6){if(ticket)tickets.delete(key);return null;}
+      ticket.uses++;
+      return ticket.realm;
+    }
+  };
+})();
+const renewalAsks=windowLimiter({limit:10,windowMs:15*60*1000});
+const renewalNote=value=>{
+  if(value===undefined || value===null || value==='')return null;
+  if(typeof value!=='string' || value.length>300)throw Object.assign(new Error('Keep your message to 300 characters.'),{status:400});
+  return value.trim()||null;
+};
+// From the sign-in screen, with the ticket the refused sign-in gave: body {ticket, note?, kind?}
+// (kind: 'renewal' or 'demo', subscriptions.js requestRenewal).
+const renewalFailed=(res,err)=>res.status(err?.status||503).json({error:err?.status?err.message:'Your request could not be sent. Try again.'});
+const tooManyAsks=(req,res)=>{
+  if(renewalAsks.take(req.ip))return false;
+  res.set('Retry-After',String(renewalAsks.retryAfter(req.ip))).status(429).json({error:'Too many requests. Try again later.'});
+  return true;
+};
+app.post('/api/auth/renewal-request',async(req,res)=>{
+  if(tooManyAsks(req,res))return;
+  try{
+    const note=renewalNote(req.body?.note);
+    const realm=renewalTickets.use(req.body?.ticket);
+    if(!realm)return res.status(401).json({error:'Sign in again to send your request.'});
+    await subscriptions.requestRenewal(realm,{note,kind:req.body?.kind??null});
+    res.status(204).end();
+  }catch(err){renewalFailed(res,err);}
+});
+// The payment receipt of that request, from the sign-in screen: the picture as the body,
+// the ticket in X-Renewal-Ticket. The ticket is checked before the picture is read.
+app.put('/api/auth/renewal-request/receipt',(req,res,next)=>{
+  if(tooManyAsks(req,res))return;
+  const realm=renewalTickets.use(req.get('X-Renewal-Ticket'));
+  if(!realm)return res.status(401).json({error:'Sign in again to send your receipt.'});
+  req.renewalRealm=realm;next();
+},receiptBody,async(req,res)=>{
+  try{await subscriptions.attachRequestReceipt(req.renewalRealm,receiptImage(req.body),null);res.status(204).end();}
+  catch(err){renewalFailed(res,err);}
 });
 app.post('/api/auth/refresh',(req,res)=>{
   const claims=refreshClaims(req);
@@ -1028,16 +1093,62 @@ setInterval(()=>endLapsedRealms(),60000).unref?.();
 // renewals and extensions. What the Super Admin typed as a note, who made each change,
 // and the "our own" tag being set or taken off (the provider's own bookkeeping) stay
 // with the Super Admin.
+async function mySubscription(realm,row){
+  if(!row || row.own)return {subscription:null};
+  const history=(await subscriptions.history(realm,50)).filter(event=>!['own_set','own_cleared'].includes(event.kind))
+    .map(({id,kind,months,days,amount,endsAt,createdAt,users,receiptId})=>({id,kind,months,days,amount,endsAt,createdAt,users,receiptId:PAID_KINDS.includes(kind)?receiptId:null}));
+  return {subscription:{...subscriptionState(row),history,users:await subscriptions.usage(realm)},noticeDays:NOTICE_DAYS};
+}
+const ownerOnly=(req,res)=>{
+  if(isOwner(req.auth.sub) && req.auth.sub!==USERNAME)return true;
+  res.status(403).json({error:'Only the owner of the account sees its subscription.'});
+  return false;
+};
 app.get('/api/my-subscription',protectedRoute,async(req,res)=>{
   res.set('Cache-Control','no-store');
-  if(!isOwner(req.auth.sub) || req.auth.sub===USERNAME)return res.status(403).json({error:'Only the owner of the account sees its subscription.'});
+  if(!ownerOnly(req,res))return;
+  try{const realm=realmOf(req.auth.sub);res.json(await mySubscription(realm,await subscriptions.get(realm)));}
+  catch{res.status(503).json({error:'Your subscription could not be loaded.'});}
+});
+// The owner asks the provider to renew or extend: body {note?, kind?} ('renewal' or
+// 'demo'). Allowed while the subscription is ending (WARN_DAYS) or over; answers the
+// same as GET. Not when the Super Admin is looking in: the request must be the owner's own.
+const lookingIn=(req,res)=>{
+  if(!req.impersonator)return false;
+  res.status(403).json({error:'You are looking in as this owner: renew from the Subscriptions tab instead.'});
+  return true;
+};
+app.post('/api/my-subscription/renewal-request',protectedRoute,async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  if(!ownerOnly(req,res) || lookingIn(req,res))return;
   try{
-    const realm=realmOf(req.auth.sub),row=await subscriptions.get(realm);
-    if(!row || row.own)return res.json({subscription:null});
-    const history=(await subscriptions.history(realm,50)).filter(event=>!['own_set','own_cleared'].includes(event.kind))
-      .map(({id,kind,months,days,amount,endsAt,createdAt,users})=>({id,kind,months,days,amount,endsAt,createdAt,users}));
-    res.json({subscription:{...subscriptionState(row),history,users:await subscriptions.usage(realm)},noticeDays:NOTICE_DAYS});
-  }catch{res.status(503).json({error:'Your subscription could not be loaded.'});}
+    const realm=realmOf(req.auth.sub),row=await subscriptions.requestRenewal(realm,{note:renewalNote(req.body?.note),kind:req.body?.kind??null});
+    res.json(await mySubscription(realm,row));
+  }catch(err){renewalFailed(res,err);}
+});
+// The payment receipt of the owner's open renewal request: the picture as the body
+// (receipts.js). A new one replaces it. Limited per owner, checked before it is read.
+const receiptUploads=windowLimiter({limit:20,windowMs:15*60*1000});
+app.put('/api/my-subscription/renewal-request/receipt',protectedRoute,(req,res,next)=>{
+  res.set('Cache-Control','no-store');
+  if(!ownerOnly(req,res) || lookingIn(req,res))return;
+  if(!receiptUploads.take(req.auth.sub)){res.set('Retry-After',String(receiptUploads.retryAfter(req.auth.sub)));return res.status(429).json({error:'Too many uploads. Try again later.'});}
+  next();
+},receiptBody,async(req,res)=>{
+  try{
+    const realm=realmOf(req.auth.sub),row=await subscriptions.attachRequestReceipt(realm,receiptImage(req.body),req.auth.sub);
+    res.json(await mySubscription(realm,row));
+  }catch(err){renewalFailed(res,err);}
+});
+// One of the realm's own receipts (its request's or one filed under its history).
+app.get('/api/my-subscription/receipts/:receiptId',protectedRoute,async(req,res)=>{
+  if(!ownerOnly(req,res))return;
+  const id=/^[1-9]\d{0,15}$/.test(req.params.receiptId)?Number(req.params.receiptId):null;
+  try{
+    const row=id && await subscriptions.receipt(realmOf(req.auth.sub),id);
+    if(!row)return res.status(404).json({error:'Receipt not found'});
+    sendReceipt(res,row);
+  }catch{res.status(503).json({error:'The receipt could not be loaded.'});}
 });
 app.use('/api/admin/subscriptions',protectedRoute,superUserOnly,subscriptionRoutes({store:subscriptions,
   actor:req=>req.impersonator||req.username,
@@ -2063,7 +2174,8 @@ async function createInboxRouter(SESSION){
         res.set('Retry-After',String(sendLimit.retryAfter(req.userId)));
         return res.status(429).json({error:'You are sending messages too quickly. Wait a moment, or use a broadcast for many recipients.'});
       }
-      const shaped=await wahaSendBody(route,req.body,{session:SESSION,restricted:roleOf(req.auth.sub)==='user'});
+      const shaped=await wahaSendBody(route,req.body,{session:SESSION,restricted:roleOf(req.auth.sub)==='user',
+        sameChat:async(lid,chatId)=>String(await senderPhone(lid,WAHA,SESSION,wahaHeaders))===chatId.split('@')[0]});
       if(shaped.error)return res.status(shaped.status).json({error:shaped.error});
       payload=shaped.body;
     }
@@ -2152,7 +2264,7 @@ async function createInboxRouter(SESSION){
       participantAlt:msg.participantAlt || msg._data?.key?.participantAlt || msg._data?.Info?.SenderAlt,
       participantName:msg._data?.notifyName || msg._data?.pushName || msg._data?.Info?.PushName
     }:{};
-    return {id:'incoming:'+id,sender:msg.from,...author,text:voice?'':msg.body||'',...(hasMedia?{kind,src,filename:media.filename||msg._data?.filename||(voice?'Voice note':'Attachment')}:{}),quotedId:msg.replyTo?.id||msg._data?.quotedStanzaID,timestamp:Number(msg.timestamp)*1000||Number(msg._data?.t)*1000||Number(event.timestamp)||Date.now()};
+    return {id:'incoming:'+id,sender:msg.from,...author,text:voice?'':msg.body||'',...(hasMedia?{kind,src,filename:media.filename||msg._data?.filename||(voice?'Voice note':'Attachment')}:{}),quotedId:slimReplyTo(msg.replyTo)?.id||msg._data?.quotedStanzaID,quoteText:slimReplyTo(msg.replyTo)?.body,timestamp:Number(msg.timestamp)*1000||Number(msg._data?.t)*1000||Number(event.timestamp)||Date.now()};
   }
   // One WAHA socket for this inbox, shared by all its open streams (upstream-hub.js).
   // Bookkeeping that is the same for every viewer runs once per event here.

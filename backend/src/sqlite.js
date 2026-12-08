@@ -392,7 +392,30 @@ DROP TABLE subscription_events;
 ALTER TABLE subscription_events_next RENAME TO subscription_events;
 CREATE INDEX subscription_events_realm ON subscription_events(realm,ID);
 `;
-export const SCHEMA_VERSION=22;
+// Schema version 23: the owner's request to renew or extend (subscriptions.js), open
+// while the realm is ending or over, until the Super Admin renews, extends or dismisses it.
+export const renewalRequestSchema=`
+ALTER TABLE subscriptions ADD COLUMN renewal_requested_at TEXT;
+ALTER TABLE subscriptions ADD COLUMN renewal_request_tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE subscriptions ADD COLUMN renewal_note TEXT;
+`;
+// Schema version 24: payment receipts (subscriptions.js, receipts.js). The owner's renewal
+// request says what is asked (renewal_kind: 'renewal', a paid period, or 'demo', more demo
+// days) and may carry one receipt image (event_id NULL, at most one per realm). A renewal
+// files that receipt under its history entry; the Super Admin can also file or replace
+// one on any paid entry (renewed, users_limit). The image (data, at most 1.5 MB, already
+// shrunk by the browser) is only read when someone opens it: lists and history carry
+// the receipt's ID alone. Receipts go with the Outsider and with their history entry.
+export const receiptSchema=`
+ALTER TABLE subscriptions ADD COLUMN renewal_kind TEXT CHECK(renewal_kind IS NULL OR renewal_kind IN ('renewal','demo'));
+CREATE TABLE subscription_receipts(ID INTEGER PRIMARY KEY AUTOINCREMENT,realm INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,
+ event_id INTEGER UNIQUE REFERENCES subscription_events(ID) ON DELETE CASCADE,
+ mime TEXT NOT NULL CHECK(mime IN ('image/jpeg','image/png','image/webp')),size INTEGER NOT NULL,width INTEGER,height INTEGER,
+ data BLOB NOT NULL,uploaded_by TEXT,created_at TEXT NOT NULL);
+CREATE INDEX subscription_receipts_realm ON subscription_receipts(realm);
+CREATE UNIQUE INDEX subscription_receipts_pending ON subscription_receipts(realm) WHERE event_id IS NULL;
+`;
+export const SCHEMA_VERSION=24;
 
 export function records(db,namespace){
   return {

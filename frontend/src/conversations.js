@@ -9,6 +9,16 @@ export function quotedMessageId(message) {
   const id = message.replyTo?.id || message._data?.quotedStanzaID;
   return typeof id === "string" ? id : id?._serialized;
 }
+// The text of the message a reply quotes, when WhatsApp sent it (never a base64 thumbnail).
+export function quotedText(message) {
+  const body = message.replyTo?.body;
+  return typeof body === "string" && body && !(body.length > 200 && /^[A-Za-z0-9+/=]+$/.test(body)) ? body.slice(0, 500) : undefined;
+}
+// A message ID without its chat and author parts ("true_<chat>_<stanza>[_<author>]" -> stanza):
+// how a reply names the message it quotes.
+export function stanzaOf(id) {
+  return typeof id === "string" ? id.replace(/^(?:true|false)_[^_]+_/, "").split("_")[0] : "";
+}
 
 // WAHA can return a full serialized ID for the send and only the stanza ID for the quote.
 function stanzaId(id) {

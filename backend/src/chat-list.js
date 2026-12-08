@@ -72,8 +72,22 @@ const pick=(value,fields)=>{
   for(const field of fields)if(value[field]!==undefined)out[field]=value[field];
   return out;
 };
+// The message a reply quotes: its ID, author and text only. WhatsApp's raw record of it
+// can hold a base64 thumbnail in place of text, which is dropped.
+export function slimReplyTo(replyTo){
+  if(!replyTo || typeof replyTo!=='object')return undefined;
+  const id=typeof replyTo.id==='string'?replyTo.id:replyTo.id?._serialized;
+  if(typeof id!=='string')return undefined;
+  const out={id};
+  if(typeof replyTo.participant==='string')out.participant=replyTo.participant;
+  const body=typeof replyTo.body==='string'?replyTo.body:'';
+  if(body && !(body.length>200 && /^[A-Za-z0-9+/=]+$/.test(body)))out.body=body.slice(0,500);
+  return out;
+}
 export function slimMessage(msg){
-  if(!msg || typeof msg!=='object' || !msg._data || typeof msg._data!=='object')return msg;
+  if(!msg || typeof msg!=='object')return msg;
+  if(msg.replyTo)msg={...msg,replyTo:slimReplyTo(msg.replyTo)};
+  if(!msg._data || typeof msg._data!=='object')return msg;
   const {_data,...rest}=msg;
   const data=pick(_data,DATA_FIELDS);
   const key=pick(_data.key,['id','fromMe','remoteJid','participant','participantAlt']);

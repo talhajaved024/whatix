@@ -8,9 +8,10 @@ function recipientId(number) {
 }
 
 // inbox: the WhatsApp number to send from when it is not the open one (the pop-up chat windows).
-function mediaPayload(kind, number, file, caption, convert = false, inbox) {
+// replyTo: the ID of the message this one replies to (quotes), or nothing.
+function mediaPayload(kind, number, file, caption, convert = false, inbox, replyTo = null) {
   const session = inbox || SESSION;
-  const payload = { chatId: recipientId(number), file, mentions: null, reply_to: null, caption, session };
+  const payload = { chatId: recipientId(number), file, mentions: null, reply_to: replyTo || null, caption, session };
   if (kind === "voice") return {chatId:recipientId(number),file,session,convert};
   if (kind === "video") Object.assign(payload, { asNote: false, convert });
   return payload;
@@ -63,16 +64,16 @@ async function postMessage(endpoint, payload) {
 
 // inbox: the WhatsApp number to send from when it is not the open one (the pop-up
 // chat windows); the server checks the sender may use it, as for any other.
-export function sendText(number, text, inbox) {
+export function sendText(number, text, inbox, replyTo) {
   const chatId = recipientId(number);
-  return postMessage(inbox ? campaignApi(inbox, "/api/sendText") : "/api/sendText", { chatId, id: chatId, mentions: null, reply_to: null,
+  return postMessage(inbox ? campaignApi(inbox, "/api/sendText") : "/api/sendText", { chatId, id: chatId, mentions: null, reply_to: replyTo || null,
     text, linkPreview: true, linkPreviewHighQuality: false, session: inbox || SESSION });
 }
 
 const route = (inbox, path) => inbox ? campaignApi(inbox, path) : path;
 
-export function sendImage(number, file, caption, inbox) {
-  return postMessage(route(inbox, "/api/sendImage"), mediaPayload("image", number, file, caption, false, inbox));
+export function sendImage(number, file, caption, inbox, replyTo) {
+  return postMessage(route(inbox, "/api/sendImage"), mediaPayload("image", number, file, caption, false, inbox, replyTo));
 }
 
 // Forward one message of the open number to another of its chats, as WhatsApp's
@@ -85,8 +86,8 @@ export function sendVoice(number,file,convert) {
   return postMessage("/api/sendVoice",mediaPayload("voice",number,file,"",convert));
 }
 
-export function sendVideo(number, file, caption, convert = false, inbox) {
-  return postMessage(route(inbox, "/api/sendVideo"), mediaPayload("video", number, file, caption, convert, inbox));
+export function sendVideo(number, file, caption, convert = false, inbox, replyTo) {
+  return postMessage(route(inbox, "/api/sendVideo"), mediaPayload("video", number, file, caption, convert, inbox, replyTo));
 }
 
 export function sendSeen(sender) {
@@ -101,6 +102,6 @@ export function markAttended(sender) {
   return postMessage("/api/chats/attended", { chatId });
 }
 
-export function sendFile(number, file, caption, inbox) {
-  return postMessage(route(inbox, "/api/sendFile"), mediaPayload("document", number, file, caption, false, inbox));
+export function sendFile(number, file, caption, inbox, replyTo) {
+  return postMessage(route(inbox, "/api/sendFile"), mediaPayload("document", number, file, caption, false, inbox, replyTo));
 }

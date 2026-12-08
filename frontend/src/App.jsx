@@ -33,7 +33,7 @@ import { PENDING_CHAT, takePendingChat } from "./inbox.js";
 import { linkify } from "./linkify.jsx";
 import { SESSION, markAttended, sendFile, sendImage, sendSeen, sendText, sendVideo, sendVoice, uploadSizeError } from "./sender.js";
 
-import { isGroupChat, conversationKey, groupConversations } from "./conversations.js";
+import { isGroupChat, conversationKey, groupConversations, stanzaOf } from "./conversations.js";
 import { mergeHistory, useWahaHistory } from "./waha-history.js";
 import { businessLabels, labelAudience, labelColor, labelRecipients } from "./business-labels.js";
 import Dropdown from "./components/Dropdown.jsx";
@@ -44,7 +44,7 @@ import {openTask, useNewTasks} from "./tasks.js";
 import {openSubscription, useSubscriptionAlerts} from "./subscription-alerts.js";
 const ManageLabels = lazyComponent(() => import("./components/ManageLabels.jsx"));
 import { lazyComponent } from "./lazy.js";
-import DateRange from "./components/DateRange.jsx";
+import {DateRangeChip} from "./components/DateRange.jsx";
 import ChatCrm from "./components/ChatCrm.jsx";
 import { useChatReads } from "./chat-reads.js";
 import { useQuickReplyMenu } from "./components/QuickReplies.jsx";
@@ -218,7 +218,7 @@ function MessageReactions({id,peer,history,changes,onChange}) {
   </div>;
 }
 
-function IncomingBubble({body,authorLabel,item,children,menu,seen,onSeen,onResolved,preferenceKey,allowRead}) {
+function IncomingBubble({body,authorLabel,item,children,menu,quote,mid,seen,onSeen,onResolved,preferenceKey,allowRead}) {
   const bubble = useRef(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -249,9 +249,10 @@ function IncomingBubble({body,authorLabel,item,children,menu,seen,onSeen,onResol
     window.addEventListener("focus", acknowledge);
     return () => { mounted = false; stopWatching(); };
   }, [item.sender,item.id,attempt,seen,onSeen,preferenceKey,allowRead]);
-  return <article className="bubble incoming" ref={bubble}>
+  return <article className="bubble incoming" ref={bubble} data-mid={mid || undefined}>
     {menu}
     <strong>{authorLabel || <ContactName id={item.sender}><SenderLabel sender={item.sender} onResolved={onResolved}/></ContactName>}</strong>
+    {quote}
     {item.kind && <Preview kind={item.kind} src={item.src} filename={item.filename} incoming={item}/>}
     <div className="body-text">{body}</div><div className="meta"><time>{new Date(item.timestamp).toLocaleDateString()} · {item.time}</time></div>
     {children}
@@ -382,6 +383,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   },[labelBoard.data]);
   // The message being forwarded: {id, preview}.
   const [forwarding,setForwarding]=useState(null);
+  // The message the next one replies to (quotes): {key (the chat), id, author, text}.
+  const [replyTo,setReplyTo]=useState(null);
   const [notice,setNotice]=useState("");
   useEffect(()=>{if(!notice)return;const timer=setTimeout(()=>setNotice(""),6000);return ()=>clearTimeout(timer);},[notice]);
   // Files dragged over the open chat.
@@ -716,6 +719,16 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   // every message (threads), so a chat never disappears from it because of the dates.
   const wholeThread = threads.get(key) || [];
   const visible = useMemo(()=>wholeThread.filter(item=>showsTime(item.timestamp,dateRange)),[wholeThread,dateRange]);
+  // The open chat's messages by WhatsApp ID (without the chat part), so a reply can show
+  // the message it quotes and scroll to it.
+  const byStanza = useMemo(()=>{
+    const map = new Map();
+    for (const item of wholeThread) {
+      const ids = item.sender ? [item.id.replace(/^(?:incoming|remote):/,"")] : (item.results || []).map(result => result.id);
+      for (const id of ids) if (typeof id === "string" && /^(?:true|false)_/.test(id)) map.set(stanzaOf(id),item);
+    }
+    return map;
+  },[wholeThread]);
   const outsideRange = wholeThread.length - visible.length;
   const activeKey = key;
   const groupId = !restricted && isGroupChat(key) ? key : "";
@@ -1063,6 +1076,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         }
         bulkApproved.current = signature;
       }
+      // A reply quotes one message of a one-to-one chat (or group); it goes with the first part sent.
+      const reply = replyTo?.key === key && numbers.length === 1 && !labelId ? replyTo : null;
       const newAlbumId = attachments.length > 1 ? crypto.randomUUID() : undefined;
       const queue = attachments.length ? attachments.map(item =>
         newAlbumId && !item.albumId ? {...item,albumId:newAlbumId} : item) : [null];
@@ -1080,7 +1095,9 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         const id = crypto.randomUUID();
         currentBatch.current = id;
         const recipients=[...new Set(numbers)].filter(number=>!attachment?.sentTo?.includes(number));
-        const batch = {id, albumId:attachment?.albumId, recipients:[...numbers], timestamp:Date.now(), blob:file, text:message, kind:attachment?.kind, recordedDuration:attachment?.recordedDuration, filename:payload?.filename, src:attachment?.src || url, time:new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}), total:recipients.length, results:[]};
+        const replyId = index === 0 && reply && attachment?.kind !== "voice" ? reply.id : null;
+        const batch = {id, albumId:attachment?.albumId, recipients:[...numbers], timestamp:Date.now(), blob:file, text:message,
+          ...(replyId ? {quotedId:replyId,quoteText:reply.text,quoteAuthor:reply.author} : {}), kind:attachment?.kind, recordedDuration:attachment?.recordedDuration, filename:payload?.filename, src:attachment?.src || url, time:new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}), total:recipients.length, results:[]};
         const stored = {...batch,src:file ? undefined : batch.src};
         if (labelId) { batch.labelId = labelId; stored.labelId = labelId; }
         if (recipients.length >= QUEUED_FROM) {
@@ -1105,11 +1122,11 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
           early.current = new Map();
           try {
             let response;
-            if (attachment?.kind === "image") response = await sendImage(number,payload,message);
-            else if (attachment?.kind === "video") response = await sendVideo(number,payload,message,attachment.convert);
+            if (attachment?.kind === "image") response = await sendImage(number,payload,message,undefined,replyId);
+            else if (attachment?.kind === "video") response = await sendVideo(number,payload,message,attachment.convert,undefined,replyId);
             else if (attachment?.kind === "voice") response = await sendVoice(number,payload,attachment.convert);
-            else if (attachment?.kind === "document") response = await sendFile(number,payload,message);
-            else response = await sendText(number,message);
+            else if (attachment?.kind === "document") response = await sendFile(number,payload,message,undefined,replyId);
+            else response = await sendText(number,message,undefined,replyId);
             const {id:messageId,ack} = receipt(response);
             if (messageId) trackedIds.current.add(messageId);
             result.id = messageId;
@@ -1129,7 +1146,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         }
         setAttachments(queue.slice(index + 1));
       }
-      drafts.current.delete(key); setView(key); setMessage("");
+      drafts.current.delete(key); setView(key); setMessage(""); if (reply) setReplyTo(null);
     } catch (err) { setError(err.message); }
     finally { currentBatch.current = null; lock.current = false; setSending(false); }
   }
@@ -1149,6 +1166,32 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       return <strong key={index}>@{self ? "you" : memberLabel(member || {id:part.id},true)}</strong>;
     });
   }
+  // A message's text for a quote: its words, or what it is ("Photo", "Voice message").
+  function quotePreview(item) {
+    const text = (item.text || "").trim();
+    if (text) return text.length > 300 ? text.slice(0, 300) + "…" : text;
+    return item.kind === "video" ? "Video" : item.kind === "voice" ? "Voice message" : item.kind === "document" ? (item.filename || "Document") : item.kind ? "Photo" : "Message";
+  }
+  // The quoted message on top of a reply: who wrote it and its text, from the message in
+  // this chat when it is loaded (clicking it scrolls there), else from what WhatsApp sent.
+  function quoteBlock(item) {
+    const target = stanzaOf(item.quotedId), original = byStanza.get(target);
+    const mine = original ? !original.sender : /^true_/.test(item.quotedId);
+    let who = item.quoteAuthor;
+    if (original?.sender && groupId) { const a = messageAuthor(original); who = memberLabel((roster?.groupId === groupId && membersById.get(a.participant)) || {id:a.participant,name:a.participantName}); }
+    else if (original) who = mine ? "You" : directLabel(activeKey);
+    else if (!who) who = mine ? "You" : groupId ? "A member" : directLabel(activeKey);
+    const text = original ? quotePreview(original) : item.quoteText || "Original message not loaded";
+    const jump = () => {
+      const el = original && viewport.current?.querySelector('[data-mid="' + CSS.escape(target) + '"]');
+      if (!el) return;
+      el.scrollIntoView({block:"center",behavior:window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+      el.classList.remove("quoted-flash"); void el.offsetWidth; el.classList.add("quoted-flash");
+      setTimeout(() => el.classList.remove("quoted-flash"), 1600);
+    };
+    return <button type="button" className={"bubble-quote" + (mine ? " mine" : "")} disabled={!original} onClick={jump}
+      title={original ? "Show the quoted message" : undefined}><strong>{who}</strong><span>{text}</span></button>;
+  }
   function renderMessage(item) {
     const body = messageBody(item);
     const id = item.sender ? item.id.replace(/^incoming:/,"") : item.results?.length === 1 ? item.results[0].id : null;
@@ -1159,11 +1202,21 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       preview:item.text || item.filename || (item.kind === "video" ? "Video" : item.kind === "voice" ? "Voice message" : item.kind === "document" ? "Document" : item.kind ? "Photo" : "Message")}) : null;
     const author = groupId && item.sender === groupId ? messageAuthor(item) : null;
     const member = author && roster?.groupId === groupId && membersById.get(author.participant);
-    if(item.sender)return <IncomingBubble body={body} authorLabel={author && memberLabel(member || {id:author.participant,name:author.participantName})} key={item.id} item={item} menu={onForward && <MessageMenu onForward={onForward}/>} seen={item.alreadyRead || seen.current.has(item.id)} allowRead={allowRead} preferenceKey={preferenceKey} onSeen={onSeen} onResolved={onResolved}>{controls}</IncomingBubble>;
+    const authorName = item.sender ? (author ? memberLabel(member || {id:author.participant,name:author.participantName}) : directLabel(activeKey)) : "You";
+    // Reply (quote) to a message of a one-to-one chat or group, as in WhatsApp.
+    const onReply = typeof sourceId === "string" && /^(?:true|false)_/.test(sourceId) && !isBroadcast && !labelId ? () => {
+      setReplyTo({key, id:sourceId, author:authorName, text:quotePreview(item)});
+      requestAnimationFrame(() => messageField.current?.focus());
+    } : null;
+    const mid = typeof sourceId === "string" ? stanzaOf(sourceId) : "";
+    const quote = item.quotedId && !item.display ? quoteBlock(item) : null;
+    const menu = (onForward || onReply) && <MessageMenu onForward={onForward} onReply={onReply}/>;
+    if(item.sender)return <IncomingBubble body={body} authorLabel={author && memberLabel(member || {id:author.participant,name:author.participantName})} key={item.id} item={item} menu={menu} quote={quote} mid={mid} seen={item.alreadyRead || seen.current.has(item.id)} allowRead={allowRead} preferenceKey={preferenceKey} onSeen={onSeen} onResolved={onResolved}>{controls}</IncomingBubble>;
     const eligible=item.results?.filter(r=>deletion.states.get(r.id)?.mine)??[];
     const showJob = item.job && !item.display && item.job.status !== "completed";
-    return <Fragment key={JSON.stringify([item.id,item.display])}><article className="bubble">
-    {(!!eligible.length || onForward)&&<MessageMenu receipts={eligible} onForward={onForward} onDelete={receipts=>setDeleteTarget({receipts,broadcast:isBroadcast})}/>}
+    return <Fragment key={JSON.stringify([item.id,item.display])}><article className="bubble" data-mid={mid || undefined}>
+    {(!!eligible.length || onForward || onReply)&&<MessageMenu receipts={eligible} onForward={onForward} onReply={onReply} onDelete={receipts=>setDeleteTarget({receipts,broadcast:isBroadcast})}/>}
+    {quote}
     {item.display?<div className="message-placeholder">{item.display==='revoked'?deletionPlaceholder:'Checking message…'}</div>:<>
       {item.kind && <Preview kind={item.kind} src={item.src} filename={item.filename} recordedDuration={item.recordedDuration} incoming={item.chatId?item:undefined}/>}
       <div className="body-text">{body}</div></>}
@@ -1269,11 +1322,14 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
           <div><h1>{activeKey && !isBroadcast && !groupId ? directLabel(activeKey) : title}{aliases && /^\d+$/.test(activeKey) &&
             <button type="button" className="rename-button" aria-label={(aliases.has(activeKey) ? "Rename" : "Name") + " this contact (only you see it)"} title="Rename for yourself"
               onClick={() => setRenaming(activeKey)}><Icon name="edit" size={15}/></button>}</h1><small>{isBroadcast && numbers.length > 0 && <>{highlightedRecipients(numbers)} · </>}<span role="status">{receiveStatus}</span></small></div>
-          {activeKey && <DateRange compact about="messages"/>}
           {activeKey && <label className="read-preference"><input type="checkbox" checked={allowRead}
             onChange={e=>changeReadPreference(e.target.checked)}/> Allow messages to be read</label>}
-          {/* The customer's CRM campaign and project, filed from here (the same as on the Board). */}
-          {/^[1-9]\d{6,14}$/.test(activeKey) && !groupId && !isBroadcast && <ChatCrm session={inboxSession} phone={activeKey} admin={hasAdminAccess}/>}
+          {/* One compact row: the dates shown, then the customer's CRM campaign, project,
+              stage and reminder bulb (the same as on their Board card). */}
+          {activeKey && <div className="chat-tools">
+            <DateRangeChip about="messages"/>
+            {/^[1-9]\d{6,14}$/.test(activeKey) && !groupId && !isBroadcast && <ChatCrm session={inboxSession} phone={activeKey} admin={hasAdminAccess} alias={aliases?.get?.(activeKey)}/>}
+          </div>}
         </header>
         {deletion.error&&<div className="error" role="alert">{deletion.error}<button type="button" onClick={deletion.refresh}>Retry message status</button></div>}
         <div className="thread" ref={viewport} role="log" aria-label="Chat messages">
@@ -1318,12 +1374,17 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
               id:selectedId.replace(/@s\.whatsapp\.net$/,"@c.us"),alias:photoIds.get(activeKey)?.replace(/@s\.whatsapp\.net$/,"@c.us"),key:activeKey
             })}>Delete from my chats…</button>}
           {labelId && hasAdminAccess && <button className="label-delete-trigger" type="button" disabled={sending} onClick={()=>setDeletingLabel(true)}>Delete campaign…</button>}
+          {replyTo?.key === key && numbers.length === 1 && <div className="reply-bar" role="group" aria-label="Replying to a message">
+            <Icon name="reply" size={16}/>
+            <div className="reply-quote"><strong>Replying to {replyTo.author}</strong><span>{replyTo.text}</span></div>
+            <button type="button" aria-label="Cancel reply" title="Cancel reply" disabled={sending} onClick={()=>{setReplyTo(null);messageField.current?.focus();}}><Icon name="close" size={14}/></button>
+          </div>}
           <div className="compose"><div className="tools" ref={menuBox}>
             <button className="clip" type="button" aria-label="Attach media" aria-expanded={menu} disabled={sending} onClick={()=>setMenu(!menu)}><Icon name="clip"/></button>
             {menu && <div className="popover">{["image","video","document"].map(kind=><button key={kind} type="button" onClick={()=>{setMenu(false);pickers.current[kind].click();}}><Icon name={kind}/>{kind === "image" ? "Photo" : kind === "video" ? "Video" : "Document"}</button>)}
               <button type="button" onClick={()=>{setMenu(false);replaceAttachment({kind:"image",mime:"image/jpeg",url:"",name:"",convert:false});}}><Icon name="link"/>Media link</button></div>}
             {["image","video","document"].map(kind=><input hidden key={kind} type="file" multiple aria-label={"Choose "+kind} ref={el=>pickers.current[kind]=el} accept={kind === "document" ? undefined : formats[kind].join(",")} onChange={e=>pickFile(e,kind)}/>)}
-          </div><textarea ref={messageField} {...quick.fieldProps} hidden={attachment?.kind==="voice"} aria-label={attachment ? "Caption" : "Message"} rows="1" disabled={sending} value={message} placeholder={attachment ? "Add a caption…" : "Type a message, or / for quick replies"} onChange={e=>{setMessage(e.target.value);quick.setCaret(e.target.selectionStart??e.target.value.length);}} onKeyDown={e=>{if(quick.onKeyDown(e))return;if(e.key==="Enter" && !e.shiftKey && !e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form.requestSubmit();}}}/>
+          </div><textarea ref={messageField} {...quick.fieldProps} hidden={attachment?.kind==="voice"} aria-label={attachment ? "Caption" : "Message"} rows="1" disabled={sending} value={message} placeholder={attachment ? "Add a caption…" : "Type a message, or / for quick replies"} onChange={e=>{setMessage(e.target.value);quick.setCaret(e.target.selectionStart??e.target.value.length);}} onKeyDown={e=>{if(quick.onKeyDown(e))return;if(e.key==="Escape" && replyTo){e.preventDefault();setReplyTo(null);return;}if(e.key==="Enter" && !e.shiftKey && !e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form.requestSubmit();}}}/>
           {quick.menu}
           {!panel && numbers.length>0 && !message && !attachment ? <VoiceRecorder key={view+"|"+key} disabled={sending} onError={setError} onDraft={(recording,recordedDuration)=>{
             const src=URL.createObjectURL(recording);blobUrls.current.add(src);

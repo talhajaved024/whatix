@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import Icon from './Icon.jsx';
-import {endsInWords} from '../subscription-alerts.js';
+import {endsInWords,requestRenewal} from '../subscription-alerts.js';
 
 // The announcement an Outsider's realm sees when its demo or monthly subscription
 // ends within 2 days (server: subscriptionNotice in server.js, NOTICE_DAYS in
@@ -24,6 +24,8 @@ export default function SubscriptionNotice({user}){
     window.addEventListener('storage',changed);
     return ()=>window.removeEventListener('storage',changed);
   },[user.username]);
+  // The owner may ask the provider to renew from here: '', 'sending', 'sent' or {error}.
+  const [ask,setAsk]=useState('');
   const ends=sub?Date.parse(sub.endsAt):0;
   const open=!!sub && seen!==stamp && ends>Date.now();
   useEffect(()=>{
@@ -40,7 +42,13 @@ export default function SubscriptionNotice({user}){
     <span className="sub-notice-icon" aria-hidden="true"><Icon name="calendar" size={30}/></span>
     <h2 id="sub-notice-title">{owner?'Your':'Your organisation’s'} Whatix {what} ends {endsInWords(ends)}</h2>
     <p id="sub-notice-desc">It ends on <strong>{when}</strong>. After that, {owner?'nobody in your organisation (you, your Managers and Agents) can':'you can’t'} sign in until it is renewed. Nothing is deleted.</p>
-    <p className="sub-notice-ask">{owner?'Contact your provider to renew it.':'Please remind your administrator to renew it.'}</p>
-    <div className="idle-actions sub-notice-actions"><button type="button" className="idle-keep" autoFocus onClick={close}>OK, I understand</button></div>
+    <p className="sub-notice-ask" role={owner && ask?'status':undefined}>{!owner?'Please remind your administrator to renew it.'
+      :ask==='sent'?'Your renewal request has been sent to your provider.'+(sub.plan==='monthly'?' You can attach your payment receipt on your Subscription page.':''):ask?.error?ask.error:'Contact your provider to renew it, or send them a renewal request now.'}</p>
+    <div className="idle-actions sub-notice-actions">
+      {owner&&ask!=='sent'&&<button type="button" className="idle-leave" disabled={ask==='sending'} onClick={async()=>{
+        setAsk('sending');
+        try{await requestRenewal('');setAsk('sent');}catch(err){setAsk({error:err.message});}
+      }}>{ask==='sending'?'Sending…':'Request renewal'}</button>}
+      <button type="button" className="idle-keep" autoFocus onClick={close}>OK, I understand</button></div>
   </dialog>;
 }

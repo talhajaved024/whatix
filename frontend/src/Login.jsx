@@ -1,7 +1,9 @@
 import {useEffect,useRef,useState} from 'react';
-import {login,takeEndReason} from './auth.js';
+import {login,requestRenewalAtSignIn,takeEndReason} from './auth.js';
 import Constellation from './Constellation.jsx';
 import SplitFlap from './components/SplitFlap.jsx';
+import ReceiptPicker from './receipts/ReceiptPicker.jsx';
+import {putReceipt} from './receipts/receipt-image.js';
 export const Glyph=({d})=><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={d}/></svg>;
 export const paths={user:"M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2",lock:"M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4",eye:"M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6",eyeOff:"M3 3l18 18 M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4 M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a9.6 9.6 0 0 0 5.4-1.6 M9.9 9.9a3 3 0 0 0 4.2 4.2",arrow:"M5 12h14 M13 6l6 6-6 6"};
 // Sign-in pill: leans a little toward the mouse with a light that follows it,
@@ -37,7 +39,24 @@ export default function Login(){
  const shake=()=>{const el=card.current;if(!el)return;el.classList.remove('shake');void el.offsetWidth;el.classList.add('shake');};
  // Arriving here because the session ended (expired, revoked) gets the same visible error as a failed sign-in.
  useEffect(()=>{const why=takeEndReason();if(!why)return;if(why.kind==='success'){setNotice(why.text);return;}setError(why.text);requestAnimationFrame(shake);},[]);
- async function submit(e){e.preventDefault();if(busy)return;setNotice('');setBusy(true);try{await login(username,password);}catch(err){setError(err.message);shake();}finally{setBusy(false);}}
+ // The owner of a realm whose subscription is over may ask the provider to renew it from here.
+ const [renewal,setRenewal]=useState(null);
+ async function submit(e){e.preventDefault();if(busy)return;setNotice('');setBusy(true);setRenewal(null);
+  try{await login(username,password);}
+  catch(err){setError(err.message);if(err.renewalTicket)setRenewal({ticket:err.renewalTicket,plan:err.renewalPlan,kind:err.renewalPlan==='monthly'?'renewal':'demo',receipt:null,note:'',state:'',problem:''});else shake();}
+  finally{setBusy(false);}}
+ async function askRenewal(){
+  if(!renewal||renewal.state==='sending'||renewal.state==='sent')return;
+  setRenewal(r=>({...r,state:'sending',problem:''}));
+  try{await requestRenewalAtSignIn(renewal.ticket,renewal.note.trim(),renewal.kind);}
+  catch(err){setRenewal(r=>r&&{...r,state:'',problem:err.message});return;}
+  // The payment receipt goes after the request (a paid renewal only).
+  if(renewal.receipt && renewal.kind==='renewal'){
+   try{await putReceipt('/api/auth/renewal-request/receipt',renewal.receipt,{plain:true,headers:{'X-Renewal-Ticket':renewal.ticket}});}
+   catch(err){setRenewal(r=>r&&{...r,state:'sent',problem:'Your request was sent, but not the receipt: '+err.message});return;}
+  }
+  setRenewal(r=>r&&{...r,state:'sent'});
+ }
  // Pointer-tracked sheen on the glass; purely decorative, skipped for touch.
  const track=e=>{if(e.pointerType!=='mouse')return;const r=card.current.getBoundingClientRect();card.current.style.setProperty('--mx',`${e.clientX-r.left}px`);card.current.style.setProperty('--my',`${e.clientY-r.top}px`);};
  const keys=e=>setCaps(e.getModifierState?.('CapsLock'));
@@ -53,6 +72,20 @@ export default function Login(){
    {caps&&<small id="auth-caps" className="auth-caps" role="status">Caps Lock is on</small>}
    {notice&&!error&&<div className="auth-notice" role="status">{notice}</div>}
    {error&&<div id="auth-error" className="auth-error" role="alert">{error}</div>}
+   {renewal&&<div className="auth-renewal" role="group" aria-label="Ask your provider to renew">
+    {renewal.state==='sent'?<><p role="status"><strong>Request sent.</strong> Your provider has been asked to {renewal.kind==='demo'?'extend your demo':'renew your subscription'}{renewal.receipt&&!renewal.problem?', with your payment receipt':''}. You can sign in again once they have.</p>
+     {renewal.problem&&<small role="alert">{renewal.problem}</small>}</>:<>
+     <p>You are the account owner: you can ask your provider to renew it from here.</p>
+     {renewal.plan!=='monthly'&&<div className="auth-renewal-kind" role="radiogroup" aria-label="You are asking for">
+      {[['renewal','A paid subscription'],['demo','More demo days']].map(([key,label])=><button key={key} type="button" role="radio" aria-checked={renewal.kind===key}
+       className={renewal.kind===key?'on':undefined} onClick={()=>setRenewal(r=>({...r,kind:key}))}>{label}</button>)}
+     </div>}
+     {renewal.kind==='renewal'&&<ReceiptPicker value={renewal.receipt} disabled={renewal.state==='sending'} onChange={receipt=>setRenewal(r=>r&&{...r,receipt})}/>}
+     <textarea rows={2} maxLength={300} value={renewal.note} placeholder="Message for your provider (optional)" aria-label="Message for your provider"
+      onChange={e=>setRenewal(r=>({...r,note:e.target.value}))}/>
+     {renewal.problem&&<small role="alert">{renewal.problem}</small>}
+     <button type="button" disabled={renewal.state==='sending'} onClick={askRenewal}>{renewal.state==='sending'?'Sending…':'Request renewal'}</button></>}
+   </div>}
    <SubmitButton busy={busy} ready={!!username&&!!password}/>
    <small className="auth-foot">Authorized access only</small>
   </form><footer className="auth-copy">© {new Date().getFullYear()} Brand Matrix. All rights reserved.</footer></main>;

@@ -75,7 +75,7 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
     const put=(to,at)=>setData(d=>d&&{...d,clients:d.clients.map(c=>c.id===client.id?{...c,stage:to,stageAt:at??c.stageAt}:c)});
     put(stage,new Date().toISOString());setError('');moving.current++;
     setUndo(undoing?null:{client:{...client,stage},from:before,to:stage});
-    try{await crmApi('/clients/'+client.id,{method:'PATCH',body:{stage}});}
+    try{await crmApi('/clients/'+client.id,{method:'PATCH',body:{stage}});announceClients();}
     catch(err){put(before,client.stageAt);setUndo(null);setError(err.message);if(err.status===404)load();}
     finally{moving.current--;}
   }

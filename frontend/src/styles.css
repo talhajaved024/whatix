@@ -1231,3 +1231,44 @@ main:not(.auth-screen),.admin-panel{view-transition-name:workspace}
 .um-usage svg{flex:none;color:#167456}
 .um-usage.full{color:#8a4b00;border-color:#f3d39a;background:#fff7e6}.um-usage.full svg{color:#b7791f}
 .user-limit .sub-notice-icon{color:#b7791f}
+/* Sign-in refused because the subscription is over: the owner asks for a renewal (Login.jsx). */
+.auth-renewal{display:grid;gap:8px;padding:11px 12px;font-size:13px;line-height:1.45;color:#dff3e7;border:1px solid #a8e9bd47;border-radius:10px;background:#a8e9bd14;animation:auth-in .25s ease both}
+.auth-card .auth-renewal p{margin:0;color:#dff3e7}
+.auth-renewal textarea{width:100%;min-height:52px;padding:8px 10px;font:inherit;font-size:13px;color:#f3fbf5;resize:vertical;border:1px solid #ffffff33;border-radius:9px;background:#0d262199;outline:none}
+.auth-renewal textarea::placeholder{color:#bad1c6}
+.auth-renewal textarea:focus{border-color:var(--g-mint)}
+.auth-renewal small{color:var(--g-err)}
+.auth-renewal button{justify-self:start;padding:7px 14px;font:inherit;font-size:13px;font-weight:700;color:#0d2621;border-radius:999px;background:var(--g-mint);cursor:pointer}
+.auth-renewal button:disabled{opacity:.7;cursor:progress}
+/* The sign-in screen's request: what is asked, and the receipt picker on the dark glass. */
+.auth-renewal .auth-renewal-kind{display:flex;flex-wrap:wrap;gap:6px}
+.auth-renewal .auth-renewal-kind button{padding:5px 12px;font-weight:600;color:#dff3e7;border:1px solid #ffffff40;background:transparent}
+.auth-renewal .auth-renewal-kind button.on{color:#0d2621;border-color:var(--g-mint);background:var(--g-mint)}
+.auth-renewal .receipt-add{color:#dff3e7;border-color:#a8e9bd73;background:#0d262166}
+.auth-renewal .receipt-add:hover:not(:disabled){background:#0d2621a6;border-color:var(--g-mint)}
+.auth-renewal .receipt-add small{color:#bad1c6}
+.auth-renewal .receipt-chosen{color:#f3fbf5;border-color:#ffffff33;background:#0d262199}
+.auth-renewal .receipt-chosen small{color:#bad1c6}
+.auth-renewal .receipt-small{padding:4px 10px;font-size:12.5px;color:#0d2621;background:#dff3e7}
+.auth-renewal .receipt-error{color:var(--g-err)}
+/* Replies (App.jsx): Reply in a message's menu, the quote on top of a reply (click to
+   scroll to the quoted message), and the bar above the composer while replying. */
+.message-reply{padding:5px 9px;border-radius:6px;background:white;color:#145c48}
+.bubble-quote{display:grid;gap:1px;width:100%;margin:2px 0 6px;padding:5px 9px 6px;font:inherit;text-align:left;color:#31483f;border:0;border-left:3px solid #6f5fd0;border-radius:4px 8px 8px 4px;background:#0000000d;cursor:pointer}
+.bubble-quote.mine{border-left-color:#167456}
+.bubble-quote:disabled{cursor:default}
+.bubble-quote:not(:disabled):hover{background:#00000017}
+.bubble-quote:focus-visible{outline:2px solid #167456;outline-offset:1px}
+.bubble-quote strong{font-size:12px;color:#5a4bc0}.bubble-quote.mine strong{color:#167456}
+.bubble-quote span{display:-webkit-box;overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;font-size:12.5px;line-height:1.35;white-space:pre-wrap;overflow-wrap:anywhere;color:#4d6359}
+.quoted-flash{animation:quoted-flash 1.5s ease-out}
+@keyframes quoted-flash{0%,35%{box-shadow:0 0 0 3px #f5c76a,0 4px 14px #183a3412}100%{box-shadow:0 1px 2px #183a341f,0 4px 14px #183a3412}}
+.reply-bar{display:flex;align-items:center;gap:9px;margin:0 0 6px;padding:7px 8px 7px 12px;border-left:3px solid #167456;border-radius:4px 12px 12px 4px;background:#eef7f1;animation:reply-in .15s ease-out both}
+.reply-bar>svg{flex:none;color:#167456}
+.reply-quote{flex:1;display:grid;min-width:0}
+.reply-quote strong{font-size:12px;color:#167456}
+.reply-quote span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:#4d6359}
+.reply-bar button{flex:none;display:inline-grid;place-items:center;width:28px;height:28px;padding:0;color:#4d6359;border:0;border-radius:50%;background:transparent;cursor:pointer}
+.reply-bar button:hover{background:#d9ece2}
+@keyframes reply-in{from{opacity:0;transform:translateY(4px)}}
+@media(prefers-reduced-motion:reduce){.quoted-flash,.reply-bar{animation:none}}

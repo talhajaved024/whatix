@@ -129,7 +129,8 @@ export function accountStore(db,admin,cipher){
         if(!unchanged(row,checked))return {status:401};
         if(row.BAN_LOGIN || row.REALM_BANNED)return {status:403};
         // The realm's demo or subscription is over (subscriptions.js). Said only to someone who knows the password.
-        if(row.REALM_ENDS && Date.parse(row.REALM_ENDS)<=Date.now())return {status:403,error:SUBSCRIPTION_ENDED};
+        // Its owner (`ended`) may still ask the provider to renew (server.js renewal tickets).
+        if(row.REALM_ENDS && Date.parse(row.REALM_ENDS)<=Date.now())return {status:403,error:SUBSCRIPTION_ENDED,ended:{owner:row.REALM===row.ID,realm:row.REALM}};
         const result=verified(profile(row),false);
         if(result.status!==200)return result;
         if(row.USER_IP!==ip)await s.run('UPDATE users SET USER_IP=? WHERE ID=?',[ip,row.ID]);

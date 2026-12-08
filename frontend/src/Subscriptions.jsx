@@ -2,6 +2,9 @@ import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import Icon from './components/Icon.jsx';
 import {authorizedFetch} from './auth.js';
 import {announceSubscriptions,endsInWords} from './subscription-alerts.js';
+import ReceiptPicker from './receipts/ReceiptPicker.jsx';
+import ReceiptViewer from './receipts/ReceiptViewer.jsx';
+import {putReceipt,shrinkReceipt} from './receipts/receipt-image.js';
 import './campaigns.css';
 import './crm.css';
 import './subscriptions.css';
@@ -20,8 +23,20 @@ import './subscriptions.css';
 //   otherwise, usually after a payment for extra users). When the owner reaches the
 //   limit their request shows here and in the bell, until the limit is changed or the
 //   request is dismissed. A realm of our own has no limit.
+// - Renewal requests: an owner whose subscription is ending or over asks for a renewal
+//   (with an optional message). It shows on the realm's row, in its dialog and in the
+//   bell until it is renewed, given demo days, tagged as our own or dismissed.
+//   It says what is asked: a paid renewal (possibly with the owner's payment receipt)
+//   or more demo days.
+// - Payment receipts: renewing files the owner's receipt under the renewal. Recording a
+//   renewal or a user-limit payment can carry one (shrunk in the browser, sent after
+//   the entry is saved), and any paid history entry can get one attached, replaced or
+//   removed later. A receipt's picture is only downloaded when it is opened.
 const POLL=60000;
-const FILTERS=[['','All'],['demo','Demo'],['active','Active'],['expired','Expired'],['soon','Ending soon'],['users','Asking for users'],['own','Our own']];
+const PAID=['renewed','users_limit'];
+const adminReceipt=(id,receiptId)=>'/api/admin/subscriptions/'+id+'/receipts/'+receiptId;
+const entryReceipt=(id,eventId)=>'/api/admin/subscriptions/'+id+'/events/'+eventId+'/receipt';
+const FILTERS=[['','All'],['demo','Demo'],['active','Active'],['expired','Expired'],['soon','Ending soon'],['requests','Requests'],['own','Our own']];
 const MONTHS=[1,3,6,12];
 const STATUS={demo:'Demo',active:'Active',expired:'Expired',own:'Our own',none:'Not set'};
 const day=iso=>iso?new Date(iso).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'';
@@ -68,14 +83,19 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
   const [mode,setMode]=useState('');
   const [months,setMonths]=useState(1);const[days,setDays]=useState(7);const[amount,setAmount]=useState('');const[note,setNote]=useState('');
   const [limit,setLimit]=useState(20);
+  // The receipt to file with the payment being recorded; the receipt being looked at
+  // ({path, subtitle}); the history entry a chosen picture goes to; one armed for removal.
+  const [receipt,setReceipt]=useState(null);const[viewing,setViewing]=useState(null);
+  const fileInput=useRef(null);const attachTo=useRef(null);const[removing,setRemoving]=useState(null);
+  useEffect(()=>{if(removing===null)return;const timer=setTimeout(()=>setRemoving(null),5000);return ()=>clearTimeout(timer);},[removing]);
   useEffect(()=>{const d=dialog.current;if(d&&!d.open)d.showModal();},[]);
   useEffect(()=>{let live=true;api('/'+id).then(body=>{if(live)setItem(body);}).catch(err=>{if(live)setError(err.message);});return ()=>{live=false;};},[id]);
-  const open=next=>{setMode(mode===next?'':next);setError('');setNote('');setAmount('');if(next==='users')setLimit(Math.max(item.userLimit,item.usedUsers)+1);};
-  // The owner's request answered without changing the limit.
-  async function dismissRequest(){
+  const open=next=>{setMode(mode===next?'':next);setError('');setNote('');setAmount('');setReceipt(null);if(next==='users')setLimit(Math.max(item.userLimit,item.usedUsers)+1);};
+  // The owner's request ('users-request' or 'renewal-request') answered without a change.
+  async function dismissRequest(which='users-request'){
     if(busy)return;
     setBusy(true);setError('');
-    try{setItem(await api('/'+id+'/users-request',undefined,'DELETE'));onChanged();}
+    try{setItem(await api('/'+id+'/'+which,undefined,'DELETE'));onChanged();}
     catch(err){setError(err.message);}
     finally{setBusy(false);}
   }
@@ -89,7 +109,32 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
         :mode==='users'?{limit:Number(limit),amount:amount.trim()||undefined,note:note.trim()||undefined}:mode==='own'?{own:!item.own,note:note.trim()||undefined}:{note:note.trim()||undefined};
       const saved=await api('/'+id+'/'+mode,body);
       setItem(saved);setMode('');onChanged();
+      // The receipt goes under the entry just recorded (the newest of its kind).
+      const entry=receipt && (mode==='renew' || mode==='users') && saved.history.find(e=>e.kind===(mode==='renew'?'renewed':'users_limit'));
+      if(entry){
+        try{setItem(await putReceipt(entryReceipt(id,entry.id),receipt));}
+        catch(err){setError('Saved, but the receipt was not filed: '+err.message+' Attach it from the history below.');}
+      }
+      setReceipt(null);
     }catch(err){setError(err.message);}
+    finally{setBusy(false);}
+  }
+  // A history entry's receipt: attach or replace (a picture chosen now), or remove.
+  function chooseFor(eventId){attachTo.current=eventId;fileInput.current?.click();}
+  async function attachChosen(event){
+    const file=event.target.files?.[0],eventId=attachTo.current;
+    event.target.value='';
+    if(!file || !eventId || busy)return;
+    setBusy(true);setError('');
+    try{setItem(await putReceipt(entryReceipt(id,eventId),await shrinkReceipt(file)));}
+    catch(err){setError(err.message);}
+    finally{setBusy(false);}
+  }
+  async function removeReceipt(eventId){
+    if(removing!==eventId){setRemoving(eventId);return;}
+    setRemoving(null);setBusy(true);setError('');
+    try{setItem(await api('/'+id+'/events/'+eventId+'/receipt',undefined,'DELETE'));}
+    catch(err){setError(err.message);}
     finally{setBusy(false);}
   }
   const paid=item?.plan==='monthly',over=item?.status==='expired'||item?.status==='none';
@@ -106,11 +151,21 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
         {item.status==='expired'&&!item.banned&&<small>Nobody of this realm can sign in. Renew to give access back; nothing of theirs was erased.</small>}
         {item.due&&<small>Everyone of this realm is shown an “ends soon” notice each time they sign in, until you renew.</small>}
       </div>
+      {item.renewalRequest&&<div className="sub-users asked sub-renewal" role="status">
+        <Icon name="calendar" size={16}/>
+        <span><strong>{item.renewalRequest.kind==='demo'?'The owner asks for more demo days':item.plan==='monthly'?'The owner asks for a renewal':'The owner asks to start a paid subscription'}</strong> · {stamp(item.renewalRequest.at)}{item.renewalRequest.tries>1?' ('+item.renewalRequest.tries+' tries)':''}
+          {item.renewalRequest.note&&<q>{item.renewalRequest.note}</q>}
+          {item.renewalRequest.receipt&&<button type="button" className="receipt-chip" onClick={()=>setViewing({path:adminReceipt(id,item.renewalRequest.receipt.id),subtitle:'Sent by @'+item.username+' with the renewal request'})}>
+            <Icon name="clip" size={12}/>View payment receipt</button>}
+          <small>{item.renewalRequest.kind==='demo'?'Adding demo days'+(item.plan==='monthly'?'':' or renewing'):'Renewing'+(item.plan==='monthly'?'':' or adding demo days')} answers it.
+            {item.renewalRequest.receipt&&' Renewing files the receipt under the renewal; anything else deletes it.'}</small></span>
+        <button type="button" className="sub-act" disabled={busy} onClick={()=>dismissRequest('renewal-request')}>Dismiss</button>
+      </div>}
       {!item.own&&item.userLimit!=null&&<div className={'sub-users'+(item.usersRequest?' asked':item.usedUsers>=item.userLimit?' full':'')}>
         <Icon name="users" size={16}/>
         <span><strong>{item.usedUsers} of {item.userLimit} users</strong> in use, owner included.
           {item.usersRequest&&<> The owner asked for more users on {stamp(item.usersRequest.at)}{item.usersRequest.tries>1?' ('+item.usersRequest.tries+' tries)':''}.</>}</span>
-        {item.usersRequest&&<button type="button" className="sub-act" disabled={busy} onClick={dismissRequest}>Dismiss request</button>}
+        {item.usersRequest&&<button type="button" className="sub-act" disabled={busy} onClick={()=>dismissRequest()}>Dismiss request</button>}
       </div>}
       <div className="sub-actions">
         {item.own?<button type="button" className={'sub-act'+(mode==='own'?' on':'')} aria-expanded={mode==='own'} onClick={()=>open('own')}><Icon name="close" size={15}/>Remove the “Our own” tag</button>:<>
@@ -131,7 +186,9 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
             <label><span>Months</span><input type="number" min={1} max={24} step={1} required value={months} onChange={e=>setMonths(e.target.value)}/></label>
             <label><span>Amount <small>(optional)</small></span><input type="text" maxLength={40} value={amount} placeholder="e.g. 5000 PKR" onChange={e=>setAmount(e.target.value)}/></label>
           </div>
-          <p className="sub-hint">{over?'The new period starts today.':'The months are added after the '+day(item.endsAt)+', so no day already given is lost.'}</p>
+          <p className="sub-hint">{over?'The new period starts today.':'The months are added after the '+day(item.endsAt)+', so no day already given is lost.'}
+            {item.renewalRequest?.receipt&&(receipt?' The receipt below replaces the one the owner sent.':' The payment receipt the owner sent is filed with this renewal.')}</p>
+          <ReceiptPicker value={receipt} onChange={setReceipt} disabled={busy} label={item.renewalRequest?.receipt?'Use another receipt':'Attach payment receipt'}/>
         </>}
         {mode==='users'&&<>
           <div className="crm-when">
@@ -141,6 +198,7 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
           <p className={'sub-hint'+(Number(limit)<item.usedUsers?' warn':'')}>{Number(limit)<item.usedUsers
             ?'This realm already has '+item.usedUsers+' users. Nobody is removed, but no one new can be added until it has fewer than '+Number(limit)+'.'
             :'In use now: '+item.usedUsers+'. With '+(Number(limit)||0)+' allowed, '+Math.max(0,(Number(limit)||0)-item.usedUsers)+' more can be added.'+(item.usersRequest?' This answers the owner’s request.':'')}</p>
+          <ReceiptPicker value={receipt} onChange={setReceipt} disabled={busy}/>
         </>}
         {mode==='demo'&&<label><span>Extra demo days</span><input type="number" min={1} max={90} step={1} required value={days} onChange={e=>setDays(e.target.value)}/></label>}
         {mode==='own'&&<p className="sub-hint">{item.own
@@ -160,9 +218,17 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
           <div><strong>{eventText(event)}</strong>{event.amount&&<span className="sub-amount">{event.amount}</span>}</div>
           <small>{stamp(event.createdAt)}{event.actor&&' · by '+event.actor}{!['ended','own_set','users_limit'].includes(event.kind)&&(event.kind!=='own_cleared'||event.days)&&' · runs until '+day(event.endsAt)}</small>
           {event.note&&<p>{event.note}</p>}
+          {PAID.includes(event.kind)&&<div className="sub-entry-receipt">
+            {event.receiptId&&<button type="button" className="receipt-chip" onClick={()=>setViewing({path:adminReceipt(id,event.receiptId),subtitle:eventText(event)+' · '+stamp(event.createdAt)})}>
+              <Icon name="clip" size={12}/>Receipt</button>}
+            <button type="button" className="receipt-small" disabled={busy} onClick={()=>chooseFor(event.id)}>{event.receiptId?'Replace':'Attach receipt'}</button>
+            {event.receiptId&&<button type="button" className="receipt-small danger" disabled={busy} onClick={()=>removeReceipt(event.id)}>{removing===event.id?'Press again to remove':'Remove'}</button>}
+          </div>}
         </li>)}
         {!item.history.length&&<li className="sub-none">Nothing recorded yet.</li>}
       </ol>
+      <input ref={fileInput} type="file" accept="image/*" hidden onChange={attachChosen}/>
+      {viewing&&<ReceiptViewer path={viewing.path} subtitle={viewing.subtitle} onClose={()=>setViewing(null)}/>}
     </>}
   </dialog>;
 }
@@ -190,9 +256,9 @@ export default function Subscriptions({id,labelledBy,focus}){
   const needle=search.trim().toLowerCase();
   const shown=useMemo(()=>all.filter(item=>{
     if(needle&&![item.name,item.username].some(value=>String(value??'').toLowerCase().includes(needle)))return false;
-    return !filter||(filter==='soon'?item.endingSoon:filter==='users'?!!item.usersRequest:item.status===filter);
+    return !filter||(filter==='soon'?item.endingSoon:filter==='requests'?!!(item.usersRequest||item.renewalRequest):item.status===filter);
   }),[all,needle,filter]);
-  const count=key=>!summary?0:key===''?summary.total:key==='soon'?summary.endingSoon:key==='users'?summary.usersRequests??0:summary[key]??0;
+  const count=key=>!summary?0:key===''?summary.total:key==='soon'?summary.endingSoon:key==='requests'?all.filter(item=>item.usersRequest||item.renewalRequest).length:summary[key]??0;
   return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel sub-panel">
     <header className="admin-head">
       <div><h1>Subscriptions</h1><p>{!data?'Loading…':'Each Outsider starts on a '+data.demoDays+'-day demo, then runs month by month. When the period ends, their whole realm cannot sign in until you renew.'}</p></div>
@@ -221,7 +287,7 @@ export default function Subscriptions({id,labelledBy,focus}){
       :<ul className="sub-list">
         {shown.map(item=><li key={item.id}>
           <button type="button" className={'sub-row '+tone(item)} onClick={()=>setOpened(item.id)} aria-label={'Subscription of '+(item.name||item.username)+': '+STATUS[item.status]+', '+remaining(item)}>
-            <span className="sub-who"><strong>{item.name||item.username}{item.usersRequest&&<em className="sub-asks">Asks for more users</em>}</strong>
+            <span className="sub-who"><strong>{item.name||item.username}{item.renewalRequest&&<em className="sub-asks renew">Requests renewal</em>}{item.usersRequest&&<em className="sub-asks">Asks for more users</em>}</strong>
               <small>@{item.username} · {item.own||item.userLimit==null?plural(item.usedUsers,'user'):item.usedUsers+' of '+item.userLimit+' users'}{item.banned&&' · banned'}</small></span>
             <Badge item={item}/>
             <span className="sub-left">{remaining(item)}</span>
