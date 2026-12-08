@@ -1903,7 +1903,9 @@ async function createInboxRouter(SESSION){
     res.set('Retry-After',String(labelAddLimit.retryAfter(req.userId)));
     res.status(429).json({error:'Too many campaign changes. Wait a moment and try again.'});
   });
-  app.use('/api/business-labels',businessLabelRoutes(WAHA,SESSION,wahaHeaders,adminAccess,{idsFor:phone=>[...chats.idsFor(phone),...board.idsOf(phone)]}));
+  // changed: a confirmed move shows on the CRM board at once, even while WhatsApp's label lists still lag.
+  app.use('/api/business-labels',businessLabelRoutes(WAHA,SESSION,wahaHeaders,adminAccess,{idsFor:phone=>[...chats.idsFor(phone),...board.idsOf(phone)],
+    changed:(contact,add,remove)=>board.applied(contact,add,remove)}));
   app.put('/api/reaction',async(req,res)=>{
     const {messageId,reaction}=req.body || {};
     const chatId=typeof messageId==='string' && /^(?:true|false)_(\d+@(?:c\.us|lid|s\.whatsapp\.net))_/.exec(messageId)?.[1];

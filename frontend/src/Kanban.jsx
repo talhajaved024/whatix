@@ -31,7 +31,8 @@ const since=iso=>{
 export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
   const [user,setUser]=useState('');const[project,setProject]=useState('');const[campaign,setCampaign]=useState('');
   // Only customers whose chat was last active in these dates (this month until changed).
-  const range=useDateRange();
+  // The Board's own dates: today until the person picks another range (date-range.js).
+  const range=useDateRange('board');
   const number=useCrmNumber(),session=number.value;
   const path=crmPath('/clients',{session,user,project,campaign});
   // Opened again: what it showed last, at once (refreshed right after).
@@ -123,7 +124,7 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
         {number.shown&&<Dropdown variant="pill" icon="phone" label="WhatsApp number" value={session} options={number.options} onChange={number.choose}/>}
         {admin&&<Dropdown variant="pill" icon="users" label="Show clients of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
         {admin&&<Dropdown variant="pill" icon="folder" label="Project" value={project} options={filterOptions('projects',lists.projects)} onChange={setProject}/>}
-        <DateRange compact about="customers"/>
+        <DateRange compact about="customers" scope="board"/>
         <label className="cp-search"><Icon name="search" size={16}/><span className="idle-sr">Search clients</span>
           <input type="search" value={search} placeholder={admin?'Search number, name, user, project or campaign':'Search number, name, project or campaign'} onChange={e=>setSearch(e.target.value)}/></label>
       </div>

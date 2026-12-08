@@ -16,7 +16,10 @@ export const isBusinessLabel=label=>label?.id!=null && label.isActive!==false &&
 
 // idsFor(phone): every chat ID that customer's labels may be under (the phone's own and
 // linked IDs known to be the same customer), read from memory; the phone's own when not given.
-export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor}={}){
+// changed(contactId, add, remove): a customer's labels were changed and WhatsApp confirmed it
+// (the CRM board shows it at once, label-board.js applied). confirmWaits: how long to wait
+// for that confirmation (ms between reads; tests shorten it).
+export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,changed,confirmWaits=[0,300,700,1500]}={}){
   const router=express.Router();
   const endpoint=base+'/api/'+encodeURIComponent(session)+'/labels';
   const pending=new Map();
@@ -112,6 +115,19 @@ export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor}={}
   //   first, as above). Removed labels are taken off every chat ID known to be
   //   this customer (idsFor), since a label can sit on the linked-ID chat.
   // - Changes to one customer run one after another.
+  // - Added labels go on the chat that carried a label being removed (a move), so the
+  //   customer is moved within the same chat WhatsApp shows them under: today that is
+  //   often their linked-ID (@lid) chat, and a label put on the phone's chat instead
+  //   could be ignored by WhatsApp. With nothing removed, on the customer's own chat.
+  // - Confirmed before answering: WhatsApp applies a label change a moment after it is
+  //   accepted, so each changed chat's labels are read back (confirmWaits) until they
+  //   show it. Unconfirmed: 409, and the board puts the card back and says so, instead
+  //   of answering "done" and letting the card jump back on the next read.
+  const readChat=async id=>{
+    const list=await request(endpoint+'/chats/'+encodeURIComponent(id));
+    if(!Array.isArray(list) || list.some(label=>label?.id==null))throw new Error('Invalid chat labels');
+    return list.map(label=>String(label.id));
+  };
   const labelList=value=>Array.isArray(value) && value.length<=20 && value.every(id=>typeof id==='string' && /^[A-Za-z0-9_-]{1,100}$/.test(id))?[...new Set(value)]:null;
   router.post('/chat-labels',async(req,res)=>{
     const chat=contactId(req.body?.contactId);
@@ -140,29 +156,43 @@ export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor}={}
           if(!isBusinessLabel(label))throw Object.assign(new Error('Choose an active business label'),{status:422});
         }
       }
-      let changed=false;
+      // Every chat ID of this customer, with the labels it carries now.
+      const found=[];
       for(const id of ids){
-        const path=endpoint+'/chats/'+encodeURIComponent(id);
-        let current;
-        try{
-          const list=await request(path);
-          if(!Array.isArray(list) || list.some(label=>label?.id==null))throw new Error('Invalid chat labels');
-          current=list.map(label=>String(label.id));
-        }catch(error){
+        try{found.push({id,current:await readChat(id)});}
+        catch(error){
           // Another ID of the same customer that WhatsApp has no chat for: nothing to change there.
           if(id!==target)continue;
           throw error;
         }
-        const next=current.filter(label=>!remove.includes(label));
-        if(id===target)for(const label of add)if(!next.includes(label))next.push(label);
-        if(next.length===current.length && next.every(label=>current.includes(label)))continue;
-        await request(path,'PUT',{labels:next.map(label=>({id:label}))});
-        changed=true;
       }
-      return changed?'changed':'unchanged';
+      const holder=(remove.length && found.find(entry=>entry.current.some(label=>remove.includes(label)))?.id) || target;
+      if(add.length && !found.some(entry=>entry.id===holder))throw Object.assign(new Error('This customer’s chat could not be read. Try again.'),{status:409});
+      const written=[];
+      for(const {id,current} of found){
+        const next=current.filter(label=>!remove.includes(label));
+        if(id===holder)for(const label of add)if(!next.includes(label))next.push(label);
+        if(next.length===current.length && next.every(label=>current.includes(label)))continue;
+        await request(endpoint+'/chats/'+encodeURIComponent(id),'PUT',{labels:next.map(label=>({id:label}))});
+        written.push(id);
+      }
+      for(const id of written){
+        let confirmed=false;
+        for(const wait of confirmWaits){
+          if(wait)await delay(wait);
+          const now=await readChat(id).catch(()=>null);
+          if(now && !now.some(label=>remove.includes(label)) && (id!==holder || add.every(label=>now.includes(label)))){confirmed=true;break;}
+        }
+        if(!confirmed)throw Object.assign(new Error('WhatsApp has not confirmed the label change yet. Check the board again in a moment.'),{status:409});
+      }
+      return written.length?'changed':'unchanged';
     });
     pending.set(chat,update);
-    try{res.json({chatId:target,status:await update});}
+    try{
+      const status=await update;
+      if(status==='changed')try{changed?.(chat,add,remove);}catch{ /* the board reads it again anyway */ }
+      res.json({chatId:target,status});
+    }
     catch(error){failure(res,error);}
     finally{if(pending.get(chat)===update)pending.delete(chat);}
   });

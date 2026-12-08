@@ -248,7 +248,7 @@ export default function LabelBoard({session,canChoose,numberLabel,admin,clients,
                 </div>
               </article>;
             })}
-            {!cards.length&&!target&&<p className="crm-column-empty"><Icon name="contacts" size={22}/>{needle||narrowed?'No match here':dated&&label.total>0?'No chat active in '+rangeLabel(range):label.total>0&&!admin?'None of this label’s chats are assigned to you':'No customer carries this label yet'}</p>}
+            {!cards.length&&!target&&<p className="crm-column-empty"><Icon name="contacts" size={22}/>{needle||narrowed?'No match here':dated&&label.total>0?'No chat active '+(rangeLabel(range)==='today'?'today':(range.from&&range.from===range.to?'on ':'in ')+rangeLabel(range)):label.total>0&&!admin?'None of this label’s chats are assigned to you':'No customer carries this label yet'}</p>}
             {cards.length>limit&&<NextPage count={limit} total={cards.length} onMore={()=>setMore(m=>({...m,[label.id]:(m[label.id]??SHOWN)+SHOWN}))}/>}
           </div>
         </section>;

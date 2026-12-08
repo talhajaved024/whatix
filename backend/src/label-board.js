@@ -25,7 +25,15 @@ import {isBusinessLabel} from './business-labels.js';
 //   linked IDs included (the number was re-paired or removed).
 // - stale(): a label or its members were changed through Whatix; the next
 //   request reads again.
+// - applied(contactId, add, remove): a customer's labels were changed through Whatix
+//   and WhatsApp confirmed it (business-labels.js). WhatsApp's list of a label's chats
+//   (what the board reads) can still show the old labels for a while, and the card
+//   jumped back to its old column on the next read. So the change is laid over every
+//   answer until WhatsApp's own lists agree, or for RECENT_MS at most (then WhatsApp's
+//   word stands). A later change to the same customer replaces it. Kept per customer,
+//   at most RECENT_MAX, and forgotten with everything else on reset().
 const DIRECT=/^(\d{1,20})@(c\.us|s\.whatsapp\.net|lid)$/;
+const RECENT_MS=2*60000,RECENT_MAX=500;
 const LID_CACHE=20000,LID_MISS_MS=10*60*1000,LID_PAGE=1000,LID_PAGES=10,LID_LIST_MS=60000;
 const phoneDigits=value=>/^([1-9]\d{5,14})(?::\d+)?@(?:c\.us|s\.whatsapp\.net)$/.exec(typeof value==='string'?value:'')?.[1];
 const lidDigits=value=>/^(\d{1,20})(?::\d+)?@lid$/.exec(typeof value==='string'?value:'')?.[1];
@@ -38,6 +46,38 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,onLe
   maxLabels=60,maxMembers=3000,maxLookups=300}){
   let copy=null,building=null,gen=0,listed=-Infinity,last=null;
   const lids=new Map(),misses=new Map();
+  // customer key -> {member, labels: Map(label ID -> carries it), until}
+  const recent=new Map();
+  const sameMember=(a,b)=>a.phone?a.phone===b.phone:!b.phone && a.lid===b.lid;
+  const order=(a,b)=>!a.phone===!b.phone?(a.phone||a.lid).localeCompare(b.phone||b.lid):a.phone?-1:1;
+  // The answer with the recent changes laid over it (the copy itself is never changed).
+  function overlay(built){
+    if(!recent.size)return built;
+    const t=now();
+    for(const [key,change] of recent)if(change.until<=t)recent.delete(key);
+    if(!recent.size)return built;
+    return {...built,labels:built.labels.map(label=>{
+      let members=label.members,total=label.total;
+      for(const change of recent.values()){
+        const wanted=change.labels.get(label.id);
+        if(wanted===undefined)continue;
+        const has=members.some(member=>sameMember(member,change.member));
+        if(wanted && !has){members=[...members,change.member].sort(order);total++;}
+        else if(!wanted && has){members=members.filter(member=>!sameMember(member,change.member));total=Math.max(0,total-1);}
+      }
+      return members===label.members?label:{...label,members,total};
+    })};
+  }
+  // A fresh read from WhatsApp: the changes it already shows need no laying over any more.
+  function settle(built){
+    for(const [key,change] of recent){
+      for(const [id,wanted] of change.labels){
+        const label=built.labels.find(item=>item.id===id);
+        if(label && !label.failed && label.members.some(member=>sameMember(member,change.member))===wanted)change.labels.delete(id);
+      }
+      if(!change.labels.size)recent.delete(key);
+    }
+  }
   async function each(items,work){
     const queue=[...items];
     await Promise.all(Array.from({length:Math.min(workers,queue.length)},async()=>{
@@ -112,27 +152,40 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,onLe
       return {...label,total:members.length,members:members.slice(0,maxMembers)};
     })};
   }
-  const forget=()=>{gen++;copy=null;building=null;lids.clear();misses.clear();listed=-Infinity;};
+  const forget=()=>{gen++;copy=null;building=null;lids.clear();misses.clear();recent.clear();listed=-Infinity;};
   function get(account){
     // Paired to another phone since the last read: nothing learnt for the old one is kept.
     if(last!==null && last!==account)forget();
     last=account;
-    if(copy && copy.account===account && now()-copy.at<ttlMs)return Promise.resolve(copy);
-    if(building && building.account===account)return building.promise;
+    if(copy && copy.account===account && now()-copy.at<ttlMs)return Promise.resolve(overlay(copy));
+    if(building && building.account===account)return building.promise.then(overlay);
     const mine={account};
     mine.promise=build(account).then(built=>{
-      // Not kept when it was asked to go stale, or reset, while it was read.
-      if(building===mine){copy=built;building=null;}
+      // Not kept when it was asked to go stale, or reset, while it was read (nor trusted to settle changes).
+      if(building===mine){copy=built;building=null;settle(built);}
       return built;
     },error=>{if(building===mine)building=null;throw error;});
     building=mine;
-    return mine.promise;
+    return mine.promise.then(overlay);
   }
   return {get,
     // The linked-ID chats this board resolved to that phone: a label can sit on one
     // of them, so taking a label off a customer must look there too (business-labels.js).
     idsOf(phone){const ids=[];for(const [lid,known] of lids)if(known===String(phone))ids.push(lid+'@lid');return ids.slice(0,3);},
     stale(){copy=null;building=null;},
+    applied(contact,add,remove){
+      const [,digits,server]=DIRECT.exec(typeof contact==='string'?contact:'')??[];
+      if(!digits)return;
+      const phone=server==='lid'?phoneOf(digits):digits;
+      const member=phone?{phone:String(phone)}:{lid:digits};
+      const key=phone?'p:'+phone:'l:'+digits;
+      const change=recent.get(key)??{member,labels:new Map()};
+      for(const id of add)change.labels.set(String(id),true);
+      for(const id of remove)change.labels.set(String(id),false);
+      change.until=now()+RECENT_MS;
+      recent.delete(key);recent.set(key,change);
+      while(recent.size>RECENT_MAX)recent.delete(recent.keys().next().value);
+    },
     reset(){forget();last=null;}};
 }
 

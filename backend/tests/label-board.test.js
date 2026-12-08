@@ -138,3 +138,30 @@ test('each member carries when their chat was last active, and a regular user on
   // Without activity asked for, the answer is as before.
   assert.equal(boardView(copy).stamp,undefined);
 });
+
+test('a confirmed move shows at once, while WhatsApp\'s label lists still lag, until they agree',async()=>{
+  let clock=0;
+  const chats={1:[{id:'923001@c.us'},{id:'923002@c.us'}],2:[]};
+  const source=waha(LABELS,chats);
+  const board=labelBoard({read:source.read,now:()=>clock,ttlMs:30000});
+  const members=async()=>(await board.get('111')).labels.map(l=>l.id+':'+l.members.map(m=>m.phone).join(','));
+  assert.deepEqual(await members(),['1:923001,923002','2:']);
+  // Moved from Hot to Cold; WhatsApp still lists the customer under Hot.
+  board.applied('923001@c.us',['2'],['1']);board.stale();
+  assert.deepEqual(await members(),['1:923002','2:923001']);
+  assert.deepEqual((await board.get('111')).labels.map(l=>l.total),[1,1]);
+  // WhatsApp catches up: its own lists say the same, nothing is laid over any more.
+  chats[1]=[{id:'923002@c.us'}];chats[2]=[{id:'923001@c.us'}];
+  board.stale();assert.deepEqual(await members(),['1:923002','2:923001']);
+  chats[2]=[];board.stale();
+  assert.deepEqual(await members(),['1:923002','2:'],'once settled, WhatsApp\'s word stands');
+  // One WhatsApp never agrees with: shown for two minutes at most, then WhatsApp's word stands.
+  board.applied('923002@c.us',['2'],['1']);board.stale();
+  assert.deepEqual(await members(),['1:','2:923002']);
+  clock+=2*60000;board.stale();
+  assert.deepEqual(await members(),['1:923002','2:']);
+  // Forgotten with everything else when the number is re-paired.
+  board.applied('923002@c.us',['2'],['1']);board.reset();
+  assert.deepEqual(await members(),['1:923002','2:']);
+  board.applied('not a chat',['2'],[]);   // ignored
+});
