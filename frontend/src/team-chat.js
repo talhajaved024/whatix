@@ -9,7 +9,14 @@ import {checkSession,sessionRevoked,signedInElsewhere} from './auth.js';
 
 export const GROUP='group';
 export const isPrivileged=role=>role==='admin' || role==='super_user';
-export const roleLabel=role=>role==='super_user'?'Super Admin':role==='admin'?'Admin':'';
+// A contact's tier (backend team-chat.js): super, main (an Outsider: their realm's Main
+// Admin), manager / agent (an Outsider's people), admin / user (the Super Admin's own realm).
+const TIERS={super:[0,'Super Admin'],main:[1,'Main Admin'],manager:[2,'Manager'],admin:[2,'Admin'],agent:[3,'Agent'],user:[3,'']};
+const tierOf=contact=>TIERS[contact?.tier]??(contact?.role==='super_user'?TIERS.super:contact?.role==='admin'?TIERS.admin:TIERS.user);
+export const roleLabel=contact=>tierOf(contact)[1];
+// The contact list's order: by rank (Super Admin, Main Admin, Managers, Agents), then
+// online first, then by name, so everyone sees their organisation top-down.
+export const byRank=(a,b)=>(tierOf(a)[0]-tierOf(b)[0]) || (b.online-a.online) || a.name.localeCompare(b.name);
 export const initials=name=>String(name||'?').split(/\s+/).filter(Boolean).slice(0,2).map(word=>[...word][0].toUpperCase()).join('')||'?';
 // Closing this chat ends it for the other person (super user ↔ regular user).
 export const endsOnClose=(me,contact)=>me?.role==='super_user' && contact?.role==='user';

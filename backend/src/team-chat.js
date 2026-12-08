@@ -90,7 +90,12 @@ export function teamChat({server,authenticate,directory,allowedOrigin,otherUpgra
     for(const ws of entry.sockets)if(ws!==except)send(ws,payload);
     return true;
   };
-  const publicUser=({id,username,name,role})=>({id,username,name,role});
+  // tier: where the person stands, for the contact list's order and labels (frontend
+  // team-chat.js): super (the Super Admin), main (an Outsider: the Main Admin of their
+  // realm), manager / agent (an Outsider's admins and regular users), admin / user (the
+  // Super Admin's own realm). Nothing else about the account is sent.
+  const tierOf=({role,realm,outsider})=>role==='super_user'?'super':outsider?'main':(realm??0)!==0?(role==='admin'?'manager':'agent'):role==='admin'?'admin':'user';
+  const publicUser=user=>({id:user.id,username:user.username,name:user.name,role:user.role,tier:tierOf(user)});
 
   async function contactsFor(user){
     const accounts=await directory();
@@ -282,6 +287,8 @@ export function teamChat({server,authenticate,directory,allowedOrigin,otherUpgra
   server.once('close',()=>{clearTimeout(resetTimer);clearInterval(heartbeat);for(const ws of wss.clients)ws.terminate();wss.close();});
   return {
     online:()=>[...online.keys()],
+    // Whether this account has the app open right now (the Users list shows the same).
+    isOnline:userId=>online.has(userId),
     forget,
     reset,
     // An account's display name changed: future messages and contact lists use it.

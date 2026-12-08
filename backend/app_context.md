@@ -554,6 +554,17 @@ Browsers use this to hide or clear their saved history. All of it is stored in S
 
 `src/team-chat.js` runs a WebSocket at `/api/team-chat` on the same HTTP server, so signed-in app users can message each other in real time. This is separate from WhatsApp: nothing goes through WAHA.
 
+**One "online" and a ranked order (8 December 2026).** The report: in an Outsider's realm the Users list said a Manager was online while the team chat said offline. The Users list counted any live sign-in (a session), which lasts after the tab is closed or the computer sleeps, until logout or the idle timeout. The team chat counts only an open app (a team-chat WebSocket). Now both use the team chat's answer:
+- `teamChat()` returns `isOnline(userId)`.
+- `userProfile()` in `server.js` adds `online` (signed in and `isOnline`; through `appOpen`, set right after the team chat starts).
+- `/api/admin/users` summaries give `online` (app open) and `signedIn` (any session).
+
+Order: `directoryOrder` ranks Super Admin, the realm owner (Outsider: Main Admin), admins (Managers), then regular users (Agents) (`rankOf`). Within a rank it puts online first, then signed in, then by name. This applies to a realm's own list and to each Outsider's `members` in the Super Admin's list. Before, an Outsider and their Managers shared the "admin" rank, so a Manager could come first by name or sign-in.
+
+Team-chat contacts and `me` now carry `tier` (`super`, `main`, `manager`, `agent`, `admin`, `user`; `tierOf` in `team-chat.js`) instead of nothing about the account's place. Still only `id, username, name, role, tier`, plus `online`.
+
+Test: `tests/team-presence.test.js` (real server): both lists agree as the app is opened and closed, the order Main Admin > Manager > Agents holds even when the names sort the other way, and only those fields are sent. `tests/realms.test.js` now expects `online:0, signedIn:1` for a sign-in with no app open. 162 tests pass.
+
 **No database.** Messages are never written to SQLite or any file.
 - **Online recipients** (at least one open chat socket) get a message immediately.
 - **Offline recipients:** the message waits in this backend process's memory, up to 500 per recipient, oldest dropped first, for at most 7 days. When they next connect, it is sent to them after `hello` with `waited:true` and then dropped, so it is handed over only once.

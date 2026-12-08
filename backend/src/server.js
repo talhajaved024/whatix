@@ -793,9 +793,14 @@ function validFields(fields){
   return fields && typeof fields==='object' && !Array.isArray(fields) && Object.keys(fields).length>0 &&
     Object.entries(fields).every(([key,value])=>Object.hasOwn(accountFields,key) && accountFields[key](value));
 }
+// sessionId: the account's sign-in (null when signed out). online: their app is open
+// right now (a live team-chat connection, team-chat.js), the same "online" the team chat
+// shows; signed in with no app open is "away" in the Users list.
+let appOpen=()=>false;   // set once the team chat is started, below
 function userProfile(account){
+  const sessionId=currentSession(account.username)?.listId??null;
   return {...account,isSuperUser:account.username===USERNAME,isOutsider:account.realm!==HOME && account.realm===account.id,
-    sessionId:currentSession(account.username)?.listId??null};
+    sessionId,online:sessionId!=null && appOpen(account.id)};
 }
 // The username an actor acts as: for an impersonation session (key "imp <uuid>")
 // the impersonated account's, otherwise the session key itself. Every "is this
@@ -983,8 +988,11 @@ app.put('/api/admin/users/:id/numbers',protectedRoute,adminAccess,async(req,res)
     res.json({...userProfile(account),...details(account)});
   }catch(err){res.status(err?.status||503).json({error:err?.status?err.message:'Could not update the account database.'});}
 });
-// Super user, then admins, then whoever is signed in, then by name.
-const directoryOrder=(a,b)=>(b.isSuperUser-a.isSuperUser)||(b.isAdmin-a.isAdmin)||((b.sessionId!=null)-(a.sessionId!=null))||
+// By rank: the Super Admin, the realm's owner (an Outsider: their Main Admin), admins
+// (Managers in an Outsider's realm), then regular users (Agents). Within a rank: online
+// first, then signed in, then by name.
+const rankOf=u=>u.isSuperUser?0:u.isOutsider?1:u.isAdmin?2:3;
+const directoryOrder=(a,b)=>(rankOf(a)-rankOf(b))||(b.online-a.online)||((b.sessionId!=null)-(a.sessionId!=null))||
   String(a.name??a.username).localeCompare(String(b.name??b.username));
 // Filters: role=user (regular users only), campaign+campaignPhone (users holding
 // that campaign), q (name, username or phone). Paged with ?page / ?pageSize.
@@ -1015,7 +1023,7 @@ app.get('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
       let groups=rows.filter(u=>u.isOutsider).map(owner=>({...owner,members:rows.filter(u=>u.realm===owner.id && !u.isOutsider).sort(directoryOrder)}));
       if(q)groups=groups.map(group=>hit(group)?group:{...group,members:group.members.filter(hit)}).filter(group=>hit(group) || group.members.length);
       groups.sort((a,b)=>String(a.name??a.username).localeCompare(String(b.name??b.username)) || a.id-b.id);
-      const summary={total:rows.length,online:rows.filter(u=>u.sessionId!=null).length,outsiders:rows.filter(u=>u.isOutsider).length};
+      const summary={total:rows.length,online:rows.filter(u=>u.online).length,signedIn:rows.filter(u=>u.sessionId!=null).length,outsiders:rows.filter(u=>u.isOutsider).length};
       if(!paging)return res.json({users:groups,summary});
       return res.json({users:groups.slice(paging.offset,paging.offset+paging.pageSize),summary,...pageMeta(paging,groups.length)});
     }
@@ -1024,7 +1032,7 @@ app.get('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
     // in the directory, its counts or a search.
     if(roleOf(req.auth.sub)!=='super_user')users=users.filter(u=>!u.isSuperUser && !hiddenOwner(req.auth.sub,u));
     if(role==='user')users=users.filter(u=>!u.isAdmin && !u.isSuperUser);
-    const summary={total:users.length,online:users.filter(u=>u.sessionId!=null).length};
+    const summary={total:users.length,online:users.filter(u=>u.online).length,signedIn:users.filter(u=>u.sessionId!=null).length};
     // The owner of a realm also sees which numbers each admin holds.
     if(isOwner(req.auth.sub)){
       const details=await realmDetails(all);
@@ -1643,6 +1651,7 @@ const teamChatServer=teamChat({server,allowedOrigin:isAllowedOrigin,otherUpgrade
     .map(account=>({id:account.id,username:account.username,name:account.name||account.username,role:chatRole(account),realm:account.realm,
       outsider:account.realm!==HOME && account.realm===account.id}))
 });
+appOpen=id=>teamChatServer.isOnline(id);
 // Automatic replies go straight to WAHA, not through the proxy, so they never
 // count as a staff member attending the chat and never mark messages as read.
 // session: the number that received the message; the reply leaves from that same number.

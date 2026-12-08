@@ -3,7 +3,7 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import Icon from "./Icon.jsx";
 import {linkify} from "../linkify.jsx";
-import {GROUP,endsOnClose,initials,isPrivileged,roleLabel} from "../team-chat.js";
+import {GROUP,byRank,endsOnClose,initials,isPrivileged,roleLabel} from "../team-chat.js";
 import "./team-chat.css";
 
 const clock = at => new Date(at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
@@ -96,7 +96,7 @@ function ChatWindow({chat, contact, minimized, focus}) {
   const offline = !contact.online;
   const subtitle = chat.status !== "online" ? "Connecting…" : offline ? "Offline" : "Active now";
   return <section className={"tc-window" + (minimized ? " is-minimized" : "") + (unread ? " has-unread" : "")} aria-label={"Chat with " + contact.name}>
-    <WindowHead title={contact.name} subtitle={[roleLabel(contact.role), subtitle].filter(Boolean).join(" · ")} avatar={<Avatar name={contact.name} online={contact.online}/>}
+    <WindowHead title={contact.name} subtitle={[roleLabel(contact), subtitle].filter(Boolean).join(" · ")} avatar={<Avatar name={contact.name} online={contact.online}/>}
       minimized={minimized} unread={unread} onMinimize={() => chat.minimize(contact.id)} onClose={() => chat.close(contact.id)}
       closeLabel={endsOnClose(chat.me, contact) ? "End chat (removes it for " + contact.name + ")" : undefined}/>
     {!minimized && <>
@@ -110,7 +110,7 @@ function ChatWindow({chat, contact, minimized, focus}) {
 // Admins and the super user: one message to several regular users.
 function GroupWindow({chat, minimized, focus}) {
   const regular = useMemo(() => chat.contacts.filter(c => !isPrivileged(c.role))
-    .sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name)), [chat.contacts]);
+    .sort(byRank), [chat.contacts]);
   const [picked, setPicked] = useState(() => new Set());
   const [query, setQuery] = useState("");
   const shown = regular.filter(c => (c.name + " " + c.username).toLowerCase().includes(query.trim().toLowerCase()));
@@ -170,7 +170,7 @@ function ContactList({chat, onPick, onClose}) {
   const privileged = isPrivileged(chat.me?.role);
   const sorted = [...chat.contacts]
     .filter(c => (c.name + " " + c.username).toLowerCase().includes(query.trim().toLowerCase()))
-    .sort((a, b) => ((chat.unread.get(b.id)?.at || 0) - (chat.unread.get(a.id)?.at || 0)) || (b.online - a.online) || a.name.localeCompare(b.name));
+    .sort(byRank);
   const status = chat.status === "online" ? "Connected" : chat.status === "connecting" ? "Connecting…" : "Reconnecting…";
   return <div className="tc-panel" ref={box} role="dialog" aria-label="Team chat">
     <div className="tc-panel-head">
@@ -187,13 +187,13 @@ function ContactList({chat, onPick, onClose}) {
         const unread = chat.unread.get(c.id)?.count || 0;
         return <li key={c.id}><button type="button" className={unread ? "has-unread" : ""} onClick={() => onPick(c.id)}>
           <Avatar name={c.name} online={c.online}/>
-          <span className="tc-contact-text"><strong>{c.name}</strong><small>{[roleLabel(c.role), c.online ? "Active now" : "Offline"].filter(Boolean).join(" · ")}</small></span>
+          <span className="tc-contact-text"><strong>{c.name}</strong><small>{[roleLabel(c), c.online ? "Active now" : "Offline"].filter(Boolean).join(" · ")}</small></span>
           {unread > 0 && <span className="tc-badge" aria-label={unread + " unread"}>{unread > 99 ? "99+" : unread}</span>}
         </button></li>;
       })}
       {!sorted.length && <li className="tc-empty">{chat.status !== "online" && !chat.me ? "Connecting to team chat…" : chat.contacts.length ? "No one matches your search." : privileged ? "No other users yet." : "No admins are available."}</li>}
     </ul>
-    <p className="tc-panel-foot">Green dot = signed in now. Offline users get your message when they sign in. Chats aren’t saved and are cleared daily at 9:00 PM (PKT).</p>
+    <p className="tc-panel-foot">Green dot = has Whatix open now (the Users list shows the same). Others get your message when they next open it. Chats aren’t saved and are cleared daily at 9:00 PM (PKT).</p>
   </div>;
 }
 

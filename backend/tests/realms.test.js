@@ -151,7 +151,8 @@ test('an Outsider works in a realm of their own', {timeout:60000}, async t => {
   // One row per Outsider, the people they created nested beneath; paged by Outsider.
   assert.deepEqual(listed.users.map(u=>[u.username,u.members.map(m=>m.username)]),[['out1',['sub1']]]);
   assert.equal(listed.total,1);
-  assert.deepEqual(listed.summary,{total:2,online:1,outsiders:1});
+  // out1 is signed in but has no app open (no team-chat connection): signed in, not online.
+  assert.deepEqual(listed.summary,{total:2,online:0,signedIn:1,outsiders:1});
   assert.deepEqual(listed.users[0].numbers,[{session:'second',status:'WORKING',phone:'15550002222'}]);
   assert.equal(listed.users[0].realmUsers,1);
   assert.equal(listed.users[0].members[0].outsider.username,'out1');

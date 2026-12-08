@@ -147,13 +147,13 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
   }catch(err){setEndError(offline(err));}
   finally{setEnding(false);}
  }
- const accounts=summary?.total??total,online=summary?.online??0;
+ const accounts=summary?.total??total,online=summary?.online??0,signedIn=summary?.signedIn??online;
  if(selected!==null)return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel">
   <UserProfile key={selected} accountId={selected} superUser={superUser} owner={owner} signedInUsername={signedInUsername} handled={handled} onClose={closeProfile} onUpdated={refreshAfterChange}/>
  </section>;
  return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel">
   <header className="admin-head">
-   <div><h1>Users</h1><p>{users===null?'Loading accounts…':`${accounts} account${accounts===1?'':'s'}${outsiders?` · ${summary?.outsiders??0} outsider${summary?.outsiders===1?'':'s'}`:''} · ${online} signed in`}{updated>0&&<span> · Updated {new Date(updated).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</span>}</p></div>
+   <div><h1>Users</h1><p>{users===null?'Loading accounts…':`${accounts} account${accounts===1?'':'s'}${outsiders?` · ${summary?.outsiders??0} outsider${summary?.outsiders===1?'':'s'}`:''} · ${online} online${signedIn>online?` · ${signedIn-online} signed in, away`:''}`}{updated>0&&<span> · Updated {new Date(updated).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</span>}</p></div>
    <div className="um-head-actions">
     <button type="button" className="admin-refresh" onClick={load}>Refresh</button>
    </div>
@@ -178,7 +178,7 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
    <tbody>{users.flatMap(g=>[g,...(outsiders&&(unfolded.has(g.id)||query)?g.members??[]:[]).map(m=>({...m,parent:g}))]).map(u=>{
     const child=!!u.parent,group=outsiders&&u.isOutsider,open=group&&!!(unfolded.has(u.id)||query),people=u.members?.length??0;
     // The people an Outsider created are that Outsider's to manage: the Super Admin only views them.
-    const on=u.sessionId!=null,showControls=!u.isSuperUser&&u.username!==signedInUsername,theirs=superUser&&u.realm>0&&!u.isOutsider,managed=!theirs&&(owner||!u.isAdmin);
+    const on=u.sessionId!=null,live=on&&!!u.online,showControls=!u.isSuperUser&&u.username!==signedInUsername,theirs=superUser&&u.realm>0&&!u.isOutsider,managed=!theirs&&(owner||!u.isAdmin);
     // Inside an Outsider's realm the UI names an admin (their Sub-Admin) "Manager" and a regular user "Agent".
     // Names only: rights still follow isAdmin / isOutsider / realm as before.
     const subAdmin=u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&u.realm>0,agent=!u.isAdmin&&!u.isSuperUser&&u.realm>0,chief=theirs?'their Outsider':u.realm>0?'their admin':'the Super Admin';
@@ -191,14 +191,15 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
      <ContactAvatar className="admin-avatar" contactId={u.phoneNumber} fallback={String(u.name||u.username||'?').slice(0,1).toUpperCase()}/>
      <span className="um-who"><strong>{show(u.name)}</strong><small>@{show(u.username)}</small>
       {(u.isSuperUser||u.isAdmin||agent)&&<span className="um-badges">{u.isSuperUser&&<span className="um-badge super">Super Admin</span>}
-       {u.isAdmin&&!u.isSuperUser&&(u.isOutsider&&superUser?<span className="um-badge outsider">Outsider</span>:<span className="um-badge">{subAdmin?'Manager':'Admin'}</span>)}
+       {u.isAdmin&&!u.isSuperUser&&(u.isOutsider&&superUser?<span className="um-badge outsider">Outsider</span>:<span className="um-badge">{u.isOutsider?'Main Admin':subAdmin?'Manager':'Admin'}</span>)}
        {agent&&<span className="um-badge agent">Agent</span>}</span>}
       {/* The owner of the realm sees which numbers each admin was allotted. */}
       {owner&&u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&Array.isArray(u.numbers)&&<small className="um-realm">{u.numbers.length?u.numbers.map(n=>n.phone?'+'+n.phone:n.session).join(', '):'No WhatsApp number allotted'}</small>}
       {/* Super Admin's Outsiders list: an Outsider's own numbers and users; for their users, whose they are. */}
       {pay&&<PayStatus pay={pay}/>}
       {group&&<small className="um-realm">{u.numbers?.length?u.numbers.map(n=>n.phone?'+'+n.phone:n.session).join(', '):'No WhatsApp number'} · {u.realmUsers??0} user{u.realmUsers===1?'':'s'}{query&&people<(u.realmUsers??0)?` (${people} match${people===1?'':'es'})`:''}</small>}</span></div></th>
-    <td data-label="Status"><span className={'um-status'+(on?' on':'')}>{on?'Signed in':'Offline'}</span>{u.banLogin&&<span className="um-badge banned">Banned</span>}{!u.banLogin&&u.realmBanned&&<span className="um-badge banned" title="Their Outsider is banned, so nobody in that realm can sign in. Lifting the Outsider’s ban restores this account.">Suspended</span>}{u.mustChangePassword&&<span className="um-badge pending" title="Has not chosen their own password yet. They will be asked at their next sign-in.">Password pending</span>}</td>
+    <td data-label="Status"><span className={'um-status'+(live?' on':on?' away':'')}
+      title={live?'Has Whatix open now: shown online in the team chat too.':on?'Signed in, but Whatix is closed or asleep: offline in the team chat until they open it.':'Not signed in.'}>{live?'Online':on?'Signed in · away':'Offline'}</span>{u.banLogin&&<span className="um-badge banned">Banned</span>}{!u.banLogin&&u.realmBanned&&<span className="um-badge banned" title="Their Outsider is banned, so nobody in that realm can sign in. Lifting the Outsider’s ban restores this account.">Suspended</span>}{u.mustChangePassword&&<span className="um-badge pending" title="Has not chosen their own password yet. They will be asked at their next sign-in.">Password pending</span>}</td>
     <td data-label="Phone" className="um-mono">{show(u.phoneNumber)}</td>
     <td data-label="Created">{date(u.dateCreated)}</td>
     <td data-label="Last IP" className="um-mono">{show(u.userIp)}</td>
