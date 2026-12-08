@@ -3,6 +3,7 @@ import {authorizedFetch,checkSession} from './auth.js';
 import UserProfile from './UserProfile.jsx';
 import ContactAvatar from './components/ContactAvatar.jsx';
 import Icon from './components/Icon.jsx';
+import {endsInWords} from './subscription-alerts.js';
 import Pagination,{pageQuery,useDebounced} from './components/Pagination.jsx';
 // Super-user user directory: every account (online, offline, banned), ending sessions
 // (optionally banning), and toggling a saved ban. Polling is a plain authorized GET, never counted as activity.
@@ -13,6 +14,18 @@ const date=v=>{if(v===null||v===undefined)return DASH;const d=new Date(v);return
 const json=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 const offline=err=>err instanceof TypeError?'Could not reach the server. Check your connection and try again.':err.message;
 const failure=async(response,fallback)=>{const body=await response.json().catch(()=>null);return new Error(typeof body?.error==='string'?body.error:fallback+' (HTTP '+response.status+').');};
+// Super Admin's Outsiders list: the realm's payment status (server: subscriptions.js state()).
+// Due (2 days or less) and expired realms are also tinted (um-pay-due, um-pay-over).
+function PayStatus({pay}){
+ const until=pay.endsAt?new Date(pay.endsAt).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'';
+ const [tone,text]=pay.status==='own'?['own','Our own']
+  :pay.status==='none'?['none','No subscription']
+  :pay.status==='expired'?['over','Expired · sign-in blocked']
+  :pay.due?['due','Payment due · ends '+endsInWords(pay.endsAt)]
+  :pay.status==='demo'?['demo','Demo · '+pay.daysLeft+' day'+(pay.daysLeft===1?'':'s')+' left']
+  :['paid','Paid · until '+until];
+ return <span className={'um-pay '+tone} title={pay.endsAt?(pay.status==='expired'?'Ended ':'Ends ')+new Date(pay.endsAt).toLocaleString():undefined}>{text}</span>;
+}
 export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,signedInUsername}){
  // The owner of a realm (the Super Admin, an Outsider) manages its admins too; other admins only regular users.
  const owner=superUser||realmOwner;
@@ -169,7 +182,8 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
     // Inside an Outsider's realm the UI names an admin (their Sub-Admin) "Manager" and a regular user "Agent".
     // Names only: rights still follow isAdmin / isOutsider / realm as before.
     const subAdmin=u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&u.realm>0,agent=!u.isAdmin&&!u.isSuperUser&&u.realm>0,chief=theirs?'their Outsider':u.realm>0?'their admin':'the Super Admin';
-    return <tr key={u.id} className={[(u.banLogin||u.realmBanned)&&'um-banned',group&&'um-realm-head',group&&people&&!query&&'um-foldable',child&&'um-child'].filter(Boolean).join(' ')||undefined}
+    const pay=group?u.subscription:null;
+    return <tr key={u.id} className={[(u.banLogin||u.realmBanned)&&'um-banned',group&&'um-realm-head',group&&people&&!query&&'um-foldable',pay?.due&&'um-pay-due',pay?.status==='expired'&&'um-pay-over',child&&'um-child'].filter(Boolean).join(' ')||undefined}
      onClick={group?e=>foldRow(e,u):undefined}>
     <th scope="row"><div className="admin-user">
      {group&&<button type="button" className="um-fold" aria-expanded={open} disabled={!people||!!query} onClick={()=>fold(u.id)}
@@ -182,6 +196,7 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
       {/* The owner of the realm sees which numbers each admin was allotted. */}
       {owner&&u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&Array.isArray(u.numbers)&&<small className="um-realm">{u.numbers.length?u.numbers.map(n=>n.phone?'+'+n.phone:n.session).join(', '):'No WhatsApp number allotted'}</small>}
       {/* Super Admin's Outsiders list: an Outsider's own numbers and users; for their users, whose they are. */}
+      {pay&&<PayStatus pay={pay}/>}
       {group&&<small className="um-realm">{u.numbers?.length?u.numbers.map(n=>n.phone?'+'+n.phone:n.session).join(', '):'No WhatsApp number'} · {u.realmUsers??0} user{u.realmUsers===1?'':'s'}{query&&people<(u.realmUsers??0)?` (${people} match${people===1?'':'es'})`:''}</small>}</span></div></th>
     <td data-label="Status"><span className={'um-status'+(on?' on':'')}>{on?'Signed in':'Offline'}</span>{u.banLogin&&<span className="um-badge banned">Banned</span>}{!u.banLogin&&u.realmBanned&&<span className="um-badge banned" title="Their Outsider is banned, so nobody in that realm can sign in. Lifting the Outsider’s ban restores this account.">Suspended</span>}{u.mustChangePassword&&<span className="um-badge pending" title="Has not chosen their own password yet. They will be asked at their next sign-in.">Password pending</span>}</td>
     <td data-label="Phone" className="um-mono">{show(u.phoneNumber)}</td>

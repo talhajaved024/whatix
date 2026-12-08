@@ -41,6 +41,7 @@ import AssignedList from "./components/AssignedList.jsx";
 import WaitingAlerts, {noticeSubject} from "./components/WaitingAlerts.jsx";
 import {announceReminders, openReminder, useDueReminders} from "./crm.js";
 import {openTask, useNewTasks} from "./tasks.js";
+import {openSubscription, useSubscriptionAlerts} from "./subscription-alerts.js";
 const ManageLabels = lazyComponent(() => import("./components/ManageLabels.jsx"));
 import { lazyComponent } from "./lazy.js";
 import DateRange from "./components/DateRange.jsx";
@@ -669,6 +670,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const reminders=useDueReminders();
   // Tasks an admin gave this user that they have not opened yet, for the bell.
   const newTasks=useNewTasks();
+  // Super Admin: Outsiders whose subscription ends within 2 days or has ended, for the bell.
+  const subscriptions=useSubscriptionAlerts(role==="super_user");
   const [deleteTarget,setDeleteTarget]=useState(null);
   const personalTimes=useMemo(()=>chatDeletionTimes({chats:personalChats},contacts),[personalChats,contacts]);
   const threads = useMemo(() => {
@@ -1138,6 +1141,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       onOpen={alert => { onShowChat?.(); openChat(alert.openKey); markAttended(alert.chatId).catch(() => {}); }}
       assignmentAlerts={bellAssignments} onDismissAssignment={dismissAssignment}
       taskAlerts={newTasks.alerts} onDismissTask={newTasks.dismiss} onOpenTask={task => { newTasks.dismiss(task.id); openTask(task); }}
+      subscriptionAlerts={subscriptions.alerts} onDismissSubscription={subscriptions.dismiss} onOpenSubscription={openSubscription}
       reminderAlerts={reminders.alerts} onDismissReminder={reminders.dismiss} onOpenReminder={reminder => { reminders.dismiss(reminder.id); openReminder(reminder); }}
       onOpenAssignment={notice => {
         dismissAssignment(notice.id);

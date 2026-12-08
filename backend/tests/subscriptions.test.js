@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { completePasswordSetup, testDatabase } from './test-database.js';
 import { addMonths, state, subscriptionStore, DEMO_DAYS } from '../src/subscriptions.js';
+import { connectDatabase } from '../src/sqlite.js';
 
 const DAY=86400000;
 test('a subscription: the demo, renewals by the month, more demo days and ending', async t => {
@@ -26,6 +27,9 @@ test('a subscription: the demo, renewals by the month, more demo days and ending
   assert.deepEqual([row.plan,Date.parse(row.endsAt)-now],['demo',DEMO_DAYS*DAY]);
   assert.deepEqual((({status,daysLeft,endingSoon})=>[status,daysLeft,endingSoon])(state(row,now)),['demo',15,false]);
   assert.equal(state(row,now+11*DAY).endingSoon,true);
+  // Due (the realm's notice and the Super Admin's bell): 2 days or less left, not yet over.
+  assert.deepEqual([12,13,14.5].map(d=>state(row,now+d*DAY).due),[false,true,true]);
+  assert.equal(state(row,now+15*DAY).due,false);
   assert.equal(state(row,now+15*DAY).status,'expired');
   assert.equal(state(null).status,'none');
   // Months are calendar months, ending on the last day when the month is shorter.
@@ -131,7 +135,14 @@ test('subscriptions: only the Super Admin manages them, and a realm whose period
   const adminS=await signIn('hadmin'),userS=await signIn('huser');
   const listed=(await call(boss,'GET','/admin/subscriptions')).body;
   assert.deepEqual(listed.subscriptions.map(s=>[s.username,s.plan,s.status,s.daysLeft,s.users]),[['out1','demo','demo',15,2]]);
-  assert.deepEqual(listed.summary,{total:1,own:0,demo:1,active:0,expired:0,endingSoon:0});
+  assert.deepEqual(listed.summary,{total:1,own:0,demo:1,active:0,expired:0,endingSoon:0,due:0});
+  assert.equal(listed.noticeDays,2);
+  // No notice with 15 days left. The Outsiders grid carries each realm's payment status.
+  assert.equal((await login('oscar')).body.subscription,null);
+  oscarS=await signIn('oscar');
+  const grid=(await call(boss,'GET','/admin/users?scope=outsiders')).body.users;
+  assert.deepEqual(grid.map(g=>[g.username,g.subscription.status,g.subscription.daysLeft,g.members.some(m=>'subscription' in m)]),[['out1','demo',15,false]]);
+  assert.equal((await call(outS,'GET','/admin/users')).body.users.some(u=>'subscription' in u),false);
   const one=(await call(boss,'GET','/admin/subscriptions/'+out.id)).body;
   assert.deepEqual(one.history.map(e=>[e.kind,e.days,e.actor]),[['demo_started',15,'tester']]);
 
@@ -149,6 +160,24 @@ test('subscriptions: only the Super Admin manages them, and a realm whose period
   for(const days of [0,91,'7'])assert.equal((await call(boss,'POST','/admin/subscriptions/'+out.id+'/demo',{days})).status,400);
   assert.equal((await call(boss,'POST','/admin/subscriptions/'+out.id+'/renew',{months:1,note:'x'.repeat(301)})).status,400);
   assert.equal((await call(boss,'POST','/admin/subscriptions/'+out.id+'/demo',{days:5,note:'More time'})).body.daysLeft,20);
+
+  // 36 hours left: every person of the realm is told at sign-in, refresh and /me; nobody else is.
+  // (The end is moved in the database, then a tag on and off makes the server read it again.)
+  const direct=await connectDatabase(dbPath);
+  await direct.use(s=>s.run('UPDATE subscriptions SET ends_at=? WHERE realm=?',[new Date(Date.now()+36*3600000).toISOString(),out.id]));
+  await direct.close();
+  for(const own of [true,false])assert.equal((await call(boss,'POST','/admin/subscriptions/'+out.id+'/own',{own})).status,200);
+  for(const name of ['out1','osub','oscar']){
+    const signed=await login(name);
+    assert.deepEqual([signed.status,signed.body.subscription?.plan,signed.body.subscription?.daysLeft],[200,'demo',2],name);
+    assert.ok(Number.isFinite(signed.body.signedInAt));
+  }
+  outS=await signIn('out1');subS=await signIn('osub');oscarS=await signIn('oscar');
+  assert.equal((await call(oscarS,'GET','/auth/me')).body.subscription.daysLeft,2);
+  for(const who of [boss,adminS,userS])assert.equal((await call(who,'GET','/auth/me')).body.subscription,null);
+  const due=(await call(boss,'GET','/admin/subscriptions')).body;
+  assert.deepEqual([due.summary.due,due.subscriptions[0].due],[1,true]);
+  assert.equal((await call(boss,'GET','/admin/users?scope=outsiders')).body.users[0].subscription.due,true);
 
   // Ended: the whole realm is signed out at once and cannot sign in. The home realm is untouched.
   const ended=await call(boss,'POST','/admin/subscriptions/'+out.id+'/end',{note:'Demo over'});
@@ -186,7 +215,7 @@ test('subscriptions: only the Super Admin manages them, and a realm whose period
   const renewed=await call(boss,'POST','/admin/subscriptions/'+out.id+'/renew',{months:3,amount:'15000 PKR',note:'Bank transfer'});
   assert.deepEqual([renewed.status,renewed.body.plan,renewed.body.status],[200,'monthly','active']);
   assert.ok(renewed.body.daysLeft>=89 && renewed.body.daysLeft<=92);
-  assert.deepEqual(renewed.body.history.map(e=>e.kind),['renewed','ended','own_cleared','own_set','ended','demo_extended','demo_started']);
+  assert.deepEqual(renewed.body.history.map(e=>e.kind),['renewed','ended','own_cleared','own_set','ended','own_cleared','own_set','demo_extended','demo_started']);
   assert.deepEqual([renewed.body.history[0].months,renewed.body.history[0].amount,renewed.body.history[0].note],[3,'15000 PKR','Bank transfer']);
   outS=await signIn('out1');subS=await signIn('osub');oscarS=await signIn('oscar');
   assert.deepEqual((await call(outS,'GET','/admin/users')).body.users.map(u=>u.username).sort(),['oscar','osub','out1']);

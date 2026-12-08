@@ -3,6 +3,7 @@ import WaitingAlerts from './WaitingAlerts.jsx';
 import {authorizedFetch} from '../auth.js';
 import {REMINDERS_CHANGED,announceReminders,openReminder,useDueReminders} from '../crm.js';
 import {openTask,useNewTasks} from '../tasks.js';
+import {openSubscription,useSubscriptionAlerts} from '../subscription-alerts.js';
 
 // The notification bell for the header shown while no WhatsApp inbox is open:
 // an account with no number yet (often a new Outsider or Sub-Admin), or whose
@@ -13,8 +14,10 @@ import {openTask,useNewTasks} from '../tasks.js';
 // answers per account), so realms never see each other's notifications.
 // "A client is waiting for your reply" needs an inbox, so it is not shown here.
 const READ_EVERY=60000;
-export default function AccountBell({teamChat}){
+export default function AccountBell({teamChat,superUser=false}){
   const reminders=useDueReminders(),newTasks=useNewTasks();
+  // Super Admin: Outsiders whose subscription ends within 2 days or has ended.
+  const subscriptions=useSubscriptionAlerts(superUser);
   const [notices,setNotices]=useState([]);
   const load=useCallback(async()=>{
     try{
@@ -45,6 +48,7 @@ export default function AccountBell({teamChat}){
   return <WaitingAlerts alerts={[]} onDismiss={()=>{}}
     reminderAlerts={reminders.alerts} onDismissReminder={reminders.dismiss} onOpenReminder={reminder=>{reminders.dismiss(reminder.id);openReminder(reminder);}}
     taskAlerts={newTasks.alerts} onDismissTask={newTasks.dismiss} onOpenTask={task=>{newTasks.dismiss(task.id);openTask(task);}}
+    subscriptionAlerts={subscriptions.alerts} onDismissSubscription={subscriptions.dismiss} onOpenSubscription={openSubscription}
     assignmentAlerts={notices} onDismissAssignment={dismiss}
     onOpenAssignment={notice=>{
       dismiss(notice.id);

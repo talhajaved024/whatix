@@ -34,7 +34,7 @@ import { realmStore, HOME } from './realms.js';
 import { crmRoutes, crmStore } from './crm.js';
 import { taskRoutes, taskStore } from './tasks.js';
 import { accountStore } from './accounts.js';
-import { subscriptionRoutes, subscriptionStore, expired as subscriptionOver } from './subscriptions.js';
+import { subscriptionRoutes, subscriptionStore, expired as subscriptionOver, state as subscriptionState, NOTICE_DAYS } from './subscriptions.js';
 import { impersonationLog } from './impersonation.js';
 import { records, replyMarkers } from './sqlite.js';
 import { assignmentStore } from './assigned-numbers.js';
@@ -292,7 +292,7 @@ function issue(res,user,session){
   sessions.set(user,session);
   res.cookie('wa_access',access,tokenCookie);
   res.cookie('wa_refresh',refresh,refreshCookie);
-  return {username:user,name:session.name||user,role:roleOf(user),realm:session.realm??HOME,realmOwner:isOwner(user) && user!==USERNAME,mustChangePassword:!!session.mustChangePassword,expiresIn:900,...idleStatus(session)};
+  return {username:user,name:session.name||user,role:roleOf(user),realm:session.realm??HOME,realmOwner:isOwner(user) && user!==USERNAME,mustChangePassword:!!session.mustChangePassword,expiresIn:900,...idleStatus(session),...subscriptionFields(session)};
 }
 function clear(res){res.clearCookie('wa_access',cookieBase);res.clearCookie('wa_refresh',{...cookieBase,path:'/api/auth'});}
 // Impersonation (the Super Admin opens an account as that user).
@@ -451,6 +451,9 @@ app.post('/api/auth/login',limitLogin,async(req,res)=>{
       // Full name from the NAME column, shown in the header pill.
       owner.name=typeof account.name==='string' && account.name.trim()?account.name.trim():user;
       owner.mustChangePassword=!!account.mustChangePassword;
+      // Every sign-in, even one that keeps this browser's session, is a new one for the
+      // subscription notice: the browser shows it once per signedInAt.
+      owner.signedInAt=Date.now();
       recordActivity(owner,Date.now());
       return {status:200,body:issue(res,user,owner)};
     });
@@ -512,7 +515,7 @@ app.post('/api/auth/logout',(req,res)=>{
 app.get('/api/auth/me',protectedRoute,(req,res)=>{
   const expiresIn=req.auth.exp-Math.floor(Date.now()/1000);
   if(req.impersonator)return res.json(impIdentity(req.auth.sub,sessions.get(req.auth.sub),expiresIn));
-  res.json({username:req.auth.sub,name:sessions.get(req.auth.sub)?.name||req.auth.sub,role:roleOf(req.auth.sub),realm:realmOf(req.auth.sub),realmOwner:isOwner(req.auth.sub) && req.auth.sub!==USERNAME,mustChangePassword:!!sessions.get(req.auth.sub)?.mustChangePassword,expiresIn,...idleStatus(sessions.get(req.auth.sub))});
+  res.json({username:req.auth.sub,name:sessions.get(req.auth.sub)?.name||req.auth.sub,role:roleOf(req.auth.sub),realm:realmOf(req.auth.sub),realmOwner:isOwner(req.auth.sub) && req.auth.sub!==USERNAME,mustChangePassword:!!sessions.get(req.auth.sub)?.mustChangePassword,expiresIn,...idleStatus(sessions.get(req.auth.sub)),...subscriptionFields(sessions.get(req.auth.sub))});
 });
 // The new impersonation tab exchanges its one-time code for a bearer access
 // token. No cookies are set: the token is returned in the body for the tab to
@@ -910,8 +913,11 @@ app.get('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
   try{
     const all=await accounts.list(),realm=realmOf(req.auth.sub);
     if(outsiders){
-      const details=await realmDetails(all);
-      const rows=all.filter(account=>account.realm!==HOME).map(account=>({...userProfile(account),...details(account)}));
+      const details=await realmDetails(all),now=Date.now();
+      // Each Outsider's payment status, for the grid's realm rows (Super Admin only here).
+      const plans=new Map((await subscriptions.all()).map(row=>[row.realm,row]));
+      const rows=all.filter(account=>account.realm!==HOME).map(account=>({...userProfile(account),...details(account),
+        ...(account.realm===account.id?{subscription:subscriptionState(plans.get(account.id),now)}:{})}));
       const hit=u=>[u.name,u.username,u.phoneNumber,...(u.numbers??[]).map(n=>n.phone)].some(v=>String(v??'').toLowerCase().includes(q));
       let groups=rows.filter(u=>u.isOutsider).map(owner=>({...owner,members:rows.filter(u=>u.realm===owner.id && !u.isOutsider).sort(directoryOrder)}));
       if(q)groups=groups.map(group=>hit(group)?group:{...group,members:group.members.filter(hit)}).filter(group=>hit(group) || group.members.length);
@@ -952,12 +958,26 @@ const barred=account=>!!account && (account.banLogin || account.realmBanned || s
 // everyone of that realm is signed out, and accounts.login refuses them until the
 // Super Admin renews. realmEnds (realm -> end, ms) is kept in memory so the check
 // each minute reads no database; it is rebuilt after every change.
-const realmEnds=new Map();
+const realmEnds=new Map(),realmPlans=new Map();
 async function loadRealmEnds(){
   const rows=await subscriptions.all();
-  realmEnds.clear();
+  realmEnds.clear();realmPlans.clear();
   // A realm marked as our own is outside the subscription: it never ends.
-  for(const row of rows)if(!row.own)realmEnds.set(row.realm,Date.parse(row.endsAt));
+  for(const row of rows)if(!row.own){realmEnds.set(row.realm,Date.parse(row.endsAt));realmPlans.set(row.realm,row.plan);}
+}
+// What the people of a realm are told about its end (the sign-in, refresh and /me
+// answers): null, or {plan, endsAt, daysLeft} once fewer than NOTICE_DAYS days are
+// left. From memory, no database read. Never for the home realm, a realm of our own
+// or the Super Admin looking in (impersonation).
+function subscriptionNotice(session,now=Date.now()){
+  if(!session?.realm || session.impersonator)return null;
+  const ends=realmEnds.get(session.realm),left=ends-now;
+  if(!Number.isFinite(left) || left<=0 || left>NOTICE_DAYS*86400000)return null;
+  return {plan:realmPlans.get(session.realm)==='monthly'?'monthly':'demo',endsAt:new Date(ends).toISOString(),daysLeft:Math.ceil(left/86400000)};
+}
+function subscriptionFields(session){
+  if(!session)return {};
+  return {subscription:subscriptionNotice(session),signedInAt:session.signedInAt??session.startedAt??null};
 }
 function endLapsedRealms(now=Date.now()){
   for(const username of [...sessions.keys()]){

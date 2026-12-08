@@ -1,6 +1,7 @@
 import {ContactHighlight} from "./LabelHighlights.jsx";
 import { useEffect, useRef, useState } from "react";
 import Icon from "./Icon.jsx";
+import {endsInWords} from "../subscription-alerts.js";
 
 function ago(since, now) {
   const minutes = Math.max(0, Math.round((now - since) / 60000));
@@ -61,8 +62,14 @@ const plainText = notice => notice.assignedBy.name + (notice.type === "number.as
 const reminderActions = {call:"Call", message:"Message", other:"Reminder"};
 const reminderText = reminder => "Reminder: " + (reminderActions[reminder.action] || "Reminder") + (reminder.phoneNumber ? " +" + reminder.phoneNumber : "") +
   (reminder.note || reminder.clientDetails ? " · " + (reminder.note || reminder.clientDetails).slice(0, 80) : "");
+// Super Admin only: an Outsider whose demo or subscription ends within 2 days, or has ended.
+// Opening one opens the Subscriptions tab on that Outsider.
+const subscriptionWhat = item => item.plan === "monthly" ? "subscription" : "demo";
+const subscriptionLeft = (item, now) => Date.parse(item.endsAt) <= now ? "has ended" : "ends " + endsInWords(item.endsAt, now);
+const subscriptionText = (item, now) => (item.name || item.username) + "’s " + subscriptionWhat(item) + " " + subscriptionLeft(item, now) + ".";
+const endStamp = iso => new Date(iso).toLocaleString([], {weekday:"short", day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"});
 const reminderWhen = reminder => new Date(reminder.dueDate + "T" + (reminder.dueTime || "00:00")).toLocaleDateString([], {day:"numeric", month:"short"}) + (reminder.dueTime ? ", " + reminder.dueTime : "");
-export default function WaitingAlerts({ alerts, onOpen, onDismiss, reminderAlerts = [], onOpenReminder, onDismissReminder, taskAlerts = [], onOpenTask, onDismissTask, chatAlerts = [], onOpenChat, onDismissChat, assignmentAlerts = [], onOpenAssignment, onDismissAssignment }) {
+export default function WaitingAlerts({ alerts, onOpen, onDismiss, reminderAlerts = [], onOpenReminder, onDismissReminder, taskAlerts = [], onOpenTask, onDismissTask, chatAlerts = [], onOpenChat, onDismissChat, assignmentAlerts = [], onOpenAssignment, onDismissAssignment, subscriptionAlerts = [], onOpenSubscription, onDismissSubscription }) {
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const box = useRef(null);
@@ -71,7 +78,7 @@ export default function WaitingAlerts({ alerts, onOpen, onDismiss, reminderAlert
   const [expanded, setExpanded] = useState(() => new Set());
   const toggle = key => setExpanded(previous => { const next = new Set(previous); next.has(key) ? next.delete(key) : next.add(key); return next; });
   // A group counts once: 30 customers assigned together are one thing to look at.
-  const count = alerts.length + chatAlerts.length + groups.length + reminderAlerts.length + taskAlerts.length;
+  const count = alerts.length + chatAlerts.length + groups.length + reminderAlerts.length + taskAlerts.length + subscriptionAlerts.length;
   useEffect(() => {
     if (!open) return;
     setNow(Date.now());
@@ -90,7 +97,7 @@ export default function WaitingAlerts({ alerts, onOpen, onDismiss, reminderAlert
   const latestChat = chatAlerts[0];
   const latestAssignment = assignmentAlerts[0];
   // The newest of the three kinds is what a screen reader hears.
-  const announcement = taskAlerts.length ? "New task: " + taskAlerts[0].title : reminderAlerts.length ? reminderText(reminderAlerts[0]) : latestAssignment && latestAssignment.at >= Math.max(latest?.since || 0, latestChat?.since || 0)
+  const announcement = subscriptionAlerts.length ? subscriptionText(subscriptionAlerts[0], Date.now()) : taskAlerts.length ? "New task: " + taskAlerts[0].title : reminderAlerts.length ? reminderText(reminderAlerts[0]) : latestAssignment && latestAssignment.at >= Math.max(latest?.since || 0, latestChat?.since || 0)
     ? (groups[0].length > 1 ? latestAssignment.assignedBy.name + " assigned " + groups[0].length + " customers to you." : plainText(latestAssignment))
     : latestChat ? latestChat.name + " sent you a message." : latest ? (latest.phoneNumber || latest.chatId) + " is waiting for your reply." : "";
   return <div className="waiting-alerts" ref={box}>
@@ -104,6 +111,18 @@ export default function WaitingAlerts({ alerts, onOpen, onDismiss, reminderAlert
     {open && <div className="waiting-panel" role="dialog" aria-label="Notifications">
       <div className="waiting-head">Notifications</div>
       {count ? <ul>
+        {subscriptionAlerts.map(item => {
+          const over = Date.parse(item.endsAt) <= now;
+          return <li key={"subscription-" + item.id} className={"waiting-subscription" + (over ? " over" : "")}>
+            <button type="button" className="waiting-item" onClick={() => { setOpen(false); onOpenSubscription?.(item); }}>
+              <span><strong>{item.name || item.username}</strong> <small>@{item.username}</small> · {subscriptionWhat(item)} {subscriptionLeft(item, now)}.{over && " Their realm can’t sign in."}</span>
+              <time dateTime={item.endsAt}>{over ? "Ended " : "Ends "}{endStamp(item.endsAt)} · {over ? "Renew" : "Manage"}</time>
+            </button>
+            <button type="button" className="waiting-dismiss" aria-label={"Dismiss: " + subscriptionText(item, now)} onClick={() => onDismissSubscription?.(item)}>
+              <Icon name="close" />
+            </button>
+          </li>;
+        })}
         {/* Tasks an admin gave this user that they have not opened yet. */}
         {taskAlerts.map(task => <li key={"task-" + task.id} className="waiting-reminder waiting-task">
           <button type="button" className="waiting-item" onClick={() => { setOpen(false); onOpenTask?.(task); }}>

@@ -11,10 +11,12 @@ import MobileTabs from './MobileTabs.jsx';
 import Icon from './components/Icon.jsx';
 import AccountMenu from './components/AccountMenu.jsx';
 import NumberHealthBanner from './components/NumberHealthBanner.jsx';
+import SubscriptionNotice from './components/SubscriptionNotice.jsx';
 import {AddNumber,InboxSwitcher} from './AddNumber.jsx';
 import {PRIMARY,SESSION,campaignToResume,forgetResume,openChatIn,openInbox,secondary,useInboxSession} from './inbox.js';
 import {OPEN_REMINDER} from './crm.js';
 import {OPEN_TASK} from './tasks.js';
+import {OPEN_SUBSCRIPTION} from './subscription-alerts.js';
 import App from './App.jsx';
 import Login from './Login.jsx';
 import IdleGuard from './IdleGuard.jsx';
@@ -135,7 +137,7 @@ function Workspace({user,admin,superUser,impersonating,nav,tab,panel,onLogout,on
     ? <App key={session} account={availability?.account} username={user.username} fullName={user.name} role={user.role} onLogout={onLogout}
         nav={nav} teamChat={teamChat} onShowChat={onShowChat} onSendingChange={setSending} panel={dashboard || panel}/>
     : <><header className="mast"><div className="brand"><img className="logo" src="/whatix.svg" alt=""/>Whatix!</div>
-        {nav}<div className="mast-end"><AccountBell teamChat={impersonating?null:teamChat}/><button type="button" className="auth-logout" onClick={onLogout}>Log out</button><AccountMenu name={user.name||user.username}/></div></header>
+        {nav}<div className="mast-end"><AccountBell teamChat={impersonating?null:teamChat} superUser={superUser && !impersonating}/><button type="button" className="auth-logout" onClick={onLogout}>Log out</button><AccountMenu name={user.name||user.username}/></div></header>
         {!(dashboard || panel) && <section id="panel-chat" className="inbox-empty">
           {!elsewhere && !resume && <InboxSwitcher admin={admin} username={user.username}/>}
           <div className="inbox-status" role="status">
@@ -193,6 +195,8 @@ function AuthGate(){
  const [crmView,setCrmView]=useState('board');
  // A task opened from the notification bell: the Tasks tab opens on it.
  const [taskFocus,setTaskFocus]=useState(null);
+ // An Outsider opened from the Super Admin's bell: the Subscriptions tab opens on them.
+ const [subscriptionFocus,setSubscriptionFocus]=useState(null);
  const selectTab=useCallback(next=>{
   if(!admin && !USER_TAB_IDS.includes(next))next='chat';
   if(SUPER_TABS.includes(next) && !superUser)next='chat';
@@ -220,8 +224,9 @@ function AuthGate(){
  useEffect(()=>{
   const show=event=>{setReminderFocus({...event.detail});setCrmView('calendar');selectTab('crm');};
   const showTask=event=>{setTaskFocus({...event.detail});selectTab('tasks');};
-  window.addEventListener(OPEN_REMINDER,show);window.addEventListener(OPEN_TASK,showTask);
-  return ()=>{window.removeEventListener(OPEN_REMINDER,show);window.removeEventListener(OPEN_TASK,showTask);};
+  const showSubscription=event=>{setSubscriptionFocus({...event.detail});selectTab('subscriptions');};
+  window.addEventListener(OPEN_REMINDER,show);window.addEventListener(OPEN_TASK,showTask);window.addEventListener(OPEN_SUBSCRIPTION,showSubscription);
+  return ()=>{window.removeEventListener(OPEN_REMINDER,show);window.removeEventListener(OPEN_TASK,showTask);window.removeEventListener(OPEN_SUBSCRIPTION,showSubscription);};
  },[selectTab]);
  // A chat button outside the Chat tab (CRM board, Calendar, Whatix AI) opens the
  // customer in a pop-up chat window on the WhatsApp number the customer belongs to,
@@ -263,7 +268,7 @@ function AuthGate(){
    :<Calendar id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} focus={reminderFocus} onOpenChat={clientChat}/>}
  </Suspense></Boundary>;
  if(tab==='tasks')panel=<Boundary key="tasks" name="tasks"><Suspense fallback={<PanelLoading/>}><Tasks id="panel-tasks" labelledBy="tab-tasks" admin={admin} focus={taskFocus}/></Suspense></Boundary>;
- if(superUser&&tab==='subscriptions')panel=<Boundary key="subscriptions" name="subscriptions"><Suspense fallback={<PanelLoading/>}><Subscriptions id="panel-subscriptions" labelledBy="tab-subscriptions"/></Suspense></Boundary>;
+ if(superUser&&tab==='subscriptions')panel=<Boundary key="subscriptions" name="subscriptions"><Suspense fallback={<PanelLoading/>}><Subscriptions id="panel-subscriptions" labelledBy="tab-subscriptions" focus={subscriptionFocus}/></Suspense></Boundary>;
  if(admin&&tab==='users')panel=<Boundary key="users" name="user management"><Suspense fallback={<PanelLoading/>}><Users id="panel-users" labelledBy="tab-users" superUser={superUser} realmOwner={realmOwner} signedInUsername={user.username} onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='register')panel=<Boundary key="register" name="registration"><Suspense fallback={<PanelLoading/>}><Register id="panel-register" labelledBy="tab-register" superUser={superUser} realmOwner={realmOwner} outsiderRealm={user.realm>0} onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='campaigns')panel=<Boundary key="campaigns" name="campaign assignment"><Suspense fallback={<PanelLoading/>}><AssignCampaigns id="panel-campaigns" labelledBy="tab-campaigns" onForbidden={toChat}/></Suspense></Boundary>;
@@ -277,6 +282,8 @@ function AuthGate(){
  return <><Boundary name="idle warning" quiet><IdleGuard/></Boundary>
   {impersonating && <ImpersonationBar user={user} actor={impersonationActor()}/>}
   {superUser && !impersonating && <Boundary name="number health" quiet><NumberHealthBanner onOpenNumbers={()=>changeTab('numbers')}/></Boundary>}
+  {/* An Outsider's realm whose demo or subscription ends within 2 days: told at every sign-in. */}
+  {user.subscription && !impersonating && <Boundary name="subscription notice" quiet><SubscriptionNotice user={user}/></Boundary>}
   {logoutError && <div className="app-alert" role="alert">{logoutError}</div>}
   {switchedTo && <div className="app-alert app-notice" role="status"><span>This browser is now signed in as <strong>{switchedTo}</strong>, because that account signed in in another tab. One browser holds one Whatix account at a time. Use a separate browser profile or a private window for a second account.</span>
    <button type="button" aria-label="Dismiss" onClick={()=>setSwitchedTo('')}><Icon name="close" size={16}/></button></div>}

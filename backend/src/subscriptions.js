@@ -18,6 +18,9 @@ import {Router} from 'express';
 // the same transaction as the Outsider).
 export const DEMO_DAYS=15;
 export const WARN_DAYS=5;
+// From this many days before the end, the realm's own people get a notice at every
+// sign-in (server.js subscriptionNotice) and the Super Admin's bell lists the realm.
+export const NOTICE_DAYS=2;
 const DAY=86400000,MAX_MONTHS=24,MAX_DEMO_DAYS=90;
 const fail=(status,message)=>Object.assign(Error(message),{status});
 const rowId=value=>/^[1-9]\d{0,15}$/.test(String(value))?Number(value):null;
@@ -33,11 +36,13 @@ export function addMonths(ms,months){
 export const expired=(endsAt,now=Date.now())=>typeof endsAt==='string' && Date.parse(endsAt)<=now;
 // What the Super Admin is shown: demo or monthly, running or over, and the days left.
 export function state(row,now=Date.now()){
-  if(!row)return {plan:null,status:'none',own:false,startedAt:null,endsAt:null,daysLeft:null,endingSoon:false};
-  if(row.own)return {plan:row.plan,status:'own',own:true,startedAt:row.startedAt,endsAt:null,daysLeft:null,endingSoon:false};
+  if(!row)return {plan:null,status:'none',own:false,startedAt:null,endsAt:null,daysLeft:null,endingSoon:false,due:false};
+  if(row.own)return {plan:row.plan,status:'own',own:true,startedAt:row.startedAt,endsAt:null,daysLeft:null,endingSoon:false,due:false};
   const left=Date.parse(row.endsAt)-now,over=left<=0;
   const daysLeft=over?0:Math.ceil(left/DAY);
-  return {plan:row.plan,status:over?'expired':row.plan==='demo'?'demo':'active',own:false,startedAt:row.startedAt,endsAt:row.endsAt,daysLeft,endingSoon:!over && daysLeft<=WARN_DAYS};
+  return {plan:row.plan,status:over?'expired':row.plan==='demo'?'demo':'active',own:false,startedAt:row.startedAt,endsAt:row.endsAt,daysLeft,endingSoon:!over && daysLeft<=WARN_DAYS,
+    // Ends within NOTICE_DAYS: the realm is told at sign-in and the Super Admin in the bell.
+    due:!over && daysLeft<=NOTICE_DAYS};
 }
 
 const SELECT='SELECT realm,plan,started_at AS startedAt,ends_at AS endsAt,own FROM subscriptions';
@@ -138,8 +143,8 @@ export function subscriptionRoutes({store,outsiders,actor,changed,clock=Date.now
     // Our own realms last: they need nothing.
     list.sort((a,b)=>a.own-b.own || String(a.endsAt??'').localeCompare(String(b.endsAt??'')) || a.id-b.id);
     const count=status=>list.filter(item=>item.status===status).length;
-    res.set('Cache-Control','no-store').json({subscriptions:list,demoDays:DEMO_DAYS,warnDays:WARN_DAYS,
-      summary:{total:list.length,own:count('own'),demo:count('demo'),active:count('active'),expired:count('expired'),endingSoon:list.filter(item=>item.endingSoon).length}});
+    res.set('Cache-Control','no-store').json({subscriptions:list,demoDays:DEMO_DAYS,warnDays:WARN_DAYS,noticeDays:NOTICE_DAYS,
+      summary:{total:list.length,own:count('own'),demo:count('demo'),active:count('active'),expired:count('expired'),endingSoon:list.filter(item=>item.endingSoon).length,due:list.filter(item=>item.due).length}});
   }));
   router.get('/:id',run(async(req,res)=>{
     const outsider=await target(req);

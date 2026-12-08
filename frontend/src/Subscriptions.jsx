@@ -1,6 +1,7 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import Icon from './components/Icon.jsx';
 import {authorizedFetch} from './auth.js';
+import {announceSubscriptions,endsInWords} from './subscription-alerts.js';
 import './campaigns.css';
 import './crm.css';
 import './subscriptions.css';
@@ -37,10 +38,14 @@ function remaining(item){
   if(item.status==='own')return 'Our own realm · no subscription, never ends';
   if(item.status==='none')return 'No subscription recorded';
   if(item.status==='expired')return 'Ended '+day(item.endsAt)+' · sign-in is blocked';
-  return (item.daysLeft===1?'1 day left':item.daysLeft+' days left')+' · until '+day(item.endsAt);
+  // Within 2 days (due) the hours count: the realm is being told at every sign-in.
+  if(item.due)return 'Ends '+endsInWords(item.endsAt)+' · '+stamp(item.endsAt);
+  return (item.daysLeft===1?'1 day left':item.daysLeft+' days left')+' · until '+(item.due?stamp(item.endsAt):day(item.endsAt));
 }
+// due (2 days or less): the realm's people see a notice at sign-in and the bell lists it.
+const tone=item=>item.status+(item.due?' due':item.endingSoon?' soon':'');
 function Badge({item}){
-  return <span className={'sub-badge '+item.status+(item.endingSoon?' soon':'')}>{STATUS[item.status]}{item.endingSoon&&' · ending soon'}</span>;
+  return <span className={'sub-badge '+tone(item)}>{STATUS[item.status]}{item.due?' · payment due':item.endingSoon&&' · ending soon'}</span>;
 }
 function eventText(event){
   if(event.kind==='renewed')return 'Renewed for '+plural(event.months,'month');
@@ -80,10 +85,11 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
       <button type="button" className="crm-dialog-close" aria-label="Close" disabled={busy} onClick={()=>dialog.current?.close()}><Icon name="close" size={16}/></button>
     </div>
     {!item?<div className="admin-empty" aria-busy={!error}>{error?<p className="idle-error" role="alert">{error}</p>:<><span className="admin-spin" aria-hidden="true"/>Loading…</>}</div>:<>
-      <div className={'sub-now '+item.status+(item.endingSoon?' soon':'')}>
+      <div className={'sub-now '+tone(item)}>
         <Badge item={item}/><strong>{remaining(item)}</strong>
         {item.banned&&<small>This Outsider is also banned on the Users tab; renewing does not lift a ban.</small>}
         {item.status==='expired'&&!item.banned&&<small>Nobody of this realm can sign in. Renew to give access back; nothing of theirs was erased.</small>}
+        {item.due&&<small>Everyone of this realm is shown an “ends soon” notice each time they sign in, until you renew.</small>}
       </div>
       <div className="sub-actions">
         {item.own?<button type="button" className={'sub-act'+(mode==='own'?' on':'')} aria-expanded={mode==='own'} onClick={()=>open('own')}><Icon name="close" size={15}/>Remove the “Our own” tag</button>:<>
@@ -130,10 +136,12 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
   </dialog>;
 }
 
-export default function Subscriptions({id,labelledBy}){
+export default function Subscriptions({id,labelledBy,focus}){
   const [data,setData]=useState(null);const[error,setError]=useState('');
   const [filter,setFilter]=useState('');const[search,setSearch]=useState('');
   const [opened,setOpened]=useState(null);
+  // An Outsider chosen in the bell opens at once (a new object each time, so the same one opens again).
+  useEffect(()=>{if(focus?.id)setOpened(focus.id);},[focus]);
   const seq=useRef(0);
   const load=useCallback(async()=>{
     const mine=++seq.current;
@@ -181,7 +189,7 @@ export default function Subscriptions({id,labelledBy}){
       {!shown.length?<div className="admin-empty"><h2>Nothing matches</h2><p>Change the search or the filter above.</p></div>
       :<ul className="sub-list">
         {shown.map(item=><li key={item.id}>
-          <button type="button" className={'sub-row '+item.status+(item.endingSoon?' soon':'')} onClick={()=>setOpened(item.id)} aria-label={'Subscription of '+(item.name||item.username)+': '+STATUS[item.status]+', '+remaining(item)}>
+          <button type="button" className={'sub-row '+tone(item)} onClick={()=>setOpened(item.id)} aria-label={'Subscription of '+(item.name||item.username)+': '+STATUS[item.status]+', '+remaining(item)}>
             <span className="sub-who"><strong>{item.name||item.username}</strong><small>@{item.username} · {plural(item.users,'user')}{item.banned&&' · banned'}</small></span>
             <Badge item={item}/>
             <span className="sub-left">{remaining(item)}</span>
@@ -190,6 +198,6 @@ export default function Subscriptions({id,labelledBy}){
         </li>)}
       </ul>}
     </>}
-    {opened&&<SubscriptionDialog key={opened} id={opened} demoDays={data?.demoDays??15} onClose={()=>setOpened(null)} onChanged={load}/>}
+    {opened&&<SubscriptionDialog key={opened} id={opened} demoDays={data?.demoDays??15} onClose={()=>setOpened(null)} onChanged={()=>{load();announceSubscriptions();}}/>}
   </section>;
 }

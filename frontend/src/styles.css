@@ -417,6 +417,13 @@ main:not(.auth-screen) .clip[aria-expanded=true]{background:#e0f1e6}
 .idle-ring span{display:grid;place-items:center;width:92px;height:92px;border-radius:50%;background:#fff;font-size:26px;font-weight:700;letter-spacing:-.5px;font-variant-numeric:tabular-nums;color:#123e36}
 .idle-dialog h2{display:block;font-size:21px;margin:0 0 8px}
 .idle-dialog p{font-size:14px;line-height:1.55;color:#52675e}
+/* Subscription ending soon (SubscriptionNotice.jsx): an amber info announcement for an Outsider's realm. */
+.sub-notice{width:min(calc(100% - 32px),440px)}
+.sub-notice-icon{display:grid;place-items:center;width:64px;height:64px;margin:0 auto 16px;border-radius:50%;color:#9a5b00;background:#fff3d6;box-shadow:0 0 0 8px #fff3d680}
+.sub-notice p strong{color:#183a34}
+.sub-notice-ask{margin-top:10px;padding:9px 12px;border-radius:10px;font-weight:600;color:#7a4a00 !important;background:#fff6e0;border:1px solid #f1d9a3}
+.sub-notice .sub-notice-actions{grid-template-columns:1fr}
+@media(forced-colors:active){.sub-notice-icon,.sub-notice-ask{border:1px solid CanvasText}}
 .idle-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .idle-error{margin-top:14px;padding:9px 12px;border-radius:10px;font-size:13px;color:#a13026 !important;background:#fff1ef;border:1px solid #f3c2bb}
 .idle-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:22px}
@@ -559,6 +566,12 @@ main[hidden]{display:none !important}
 .um-fold:hover:not(:disabled){background:#dbe8fa}.um-fold:focus-visible{outline:2px solid #2f5a99;outline-offset:1px}
 .um-fold:disabled{opacity:.35;cursor:default}
 .um-foldable{cursor:pointer}.um-foldable:hover:not(.um-banned)>*{background:#e3eefcd9}
+/* Outsiders list: each realm's payment status (Users.jsx PayStatus). Due and expired realms are tinted. */
+.um-pay{display:inline-block;justify-self:start;width:max-content;max-width:100%;margin-top:3px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:700;line-height:1.5;color:#fff;background:#8aa097;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.um-pay.demo{background:#2f7fc1}.um-pay.paid{background:#167456}.um-pay.due{background:#d97706}.um-pay.over{background:#b2392d}.um-pay.own{background:#6b4fb3}
+.um-realm-head.um-pay-due:not(.um-banned)>*{background:#fff4dccc}.um-realm-head.um-pay-due>th{box-shadow:inset 4px 0 #d97706}
+.um-realm-head.um-pay-over:not(.um-banned)>*{background:#fdece9cc}.um-realm-head.um-pay-over>th{box-shadow:inset 4px 0 #b2392d}
+@media(forced-colors:active){.um-pay{border:1px solid CanvasText}}
 .um-fold[aria-expanded=false] svg{transform:rotate(-90deg)}
 @media(prefers-reduced-motion:no-preference){.um-fold svg{transition:transform .15s}}
 .admin-table tbody tr.um-child>th{padding-left:58px;border-radius:0;box-shadow:inset 3px 0 0 #9dbbe6;background-clip:padding-box}
@@ -1103,6 +1116,10 @@ body{overflow-x:clip}
 @media(min-width:1080px) and (max-width:1699px){.mast>.mast-tabs:has(button:nth-child(8)) button svg{display:none}}
 /* A due calendar reminder in the bell. */
 .waiting-reminder .waiting-item strong{color:#7a5a00}
+/* Super Admin: an Outsider's subscription ending within 2 days (amber) or ended (red). */
+.waiting-subscription{box-shadow:inset 3px 0 #e0a100}.waiting-subscription .waiting-item strong{color:#8a5a00}
+.waiting-subscription.over{box-shadow:inset 3px 0 #c8382c}.waiting-subscription.over .waiting-item strong{color:#a13026}
+.waiting-subscription small{color:#6b7c75;font-weight:500}
 
 /* Tab switches (transitions.js): one card that morphs, never a page closing and another opening.
    The chat area and every admin panel share one view-transition name, so the browser morphs the

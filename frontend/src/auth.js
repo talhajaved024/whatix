@@ -68,7 +68,15 @@ const remember=data=>{
   // An Outsider: the owner of that realm. Other admins in it are their Sub-Admins.
   realmOwner:data.realmOwner===true,
   // An admin set this account's password: the app stays behind PasswordSetup until the user picks their own.
-  mustChangePassword:data.mustChangePassword===true};};
+  mustChangePassword:data.mustChangePassword===true,
+  // An Outsider's realm whose demo or subscription ends within 2 days: {plan, endsAt, daysLeft}, else null.
+  // SubscriptionNotice shows it once per sign-in (signedInAt).
+  subscription:subscriptionNotice(data.subscription),
+  signedInAt:Number.isFinite(data.signedInAt)?data.signedInAt:null};};
+function subscriptionNotice(value){
+  if(!value || typeof value.endsAt!=='string' || !Number.isFinite(Date.parse(value.endsAt)))return null;
+  return {plan:value.plan==='monthly'?'monthly':'demo',endsAt:value.endsAt,daysLeft:Number.isInteger(value.daysLeft)?value.daysLeft:null};
+}
 // Why the session ended, for the sign-in page: {text, kind}. kind 'success' (a password change) is good news
 // shown as a notice; 'error' (expired, revoked, signed in elsewhere) is shown as an error.
 let endReason=null;
