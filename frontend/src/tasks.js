@@ -3,7 +3,8 @@ import {authorizedFetch,onAuthChange} from './auth.js';
 import {localDate} from './crm.js';
 
 // Shared by the Tasks tab and the notification bell (server: backend/src/tasks.js).
-// An admin gives a regular user a task; the user moves it from To do to Done.
+// A task is given down the hierarchy (head of a realm -> admins and users; an admin ->
+// users); the assignee moves it from To do to Done.
 // Status colours are the checked set the CRM stages use; a priority always
 // shows its name beside its colour.
 export const STATUSES=[

@@ -1046,3 +1046,16 @@ Tests: `tests/forward-pins.test.js` (the pin store; and against a mock WAHA: adm
 ## CRM user filter follows the hierarchy (8 December 2026)
 
 The `users` list that `GET /api/crm/clients` and `GET /api/crm/summary` return (the "Show clients of" filter on the Dashboard and the CRM board) used to hold the caller and the regular users only, so the head of a realm could not pick an admin under them. It now lists, in order: the caller ("(me)"); **for the head of a realm** (the Super Admin at home, an Outsider in theirs; `owner` on `recordViewer`, from `isOwner`) every other admin of the realm, marked `isAdmin:true`; then the regular users. An admin who is not the head (a home admin, a Sub-Admin) still gets only themselves and the regular users. `?user=` already accepted any account the caller may see, and the realm rules are unchanged: nobody is offered an account of another realm, and a Sub-Admin is never offered their Outsider. The Tasks filter is unchanged (tasks go to regular users only). Tests: `tests/crm.test.js`, `tests/realm-isolation.test.js`.
+
+## Tasks follow the hierarchy (8 December 2026)
+
+This replaces the rule in "Tasks" above that only regular users are given tasks. No schema change. `src/tasks.js`, `reports(me)`:
+- **The head of a realm** (Super Admin at home, an Outsider in theirs; `owner` on `recordViewer`) gives tasks to the admins under them (home admins, Sub-Admins) and to the regular users.
+- **Any other admin** (a home admin, a Sub-Admin) gives tasks to the regular users only.
+- Nobody gives a task to themselves, to the head, to a fellow admin (unless they are the head) or outside their realm: 422.
+- **Managing** a task (edit any field, reassign, delete) needs the assignee to be one of the caller's reports. **The assignee**, user or admin, sees it, changes `status` and `check`, and comments; any other field or a delete answers 403.
+- `GET /api/tasks` for an admin returns their reports' tasks plus those given to themselves; `?user=` accepts a report or their own ID. `users` lists, for an admin who is not the head, themselves first (`self:true`, "(me)", a filter choice only), then admins (`isAdmin:true`, head only), then regular users.
+- Every task carries `mine` (given to the caller). `GET /api/tasks/unseen` now answers for admins too, so a task from the head rings the admin's bell.
+- A Sub-Admin or home admin does not see tasks the head gave to another admin. They still see all regular users' tasks, whoever created them, as before.
+
+Tests: `tests/tasks.test.js` (both realms: head to admin, the admin working on it, 403 on edit and delete, 422 for upward, sideways, self and cross-realm assignment, 404 across realms). Full suite: 145 pass.

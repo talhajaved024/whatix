@@ -58,8 +58,8 @@ test('tasks go from admins to regular users, inside one realm', {timeout:60000},
     return made.body;
   };
   const ali=await make(boss,'ali'),bea=await make(boss,'bea');
-  await make(boss,'hadmin',{category:'admin',sessions:['realm-main']});
-  await make(boss,'out1',{category:'outsider',sessions:['second']});
+  const hadmin=await make(boss,'hadmin',{category:'admin',sessions:['realm-main']});
+  const out=await make(boss,'out1',{category:'outsider',sessions:['second']});
   const outsider=await signIn('out1');
   const oscar=await make(outsider,'oscar');
   const main='15550001111',theirs='15550002222';
@@ -89,7 +89,9 @@ test('tasks go from admins to regular users, inside one realm', {timeout:60000},
   assert.deepEqual(await list(oscarS),[t3.id]);
   assert.equal((await call(beaS,'GET','/tasks/'+t1.id)).status,404);
   assert.equal((await call(boss,'GET','/tasks/'+t3.id)).status,404);
-  assert.deepEqual((await call(boss,'GET','/tasks')).body.users.map(u=>u.username).sort(),['ali','bea']);
+  // The head of a realm may give tasks to the admins under them too; another admin only to regular users.
+  assert.deepEqual((await call(boss,'GET','/tasks')).body.users.map(u=>[u.username,!!u.isAdmin]),[['hadmin',true],['ali',false],['bea',false]]);
+  assert.deepEqual((await call(adminS,'GET','/tasks')).body.users.map(u=>[u.username,!!u.self]),[['hadmin',true],['ali',false],['bea',false]]);
 
   // The bell: new to the assignee until they look at it.
   const unseen=async who=>(await call(who,'GET','/tasks/unseen')).body.tasks.map(t=>t.id);
@@ -134,6 +136,43 @@ test('tasks go from admins to regular users, inside one realm', {timeout:60000},
   assert.equal((await call(outsider,'DELETE','/tasks/'+t1.id)).status,404);
   assert.equal((await call(adminS,'DELETE','/tasks/'+t2.id)).status,204);
   assert.deepEqual(await list(boss),[t1.id]);
+  // The hierarchy. The Super Admin gives his admin a task; the admin works on it like any assignee.
+  {
+    const before=await list(adminS);
+    const up=await call(boss,'POST','/tasks',{title:'Review the team',assigneeId:hadmin.id,checklist:[{text:'Step'}]});
+    assert.equal(up.status,201);
+    assert.equal(up.body.mine,false);
+    assert.deepEqual(await unseen(adminS),[up.body.id]);                                  // it rings the admin's bell
+    assert.deepEqual(await list(adminS,'?user='+hadmin.id),[up.body.id]);                 // "(me)" in their filter
+    assert.deepEqual(await list(adminS),[...before,up.body.id]);
+    assert.deepEqual(await list(boss,'?user='+hadmin.id),[up.body.id]);
+    assert.equal((await call(adminS,'GET','/tasks/'+up.body.id)).body.mine,true);
+    assert.equal((await call(adminS,'POST','/tasks/seen',{id:up.body.id})).status,204);
+    assert.deepEqual(await unseen(adminS),[]);
+    assert.equal((await call(adminS,'PATCH','/tasks/'+up.body.id,{status:'in_progress',check:{id:up.body.checklist[0].id,done:true}})).body.status,'in_progress');
+    assert.equal((await call(adminS,'POST','/tasks/'+up.body.id+'/comments',{body:'On it'})).status,201);
+    assert.equal((await call(adminS,'PATCH','/tasks/'+up.body.id,{title:'Easier'})).status,403);   // not theirs to edit
+    assert.equal((await call(adminS,'PATCH','/tasks/'+up.body.id,{assigneeId:ali.id})).status,403);
+    assert.equal((await call(adminS,'DELETE','/tasks/'+up.body.id)).status,403);
+    assert.equal((await call(aliS,'GET','/tasks/'+up.body.id)).status,404);                        // a user never sees an admin's task
+    // An admin gives tasks downward only: not to themselves, the Super Admin or another realm.
+    const tester=(await call(boss,'GET','/admin/users')).body.users.find(u=>u.username==='tester');
+    for(const id of [hadmin.id,tester.id,oscar.id,out.id])assert.equal((await call(adminS,'POST','/tasks',{title:'Up',assigneeId:id})).status,422);
+    assert.equal((await call(boss,'POST','/tasks',{title:'Self',assigneeId:tester.id})).status,422);
+    assert.equal((await call(boss,'POST','/tasks',{title:'Across',assigneeId:out.id})).status,422);
+    // An Outsider heads their realm the same way: their Sub-Admin and users, and the Sub-Admin only the users.
+    const sub=await make(outsider,'osub',{category:'admin',sessions:['second']});
+    const subS=await signIn('osub');
+    assert.deepEqual((await call(outsider,'GET','/tasks')).body.users.map(u=>u.username),['osub','oscar']);
+    assert.deepEqual((await call(subS,'GET','/tasks')).body.users.map(u=>u.username),['osub','oscar']);
+    const theirsUp=await call(outsider,'POST','/tasks',{title:'Realm task',assigneeId:sub.id});
+    assert.equal(theirsUp.status,201);
+    assert.deepEqual(await unseen(subS),[theirsUp.body.id]);
+    assert.equal((await call(subS,'POST','/tasks',{title:'Up',assigneeId:out.id})).status,422);
+    assert.equal((await call(subS,'POST','/tasks',{title:'Down',assigneeId:oscar.id})).status,201);
+    for(const who of [boss,adminS,aliS])assert.equal((await call(who,'GET','/tasks/'+theirsUp.body.id)).status,404);   // another realm
+    assert.equal((await call(boss,'DELETE','/tasks/'+up.body.id)).status,204);
+  }
   // A task goes with its assignee's account.
   assert.equal((await call(boss,'DELETE','/admin/users/'+bea.id)).status,204);
   assert.deepEqual(await list(boss),[]);

@@ -1,13 +1,18 @@
 import {Router} from 'express';
 import {randomUUID} from 'node:crypto';
 
-// Tasks (the Tasks tab): an admin or the Super Admin gives a regular user of
-// their realm a piece of work, with a priority, a due date, a checklist and a
-// thread of comments.
-// - Admins create, edit and delete tasks, and see those of the regular users
-//   they manage (viewer.people).
-// - A regular user sees only the tasks assigned to them. They move a task
-//   between To do, In progress and Done, tick its checklist and comment on it.
+// Tasks (the Tasks tab): a piece of work given to someone lower in the same
+// realm, with a priority, a due date, a checklist and a thread of comments.
+// - Who gives to whom (reports, below): the head of a realm (the Super Admin at
+//   home, an Outsider in theirs; viewer.owner) gives tasks to the admins under
+//   them and to the regular users; any other admin (a home admin, a Sub-Admin)
+//   to the regular users. Nobody gives a task to themselves, to the head, or,
+//   unless they are the head, to another admin.
+// - Whoever may give a person tasks creates, edits and deletes that person's
+//   tasks and sees them all.
+// - The assignee (a regular user, or an admin given a task by the head) sees the
+//   tasks assigned to them, moves them between To do, In progress and Done,
+//   ticks the checklist and comments. They cannot edit or delete them.
 // - A task the assignee has not looked at yet shows in their notification bell.
 // Tables: tasks, task_comments (sqlite.js, version 13). A task goes with its
 // assignee's account; nothing else removes it but an admin deleting it.
@@ -64,15 +69,20 @@ export function taskRoutes({store,viewer}){
     try{await fn(req,res,await viewer(req));}
     catch(err){res.status(err.status||503).json({error:err.status?err.message:'Could not reach the tasks.'});}
   };
-  const staff=me=>me.people.filter(person=>!person.isAdmin);
-  const users=me=>me.admin?staff(me).map(({id,name,username})=>({id,name:name||username,username})):undefined;
+  // The people this person gives tasks to: for the head of a realm the other admins,
+  // then the regular users; for any other admin the regular users; for a user nobody.
+  const reports=me=>!me.admin?[]:[...(me.owner?me.people.filter(person=>person.isAdmin && person.id!==me.id):[]),...me.people.filter(person=>!person.isAdmin)];
+  const manages=(me,task)=>task.realm===me.realm && reports(me).some(person=>person.id===task.assigneeId);
+  // The filter and the "Assign to" list. An admin who can be given tasks is first, as "(me)" (never an assignee choice).
+  const users=me=>me.admin?[...(me.owner?[]:me.people.filter(person=>person.id===me.id).map(person=>({...person,self:true}))),...reports(me)]
+    .map(({id,name,username,isAdmin,self})=>({id,name:(name||username)+(self?' (me)':''),username,...(self?{self:true}:isAdmin?{isAdmin:true}:{})})):undefined;
   const adminOnly=me=>{if(!me.admin)throw fail(403,'Only an admin can do that.');};
-  const publicTask=({realm,...task})=>task;
-  // The task, when this person may see it.
+  // mine: the task was given to the person asking (they work on it; they do not manage it).
+  const publicTask=({realm,...task},me)=>({...task,mine:task.assigneeId===me.id});
+  // The task, when this person may see it: one of their reports', or their own.
   async function mine(req,me){
     const id=rowId(req.params.id),task=id && await store.get(id);
-    const allowed=task && (me.admin?task.realm===me.realm && staff(me).some(person=>person.id===task.assigneeId):task.assigneeId===me.id);
-    if(!allowed)throw fail(404,'This task no longer exists.');
+    if(!task || !(task.assigneeId===me.id && task.realm===me.realm || manages(me,task)))throw fail(404,'This task no longer exists.');
     return task;
   }
   const cleanText=(value,max,label,required=false)=>{
@@ -100,7 +110,7 @@ export function taskRoutes({store,viewer}){
     if(has('checklist'))next.checklist=cleanChecklist(body.checklist);
     if(has('assigneeId')){
       const id=rowId(body.assigneeId);
-      if(!id || !staff(me).some(person=>person.id===id))throw fail(422,'Choose a regular user from the list.');
+      if(!id || !reports(me).some(person=>person.id===id))throw fail(422,'Choose someone from the list.');
       // Given to someone else: it is new to them.
       if(previous && previous.assigneeId!==id)next.seen=false;
       next.assigneeId=id;
@@ -120,17 +130,18 @@ export function taskRoutes({store,viewer}){
   router.get('/',run(async(req,res,me)=>{
     let ids=[me.id];
     if(me.admin){
-      ids=staff(me).map(person=>person.id);
+      // Their reports' tasks, and the ones given to themselves.
+      ids=[...reports(me).map(person=>person.id),me.id];
       if(req.query.user!==undefined && req.query.user!==''){
         const id=rowId(req.query.user);
         if(!id || !ids.includes(id))throw fail(400,'Choose a user from the list.');
         ids=[id];
       }
     }
-    res.json({tasks:(await store.list(me.realm,ids)).map(publicTask),users:users(me)});
+    res.json({tasks:(await store.list(me.realm,ids)).map(task=>publicTask(task,me)),users:users(me)});
   }));
   router.get('/unseen',run(async(req,res,me)=>{
-    res.json({tasks:me.admin?[]:(await store.unseen(me.id)).map(publicTask)});
+    res.json({tasks:(await store.unseen(me.id)).map(task=>publicTask(task,me))});
   }));
   // Body {id}: that task was looked at; without it, all of this user's.
   router.post('/seen',run(async(req,res,me)=>{
@@ -143,20 +154,20 @@ export function taskRoutes({store,viewer}){
     adminOnly(me);
     const task=fields(req.body,me);
     if(Object.hasOwn(req.body,'status'))withStatus(task,req.body.status);
-    res.status(201).json(publicTask(await store.get(await store.add(me.realm,task,me.id))));
+    res.status(201).json(publicTask(await store.get(await store.add(me.realm,task,me.id)),me));
   }));
   router.get('/:id',run(async(req,res,me)=>{
     const task=await mine(req,me);
     const comments=(await store.comments(task.id)).map(({userId,username,name,...comment})=>({...comment,author:name||username||'Deleted user',mine:userId===me.id}));
-    res.json({...publicTask(task),thread:comments});
+    res.json({...publicTask(task,me),thread:comments});
   }));
-  // An admin changes any field. The assignee changes the status and ticks
-  // checklist items: {status} and/or {check:{id, done}}.
+  // Whoever gives this person tasks changes any field. The assignee changes the
+  // status and ticks checklist items: {status} and/or {check:{id, done}}.
   router.patch('/:id',run(async(req,res,me)=>{
     const task=await mine(req,me),body=req.body??{};
-    const own=['status','check'];
-    if(!me.admin && Object.keys(body).some(key=>!own.includes(key)))throw fail(403,'Only an admin can change that.');
-    const next=me.admin?fields(body,me,task):{...task};
+    const own=['status','check'],manager=manages(me,task);
+    if(!manager && Object.keys(body).some(key=>!own.includes(key)))throw fail(403,'Only whoever gave you this task can change that.');
+    const next=manager?fields(body,me,task):{...task};
     if(Object.hasOwn(body,'status'))withStatus(next,body.status,task);
     if(Object.hasOwn(body,'check')){
       const {id,done}=body.check??{};
@@ -165,11 +176,12 @@ export function taskRoutes({store,viewer}){
     }
     if(!Object.keys(body).length)throw fail(400,'Nothing to change.');
     await store.update(task.id,next);
-    res.json(publicTask(await store.get(task.id)));
+    res.json(publicTask(await store.get(task.id),me));
   }));
   router.delete('/:id',run(async(req,res,me)=>{
-    adminOnly(me);
-    await store.remove((await mine(req,me)).id);
+    const task=await mine(req,me);
+    if(!manages(me,task))throw fail(403,'Only whoever gave you this task can delete it.');
+    await store.remove(task.id);
     res.sendStatus(204);
   }));
   router.post('/:id/comments',run(async(req,res,me)=>{

@@ -6,7 +6,10 @@ import {PRIORITIES,STATUSES,announceTasks,checklistProgress,dueInfo,lastTasks,pr
 import './crm.css';
 import './tasks.css';
 
-// Tasks: work an admin or the Super Admin gives to a regular user.
+// Tasks: work given down the hierarchy. The head of a realm (the Super Admin, an
+// Outsider) gives tasks to the admins under them and to the regular users; any other
+// admin to the regular users. An admin given a task works on it like a user does
+// (task.mine): status, checklist and comments, but no editing or deleting.
 // - Two views of the same tasks: a list grouped by status, and a board whose
 //   cards are dragged between To do, In progress and Done.
 // - Pressing a task opens it at the side: its details, checklist and comments.
@@ -45,7 +48,8 @@ function TaskDialog({draft,users,onClose,onSaved}){
   const [form,setForm]=useState(draft);const[saving,setSaving]=useState(false);const[error,setError]=useState('');
   useEffect(()=>{const d=dialog.current;if(d&&!d.open)d.showModal();},[]);
   const edit=(key,value)=>setForm(f=>({...f,[key]:value}));
-  const options=useMemo(()=>(users??[]).map(user=>({value:String(user.id),label:user.name,description:'@'+user.username})),[users]);
+  // Everyone this person may give a task to (never themselves).
+  const options=useMemo(()=>(users??[]).filter(user=>!user.self).map(user=>({value:String(user.id),label:user.name,description:'@'+user.username+(user.isAdmin?' · Admin':'')})),[users]);
   async function save(event){
     event.preventDefault();
     if(saving)return;
@@ -101,8 +105,9 @@ function TaskDrawer({taskId,admin,onClose,onChanged,onEdit,onRemoved,version}){
     catch(err){setError(err.message);if(err.status===404)setTask(null);}
   },[taskId]);
   useEffect(()=>{load();},[load,version]);
-  // Looked at: it stops showing in the bell.
-  useEffect(()=>{if(!admin)tasksApi('/seen',{method:'POST',body:{id:taskId}}).then(announceTasks).catch(()=>{});},[admin,taskId]);
+  // Given to this person and looked at: it stops showing in the bell.
+  const own=!!task?.mine,manage=admin&&!!task&&!task.mine;
+  useEffect(()=>{if(own)tasksApi('/seen',{method:'POST',body:{id:taskId}}).then(announceTasks).catch(()=>{});},[own,taskId]);
   const count=task?.thread.length??0;
   useEffect(()=>{const box=thread.current;if(box)box.scrollTop=box.scrollHeight;},[count]);
   async function change(body,optimistic){
@@ -134,8 +139,8 @@ function TaskDrawer({taskId,admin,onClose,onChanged,onEdit,onRemoved,version}){
       <header className="tk-drawer-head">
         <span className="tk-drawer-kicker">Task{task?' #'+task.id:''}</span>
         <span className="row-actions">
-          {admin&&task&&<button type="button" className="row-icon" title="Edit task" aria-label="Edit task" onClick={()=>onEdit(task)}><Icon name="edit" size={16}/></button>}
-          {admin&&task&&<button type="button" className="row-icon danger" title="Delete task" aria-label="Delete task" onClick={()=>setConfirming(true)}><Icon name="trash" size={16}/></button>}
+          {manage&&<button type="button" className="row-icon" title="Edit task" aria-label="Edit task" onClick={()=>onEdit(task)}><Icon name="edit" size={16}/></button>}
+          {manage&&<button type="button" className="row-icon danger" title="Delete task" aria-label="Delete task" onClick={()=>setConfirming(true)}><Icon name="trash" size={16}/></button>}
           <button type="button" className="row-icon" title="Close" aria-label="Close task" onClick={()=>dialog.current?.close()}><Icon name="close" size={16}/></button>
         </span>
       </header>
@@ -162,7 +167,7 @@ function TaskDrawer({taskId,admin,onClose,onChanged,onEdit,onRemoved,version}){
             <span className="crm-check" aria-hidden="true"><Icon name="check" size={13}/></span><span>{item.text}</span></label></li>)}</ul></section>}
         <section className="tk-section tk-talk"><h3>Comments <small>{task.thread.length}</small></h3>
           <div className="tk-thread" ref={thread}>
-            {!task.thread.length&&<p className="tk-quiet">{admin?'No comments yet. Add a note for the user.':'No comments yet. Tell your admin how it is going.'}</p>}
+            {!task.thread.length&&<p className="tk-quiet">{manage?'No comments yet. Add a note for the assignee.':'No comments yet. Tell whoever gave you this task how it is going.'}</p>}
             {task.thread.map(entry=><div key={entry.id} className={'tk-comment'+(entry.mine?' mine':'')}>
               <i aria-hidden="true">{initial(entry.author)}</i>
               <div><p><strong>{entry.mine?'You':entry.author}</strong><time dateTime={entry.createdAt}>{stamp(entry.createdAt)}</time></p><p>{entry.body}</p></div></div>)}
@@ -211,7 +216,7 @@ export default function Tasks({id,labelledBy,admin,focus}){
   // Opened from the notification bell.
   useEffect(()=>{if(focus?.id)setOpened(focus.id);},[focus]);
   // Opening a task is looking at it: it is no longer marked New.
-  useEffect(()=>{if(opened&&!admin)setData(d=>d&&{...d,tasks:d.tasks.map(t=>t.id===opened?{...t,seen:true}:t)});},[opened,admin]);
+  useEffect(()=>{if(opened)setData(d=>d&&d.tasks.some(t=>t.id===opened&&t.mine&&!t.seen)?{...d,tasks:d.tasks.map(t=>t.id===opened?{...t,seen:true}:t)}:d);},[opened]);
   useEffect(()=>{if(!landed)return;const timer=setTimeout(()=>setLanded(null),700);return ()=>clearTimeout(timer);},[landed]);
   const choose=next=>{setView(next);try{localStorage.setItem(VIEW_KEY,next);}catch{ /* not remembered */ }};
   const put=task=>setData(d=>d&&{...d,tasks:d.tasks.some(t=>t.id===task.id)?d.tasks.map(t=>t.id===task.id?{...t,...task}:t):[task,...d.tasks]});
@@ -241,7 +246,7 @@ export default function Tasks({id,labelledBy,admin,focus}){
   const counts=useMemo(()=>Object.fromEntries(STATUSES.map(status=>[status.key,all.filter(task=>task.status===status.key).length])),[all]);
   const quickCount=key=>all.filter(task=>{const due=dueInfo(task,today);
     return key==='late'?due?.tone==='late':key==='week'?task.status!=='done'&&due&&due.days>=0&&due.days<=7:task.status!=='done'&&(task.priority==='urgent'||task.priority==='high');}).length;
-  const blank=status=>({title:'',description:'',assigneeId:user||'',priority:'normal',dueDate:'',status:status??'todo',checklistText:'',checklist:[]});
+  const blank=status=>({title:'',description:'',assigneeId:user&&!data?.users?.some(person=>person.self&&String(person.id)===user)?user:'',priority:'normal',dueDate:'',status:status??'todo',checklistText:'',checklist:[]});
   const editing=task=>({id:task.id,title:task.title,description:task.description,assigneeId:String(task.assignee.id),priority:task.priority,dueDate:task.dueDate??'',
     status:task.status,checklistText:task.checklist.map(item=>item.text).join('\n'),checklist:task.checklist});
   const fold=key=>setFolded(set=>{const next=new Set(set);if(!next.delete(key))next.add(key);return next;});
@@ -258,12 +263,12 @@ export default function Tasks({id,labelledBy,admin,focus}){
       aria-label={task.title+': '+status.label+'. Move to '+next.label} onClick={e=>{e.stopPropagation();move(task,next.key);}}>
       {task.status==='done'?<Icon name="check" size={13}/>:task.status==='in_progress'?<i aria-hidden="true"/>:null}</button>;
   };
-  // Given to this user and not opened yet.
-  const fresh=task=>!admin&&!task.seen&&task.status!=='done';
+  // Given to this person and not opened yet.
+  const fresh=task=>!!task.mine&&!task.seen&&task.status!=='done';
   const total=all.length,doneShare=percent(counts.done,total);
   return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel tk-panel">
     <header className="admin-head">
-      <div><h1>Tasks</h1><p>{!data?'Loading…':admin?'Give work to your users and follow it to Done.':'Work your admin gave you. Move each task along as you go.'}</p></div>
+      <div><h1>Tasks</h1><p>{!data?'Loading…':admin?'Give work to the people under you and follow it to Done.':'Work your admin gave you. Move each task along as you go.'}</p></div>
       <div className="crm-filters">
         {admin&&<Dropdown variant="pill" icon="users" label="Show tasks of" value={user} options={userOptions(data?.users)} onChange={setUser}/>}
         <label className="cp-search"><Icon name="search" size={16}/><span className="idle-sr">Search tasks</span>
@@ -278,7 +283,7 @@ export default function Tasks({id,labelledBy,admin,focus}){
     {error&&<div className="admin-msg error" role="alert">{error}</div>}
     {!data?<div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>
     :!total?<div className="admin-empty"><Icon name="tasks" size={40}/><h2>No tasks yet</h2>
-      <p>{admin?'Create the first task and assign it to a user. They are notified in their bell.':'When an admin gives you a task it appears here, and in your notification bell.'}</p>
+      <p>{admin?'Create the first task and assign it to someone under you. They are notified in their bell.':'When an admin gives you a task it appears here, and in your notification bell.'}</p>
       {admin&&<button type="button" className="tk-new" onClick={()=>setDraft(blank())}><Icon name="plus" size={16}/>New task</button>}</div>
     :<>
     <div className="tk-overview">
