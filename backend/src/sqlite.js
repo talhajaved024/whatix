@@ -367,7 +367,8 @@ export function records(db,namespace){
     get:key=>db.use(async s=>(await s.get('SELECT value FROM app_records WHERE namespace=? AND record_key=?',[namespace,key]))?.value),
     put:(key,value)=>db.use(s=>s.run('INSERT INTO app_records VALUES(?,?,?) ON CONFLICT(namespace,record_key) DO UPDATE SET value=excluded.value',[namespace,key,value])),
     drop:key=>db.use(s=>s.run('DELETE FROM app_records WHERE namespace=? AND record_key=?',[namespace,key])),
-    keys:()=>db.use(async s=>(await s.all('SELECT record_key FROM app_records WHERE namespace=?',[namespace])).map(r=>r.record_key))
+    keys:()=>db.use(async s=>(await s.all('SELECT record_key FROM app_records WHERE namespace=?',[namespace])).map(r=>r.record_key)),
+    entries:()=>db.use(s=>s.all('SELECT record_key AS key,value FROM app_records WHERE namespace=?',[namespace]))
   };
 }
 export function replyMarkers(db){

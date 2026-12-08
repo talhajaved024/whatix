@@ -45,6 +45,8 @@ import {openSubscription, useSubscriptionAlerts} from "./subscription-alerts.js"
 const ManageLabels = lazyComponent(() => import("./components/ManageLabels.jsx"));
 import { lazyComponent } from "./lazy.js";
 import DateRange from "./components/DateRange.jsx";
+import ChatCrm from "./components/ChatCrm.jsx";
+import { useQuickReplyMenu } from "./components/QuickReplies.jsx";
 import { rangeLabel, setDateRange, showsTime, useDateRange } from "./date-range.js";
 import { applyHistoryChange, chatDeletionTimes, cleanSavedHistory, loadHistory, save, saveViewed } from "./history.js";
 import { receipt, mergeAck } from "./receipts.js";
@@ -672,6 +674,10 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const newTasks=useNewTasks();
   // Super Admin: Outsiders whose subscription ends within 2 days or has ended, for the bell.
   const subscriptions=useSubscriptionAlerts(role==="super_user");
+  // Quick replies: "/" in the composer lists this number's saved messages (QuickReplies.jsx).
+  const messageField=useRef(null);
+  const quick=useQuickReplyMenu({session:inboxSession,admin:hasAdminAccess,message,setMessage,textarea:messageField,
+    disabled:sending || attachment?.kind==="voice"});
   const [deleteTarget,setDeleteTarget]=useState(null);
   const personalTimes=useMemo(()=>chatDeletionTimes({chats:personalChats},contacts),[personalChats,contacts]);
   const threads = useMemo(() => {
@@ -1228,6 +1234,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
           {activeKey && <DateRange compact about="messages"/>}
           {activeKey && <label className="read-preference"><input type="checkbox" checked={allowRead}
             onChange={e=>changeReadPreference(e.target.checked)}/> Allow messages to be read</label>}
+          {/* The customer's CRM campaign and project, filed from here (the same as on the Board). */}
+          {/^[1-9]\d{6,14}$/.test(activeKey) && !groupId && !isBroadcast && <ChatCrm session={inboxSession} phone={activeKey} admin={hasAdminAccess}/>}
         </header>
         {deletion.error&&<div className="error" role="alert">{deletion.error}<button type="button" onClick={deletion.refresh}>Retry message status</button></div>}
         <div className="thread" ref={viewport} role="log" aria-label="Chat messages">
@@ -1277,12 +1285,16 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             {menu && <div className="popover">{["image","video","document"].map(kind=><button key={kind} type="button" onClick={()=>{setMenu(false);pickers.current[kind].click();}}><Icon name={kind}/>{kind === "image" ? "Photo" : kind === "video" ? "Video" : "Document"}</button>)}
               <button type="button" onClick={()=>{setMenu(false);replaceAttachment({kind:"image",mime:"image/jpeg",url:"",name:"",convert:false});}}><Icon name="link"/>Media link</button></div>}
             {["image","video","document"].map(kind=><input hidden key={kind} type="file" multiple aria-label={"Choose "+kind} ref={el=>pickers.current[kind]=el} accept={kind === "document" ? undefined : formats[kind].join(",")} onChange={e=>pickFile(e,kind)}/>)}
-          </div><textarea hidden={attachment?.kind==="voice"} aria-label={attachment ? "Caption" : "Message"} rows="1" disabled={sending} value={message} placeholder={attachment ? "Add a caption…" : "Type a message, or paste or drop a photo…"} onChange={e=>setMessage(e.target.value)} onKeyDown={e=>{if(e.key==="Enter" && !e.shiftKey && !e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form.requestSubmit();}}}/>
+          </div><textarea ref={messageField} {...quick.fieldProps} hidden={attachment?.kind==="voice"} aria-label={attachment ? "Caption" : "Message"} rows="1" disabled={sending} value={message} placeholder={attachment ? "Add a caption…" : "Type a message, or / for quick replies"} onChange={e=>{setMessage(e.target.value);quick.setCaret(e.target.selectionStart??e.target.value.length);}} onKeyDown={e=>{if(quick.onKeyDown(e))return;if(e.key==="Enter" && !e.shiftKey && !e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form.requestSubmit();}}}/>
+          {quick.menu}
           {!panel && numbers.length>0 && !message && !attachment ? <VoiceRecorder key={view+"|"+key} disabled={sending} onError={setError} onDraft={(recording,recordedDuration)=>{
             const src=URL.createObjectURL(recording);blobUrls.current.add(src);
             replaceAttachment({kind:"voice",file:recording,src,recordedDuration,convert:!/^audio\/ogg.*opus/i.test(recording.type)});
           }}/> : <button className="send" aria-label={attachment?.kind==="voice"?"Send voice note":"Send message"} disabled={!ready || sending}><Icon name="send"/></button>}</div>
         </form>
+        {/* Outside the composer's form: React passes a portal's events up to its parents, so
+            the dialog's own submit would otherwise also send the draft. */}
+        {quick.dialog}
       </section>
     </main>
     {typeof panel === "function" ? panel(number => {

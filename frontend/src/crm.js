@@ -127,6 +127,10 @@ export const LIST_KINDS={
 };
 // Told when an admin adds or removes a campaign or project, so every open list rereads.
 export const LISTS_CHANGED='whatix:crm-lists-changed';
+// Told when a client's stage, campaign or project changes (the chat's pickers, the
+// Board), so the Board, the Dashboard and an open chat reread at once.
+export const CLIENTS_CHANGED='whatix:crm-clients-changed';
+export const announceClients=()=>window.dispatchEvent(new Event(CLIENTS_CHANGED));
 export const announceLists=()=>window.dispatchEvent(new Event(LISTS_CHANGED));
 // The campaign codes and projects of this realm, for pickers and filters. Reread
 // every minute while the page is visible, and at once when one is added or removed.

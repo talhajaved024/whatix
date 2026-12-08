@@ -271,11 +271,19 @@ export function crmRoutes({store,viewer,onReminder}){
     return rows;
   }
   const staff=me=>me.people.filter(person=>!person.isAdmin);
+  // ?phone=digits narrows to one customer (the chat's Campaign and Project pickers).
+  // Like ?session=, it only narrows what this person could already see.
+  function customer(req){
+    const value=req.query.phone;
+    if(value===undefined || value==='')return null;
+    if(typeof value!=='string' || !/^[1-9]\d{6,14}$/.test(value))throw fail(400,'Invalid phone number.');
+    return Number(value);
+  }
   const clientsFor=async(req,me)=>{
-    const session=number(req,me);
+    const session=number(req,me),phone=customer(req);
     // An admin's or manager's own clients (taken themselves) are among their realm's.
     const rows=tagged(await visible(me,chosen(req,me,me.people)),req.query);
-    return session?rows.filter(row=>row.session===session):rows;
+    return rows.filter(row=>(!session || row.session===session) && (!phone || row.phoneNumber===phone));
   };
   // phone -> Set of the WhatsApp numbers it is a client on, among the clients this
   // person may see (an admin: their realm's on numbers they open; a user: their own).

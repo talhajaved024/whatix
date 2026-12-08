@@ -19,6 +19,7 @@ import { connectDatabase } from './sqlite.js';
 import { labelDeletionRoutes } from './label-deletion.js';
 import { personalChats } from './personal-chats.js';
 import { pinnedChats } from './pinned-chats.js';
+import { quickReplies } from './quick-replies.js';
 import { callEvents, createCalls } from './calls.js';
 import { broadcastQueue, broadcastSender, BULK_MAX, dailyLimitFromEnv } from './broadcasts.js';
 import { recipientHistory, recipientKey } from './recipient-history.js';
@@ -1273,11 +1274,13 @@ const directory=mountNumberManagement(app,{protectedRoute,adminAccess,superUserO
       routers.delete(name);router?.shutdown();phones.invalidate(name);
     }catch{console.error('A deleted WhatsApp number could not be fully erased');}
   }});
-const sessionNamespaces=name=>{const key=crypto.createHash('sha256').update(name).digest('hex');return ['personal:'+key,'labels:'+key,'broadcasts:'+key,'pins:'+key];};
+// Everything kept in app_records for one number; erased with it (number isolation).
+const sessionNamespaces=name=>{const key=crypto.createHash('sha256').update(name).digest('hex');return ['personal:'+key,'labels:'+key,'broadcasts:'+key,'pins:'+key,'quick:'+key];};
 numberState=await numberRetirement({store:records(db,'number-state'),campaigns:campaignStoreDb,
   async forget(name){
     await (await routers.get(name)?.catch(()=>null))?.forget();
-    await db.use(s=>s.run('DELETE FROM app_records WHERE namespace IN (?,?,?,?)',sessionNamespaces(name)));
+    const spaces=sessionNamespaces(name);
+    await db.use(s=>s.run('DELETE FROM app_records WHERE namespace IN ('+spaces.map(()=>'?').join(',')+')',spaces));
     await crm.forgetNumber(name);
   }});
 // Every WhatsApp number's health, for the Super Admin's warning banner
@@ -1649,6 +1652,24 @@ async function createInboxRouter(SESSION){
   app.put('/api/pinned-chats/:id',async(req,res)=>{
     try{res.json({pinned:ownPins(req,await pins.set(req.userId,req.params.id,req.body?.pinned))});}
     catch(error){res.status(error.status||503).json({error:error.status?error.message:'Your pinned chats could not be saved.'});}
+  });
+  // Quick replies of this number (quick-replies.js): "/" + shortcut in the chat.
+  // Everyone who may open the number reads them (regular users through the number
+  // gate); admin roles who may open it add, change and delete them.
+  const quick=quickReplies(records(db,'quick:'+sessionKey));
+  const quickFailed=(res,error,what)=>res.status(error.status||503).json({error:error.status?error.message:'The quick replies could not be '+what+'.'});
+  app.get('/api/quick-replies',async(_req,res)=>{
+    res.set('Cache-Control','no-store');
+    try{res.json({replies:await quick.list()});}catch(error){quickFailed(res,error,'loaded');}
+  });
+  app.post('/api/quick-replies',adminAccess,async(req,res)=>{
+    try{res.status(201).json(await quick.add(req.body,accountName(req.auth.sub)));}catch(error){quickFailed(res,error,'saved');}
+  });
+  app.put('/api/quick-replies/:id',adminAccess,async(req,res)=>{
+    try{res.json(await quick.update(req.params.id,req.body,accountName(req.auth.sub)));}catch(error){quickFailed(res,error,'saved');}
+  });
+  app.delete('/api/quick-replies/:id',adminAccess,async(req,res)=>{
+    try{await quick.remove(req.params.id);res.sendStatus(204);}catch(error){quickFailed(res,error,'deleted');}
   });
   // Forward one message of this number to another chat of this number, as WhatsApp's
   // own Forward does (the copy is marked "Forwarded"). Body {session, chatId, messageId}:

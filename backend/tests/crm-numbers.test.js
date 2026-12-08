@@ -97,6 +97,13 @@ test('the CRM narrows to one WhatsApp number, within the realm', {timeout:60000}
   }
   assert.equal((await call(boss,'GET','/crm/clients?session=../x')).status,400);
   assert.deepEqual(await ids(boss,'?session=nope'),[]);   // no such number (unknown names belong to home): nothing
+  // One customer (the chat's Campaign and Project pickers): only narrows what the caller sees.
+  assert.deepEqual(await ids(boss,'?session=realm-main&phone=923000000001'),[onMain.id]);
+  assert.deepEqual(await ids(aliS,'?phone=923000000002'),[onHome2.id]);
+  assert.deepEqual(await ids(boss,'?session=home2&phone=923000000001'),[]);
+  assert.deepEqual(await ids(boss,'?phone=923000000009'),[]);            // another realm's customer: never shown
+  assert.deepEqual(await ids(oscarS,'?phone=923000000001'),[]);
+  for(const phone of ['abc','0923000000001','12','9'.repeat(16)])assert.equal((await call(boss,'GET','/crm/clients?phone='+phone)).status,400,phone);
 
   // The dashboard's figures follow the number.
   const figures=async(who,query)=>(await call(who,'GET','/crm/summary'+query)).body;

@@ -5,7 +5,7 @@ import Icon from './components/Icon.jsx';
 import {colorOf,useLabelBoard} from './components/LabelBoard.jsx';
 import DateRange from './components/DateRange.jsx';
 import {inRange,rangeBounds,rangeLabel,useDateRange} from './date-range.js';
-import {STAGES,crmApi,crmPath,filterLabel,filterOptions,lastAnswer,percent,useCrmLists,useCrmNumber,userOptions} from './crm.js';
+import {CLIENTS_CHANGED,STAGES,crmApi,crmPath,filterLabel,filterOptions,lastAnswer,percent,useCrmLists,useCrmNumber,userOptions} from './crm.js';
 import './crm.css';
 
 // Dashboard: the figures of the CRM Board. The board's columns are the WhatsApp
@@ -111,7 +111,8 @@ export default function Dashboard({id,labelledBy,admin}){
   useEffect(()=>{
     load();
     const poll=setInterval(()=>{if(document.visibilityState==='visible')load();},POLL);
-    return ()=>clearInterval(poll);
+    window.addEventListener(CLIENTS_CHANGED,load);
+    return ()=>{clearInterval(poll);window.removeEventListener(CLIENTS_CHANGED,load);};
   },[load]);
   // Labels belong to one number: the chosen one, or the only one this person has.
   const target=number.target,narrowed=!!(user||campaign||project);

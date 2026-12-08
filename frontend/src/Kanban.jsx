@@ -7,7 +7,7 @@ import ReminderDialog,{blankReminder} from './components/ReminderDialog.jsx';
 import LabelBoard from './components/LabelBoard.jsx';
 import DateRange from './components/DateRange.jsx';
 import {useDateRange} from './date-range.js';
-import {LIST_KINDS,announceReminders,crmApi,crmPath,filterLabel,filterOptions,fromDate,lastAnswer,localDate,stageOf,useCrmLists,useCrmNumber,userOptions} from './crm.js';
+import {CLIENTS_CHANGED,LIST_KINDS,announceClients,announceReminders,crmApi,crmPath,filterLabel,filterOptions,fromDate,lastAnswer,localDate,stageOf,useCrmLists,useCrmNumber,userOptions} from './crm.js';
 import './crm.css';
 
 // Board (CRM tab): one column per WhatsApp Business label of the chosen WhatsApp
@@ -65,7 +65,8 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
   useEffect(()=>{
     load();
     const poll=setInterval(()=>{if(document.visibilityState==='visible')load();},POLL);
-    return ()=>clearInterval(poll);
+    window.addEventListener(CLIENTS_CHANGED,load);
+    return ()=>{clearInterval(poll);window.removeEventListener(CLIENTS_CHANGED,load);};
   },[load]);
   useEffect(()=>{if(!undo)return;const timer=setTimeout(()=>setUndo(null),7000);return ()=>clearTimeout(timer);},[undo]);
   async function move(client,stage,undoing=false){
@@ -84,7 +85,7 @@ export default function Kanban({id,labelledBy,admin,subtabs,onOpenChat}){
     const itemId=value===''?null:Number(value),chosen=lists[kind].find(item=>item.id===itemId);
     const put=(idValue,labelValue)=>setData(d=>d&&{...d,clients:d.clients.map(c=>c.id===client.id?{...c,[clientKey]:idValue,[clientLabel]:labelValue}:c)});
     put(itemId,chosen?.[field]??null);setError('');moving.current++;
-    try{await crmApi('/clients/'+client.id,{method:'PATCH',body:{[clientKey]:itemId}});}
+    try{await crmApi('/clients/'+client.id,{method:'PATCH',body:{[clientKey]:itemId}});announceClients();}
     catch(err){put(client[clientKey],client[clientLabel]);setError(err.message);if(err.status===404||err.status===422)load();}
     finally{moving.current--;}
     // Filed out of the project the board is narrowed to: it leaves the board.

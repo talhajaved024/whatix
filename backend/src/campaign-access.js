@@ -133,6 +133,8 @@ export function campaignAccess({session,base,headers,store,requirements,primary,
       }
       // Their own pinned chats: only their customers can be pinned; unpinning is always allowed.
       if(get && path==='/pinned-chats')return next();
+      // The number's quick replies: read by anyone who holds the number (managed by admins only).
+      if(get && path==='/quick-replies')return next();
       if(method==='PUT' && path.startsWith('/pinned-chats/')){
         const id=decodeURIComponent(path.slice('/pinned-chats/'.length));
         return req.body?.pinned===false || /^[1-9]\d{5,19}$/.test(id) && access.numbers.has(id)?next():res.sendStatus(403);

@@ -14,3 +14,12 @@
 .range-note button{height:26px;padding:0 10px;font:inherit;font-size:12px;font-weight:700;color:#167456;background:#e8f5ef;border:1px solid #bfe0d1;border-radius:999px;cursor:pointer}
 @media(max-width:680px){.date-range{border-radius:14px}.date-range label span{display:none}.date-range input{width:128px}.chat-head .date-range{order:5;width:100%;margin-left:0}}
 @media(pointer:coarse){.date-range input,.date-range button{height:34px}}
+/* The open chat's Campaign and Project (ChatCrm.jsx): their own row under the date range. */
+.chat-head .chat-crm{flex:1 0 100%;display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px 12px;min-width:0}
+.chat-crm-field{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.chat-crm-field>span{font-size:12px;font-weight:700;color:#52675e}
+.chat-crm-pick{width:clamp(150px,18vw,210px)}
+.chat-crm-pick .dd-trigger.dd-trigger{min-height:30px;padding-block:3px}
+.chat-crm-note{font-size:12px;color:#6a7f75}
+.chat-crm-note.error{color:#a13026;font-weight:600}
+@media(max-width:680px){.chat-head .chat-crm{order:6;justify-content:flex-start}.chat-crm-field{flex:1 1 140px}.chat-crm-field>span{display:none}.chat-crm-pick{width:100%}}
