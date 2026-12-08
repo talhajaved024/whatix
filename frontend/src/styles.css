@@ -558,6 +558,7 @@ main[hidden]{display:none !important}
 .um-fold{display:inline-grid;place-items:center;flex:none;width:26px;height:26px;margin-left:-6px;padding:0;color:#2f5a99;border:0;border-radius:8px;background:transparent;cursor:pointer}
 .um-fold:hover:not(:disabled){background:#dbe8fa}.um-fold:focus-visible{outline:2px solid #2f5a99;outline-offset:1px}
 .um-fold:disabled{opacity:.35;cursor:default}
+.um-foldable{cursor:pointer}.um-foldable:hover:not(.um-banned)>*{background:#e3eefcd9}
 .um-fold[aria-expanded=false] svg{transform:rotate(-90deg)}
 @media(prefers-reduced-motion:no-preference){.um-fold svg{transition:transform .15s}}
 .admin-table tbody tr.um-child>th{padding-left:58px;border-radius:0;box-shadow:inset 3px 0 0 #9dbbe6;background-clip:padding-box}

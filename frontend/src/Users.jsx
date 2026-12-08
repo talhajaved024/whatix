@@ -26,8 +26,11 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
  // Super Admin only: "outsiders" lists the Outsiders, one row each, with the people they created nested
  // beneath them (u.members). The server pages that list by Outsider, so a realm is never split.
  const [scope,setScope]=useState('users');const outsiders=superUser&&scope==='outsiders';const showingLog=superUser&&scope==='log';
- const [folded,setFolded]=useState(()=>new Set());
- const fold=realm=>setFolded(s=>{const n=new Set(s);if(!n.delete(realm))n.add(realm);return n;});
+ // Realms start collapsed: only the Outsiders' rows show until one is opened (a search still shows its matches).
+ const [unfolded,setUnfolded]=useState(()=>new Set());
+ const fold=realm=>setUnfolded(s=>{const n=new Set(s);if(!n.delete(realm))n.add(realm);return n;});
+ // A click anywhere on an Outsider's row opens or closes it, except on its own controls.
+ const foldRow=(e,u)=>{if(!u.members?.length||query||e.target.closest('button,a,input,label,select,textarea'))return;fold(u.id);};
  function showScope(next){if(next===scope)return;setScope(next);setPage(1);setSearch('');setUsers(null);setSummary(null);setNote('');setError('');}
  const [total,setTotal]=useState(0);const[summary,setSummary]=useState(null);const[fetching,setFetching]=useState(false);
  const seq=useRef(0),shownView=useRef(''),live=useRef(true),dialog=useRef(null);
@@ -159,14 +162,15 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
   :<><div className={'admin-table-wrap'+(fetching?' grid-loading':'')} aria-busy={fetching}><table className="admin-table um-table">
    <caption className="idle-sr">{outsiders?'Outsiders and their users':'All accounts'}</caption>
    <thead><tr><th scope="col">User</th><th scope="col">Status</th><th scope="col">Phone</th><th scope="col">Created</th><th scope="col">Last IP</th><th scope="col">Ban login</th><th scope="col"><span className="idle-sr">Actions</span></th></tr></thead>
-   <tbody>{users.flatMap(g=>[g,...(outsiders&&!(folded.has(g.id)&&!query)?g.members??[]:[]).map(m=>({...m,parent:g}))]).map(u=>{
-    const child=!!u.parent,group=outsiders&&u.isOutsider,open=group&&!(folded.has(u.id)&&!query),people=u.members?.length??0;
+   <tbody>{users.flatMap(g=>[g,...(outsiders&&(unfolded.has(g.id)||query)?g.members??[]:[]).map(m=>({...m,parent:g}))]).map(u=>{
+    const child=!!u.parent,group=outsiders&&u.isOutsider,open=group&&!!(unfolded.has(u.id)||query),people=u.members?.length??0;
     // The people an Outsider created are that Outsider's to manage: the Super Admin only views them.
     const on=u.sessionId!=null,showControls=!u.isSuperUser&&u.username!==signedInUsername,theirs=superUser&&u.realm>0&&!u.isOutsider,managed=!theirs&&(owner||!u.isAdmin);
     // Inside an Outsider's realm the UI names an admin (their Sub-Admin) "Manager" and a regular user "Agent".
     // Names only: rights still follow isAdmin / isOutsider / realm as before.
     const subAdmin=u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&u.realm>0,agent=!u.isAdmin&&!u.isSuperUser&&u.realm>0,chief=theirs?'their Outsider':u.realm>0?'their admin':'the Super Admin';
-    return <tr key={u.id} className={[(u.banLogin||u.realmBanned)&&'um-banned',group&&'um-realm-head',child&&'um-child'].filter(Boolean).join(' ')||undefined}>
+    return <tr key={u.id} className={[(u.banLogin||u.realmBanned)&&'um-banned',group&&'um-realm-head',group&&people&&!query&&'um-foldable',child&&'um-child'].filter(Boolean).join(' ')||undefined}
+     onClick={group?e=>foldRow(e,u):undefined}>
     <th scope="row"><div className="admin-user">
      {group&&<button type="button" className="um-fold" aria-expanded={open} disabled={!people||!!query} onClick={()=>fold(u.id)}
        title={!people?'No users yet':open?'Hide their users':'Show their users'} aria-label={`${open?'Hide':'Show'} the users of ${u.username}`}><Icon name="chevron" size={16}/></button>}
