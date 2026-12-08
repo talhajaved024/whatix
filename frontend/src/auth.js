@@ -223,7 +223,10 @@ export async function keepSession(){
 export async function authorizedFetch(input,init={}){
   if(!impToken && alive && Date.now()>expiration-30000) await refreshSession().catch(()=>{});
   if(typeof input==='string' && input.startsWith('/api/')){
-    const globalRoute=/^\/api\/(?:auth\/(?:me|activity|login|refresh|logout|password)|admin\/(?:users|active-users|sessions|whatsapp-numbers|number-health|assigned-numbers|offline-requirements|username-availability)|assigned-numbers|assignment-notices|crm|tasks|contact-aliases|history-accounts|my-campaigns|inboxes\/[\w-]+)(?:[/?]|$)/;
+    // Every /api/admin/… route is global on the server (none sits under an inbox), so the
+    // whole prefix is: listing admin routes one by one sent new ones (subscriptions,
+    // outsider-numbers, impersonation-log) to the open inbox, which answered "Unsupported route".
+    const globalRoute=/^\/api\/(?:auth\/(?:me|activity|login|refresh|logout|password)|admin\/[\w-]+|assigned-numbers|assignment-notices|crm|tasks|contact-aliases|history-accounts|my-campaigns|inboxes\/[\w-]+)(?:[/?]|$)/;
     if(!globalRoute.test(input))input=inboxUrl(input);
   }
   // An impersonation tab sends its bearer token and no cookies, so every request
