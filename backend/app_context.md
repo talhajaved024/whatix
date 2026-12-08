@@ -1042,3 +1042,7 @@ Tests: `tests/tasks.test.js`.
 **Labels from the chat list** need no new route: the row menu uses the existing `GET /api/label-board` and `POST /api/business-labels/chat-labels`, with their existing permission checks.
 
 Tests: `tests/forward-pins.test.js` (the pin store; and against a mock WAHA: admin forward, 400/401/502 answers, regular-user 403s for source and destination, ownership of the forwarded copy, pin rules and the cap of 20). Full suite: 145 pass.
+
+## CRM user filter follows the hierarchy (8 December 2026)
+
+The `users` list that `GET /api/crm/clients` and `GET /api/crm/summary` return (the "Show clients of" filter on the Dashboard and the CRM board) used to hold the caller and the regular users only, so the head of a realm could not pick an admin under them. It now lists, in order: the caller ("(me)"); **for the head of a realm** (the Super Admin at home, an Outsider in theirs; `owner` on `recordViewer`, from `isOwner`) every other admin of the realm, marked `isAdmin:true`; then the regular users. An admin who is not the head (a home admin, a Sub-Admin) still gets only themselves and the regular users. `?user=` already accepted any account the caller may see, and the realm rules are unchanged: nobody is offered an account of another realm, and a Sub-Admin is never offered their Outsider. The Tasks filter is unchanged (tasks go to regular users only). Tests: `tests/crm.test.js`, `tests/realm-isolation.test.js`.

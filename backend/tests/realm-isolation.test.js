@@ -186,6 +186,12 @@ test('realms share features, never numbers, people or records', {timeout:90000},
   }
   assert.deepEqual((await ok(asub,'GET','/admin/users')).users.map(u=>u.username).sort(),['asub','auser'],'a Sub-Admin does not see their Outsider');
   assert.equal((await call(asub,'GET','/admin/users/'+outARow.id)).status,404);
+  // The CRM user filter follows the hierarchy: an Outsider is offered their Sub-Admin and users
+  // (and can filter to the Sub-Admin); a Sub-Admin only themselves and the users.
+  assert.deepEqual((await ok(outA,'GET','/crm/clients')).users.map(u=>u.username),['outa','asub','auser']);
+  assert.deepEqual((await ok(outA,'GET','/crm/summary')).users.map(u=>u.username),['outa','asub','auser']);
+  await ok(outA,'GET','/crm/clients?user='+asubRow.id);
+  assert.deepEqual((await ok(asub,'GET','/crm/clients')).users.map(u=>u.username),['asub','auser']);
   assert.equal((await call(outA,'GET','/admin/users/'+outBRow.id)).status,404,'one Outsider cannot see another');
   assert.equal((await call(outA,'GET','/admin/users/'+hadminRow.id)).status,404,'an Outsider cannot see the home realm');
   // The same customer has a separate follow-up trail in each realm.

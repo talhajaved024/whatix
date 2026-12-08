@@ -1348,7 +1348,9 @@ async function recordViewer(req){
   const actor=req.auth.sub,admin=roleOf(actor)!=='user',realm=realmOf(actor);
   const people=!admin?[]:(await accounts.list()).filter(account=>account.realm===realm && visibleAccount(actor,account))
     .map(({id,name,username,isAdmin})=>({id,name,username,isAdmin}));
-  return {id:req.userId,admin,realm,people,opens:session=>canOpen(actor,session)};
+  // owner: the head of the realm (the Super Admin at home, an Outsider in theirs), who
+  // can also look at each admin under them (crm.js user filter).
+  return {id:req.userId,admin,owner:admin && isOwner(accountName(actor)),realm,people,opens:session=>canOpen(actor,session)};
 }
 // An admin's reminder about a client is shared with the users that client is
 // assigned to (crm.js). Each of them is told who added, changed, completed or

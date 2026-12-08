@@ -298,8 +298,12 @@ export function crmRoutes({store,viewer,onReminder}){
       :!row.phoneNumber || !links.has(row.phoneNumber) || links.get(row.phoneNumber).has(session));
   }
   const publicClient=({realm,...row})=>row;
-  // The user filter: the regular users, and first the admin themselves (clients they took, campaigns.js selfAssign).
-  const users=me=>me.admin?[...me.people.filter(person=>person.id===me.id),...staff(me)].map(({id,name,username})=>({id,name:(name||username)+(id===me.id?' (me)':''),username})):undefined;
+  // The user filter, in the order of the hierarchy: the admin themselves (clients they
+  // took, campaigns.js selfAssign); for the head of a realm (the Super Admin at home, an
+  // Outsider in theirs) the admins under them, who take clients the same way; then the
+  // regular users. An admin who is not the head is not offered the other admins.
+  const users=me=>me.admin?[...me.people.filter(person=>person.id===me.id),...(me.owner?me.people.filter(person=>person.isAdmin && person.id!==me.id):[]),...staff(me)]
+    .map(({id,name,username,isAdmin})=>({id,name:(name||username)+(id===me.id?' (me)':''),username,...(isAdmin && id!==me.id?{isAdmin:true}:{})})):undefined;
   const mayChange=(row,me)=>row && (me.admin?row.realm===me.realm && me.opens(row.session) && me.people.some(person=>person.id===row.userId):row.userId===me.id);
 
   router.get('/clients',run(async(req,res,me)=>{

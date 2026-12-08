@@ -83,8 +83,11 @@ test('client stages and reminders stay with their user and realm', {timeout:6000
   assert.deepEqual(await ids(adminS,'?user='+bea.id),[b1.id]);
   assert.equal((await call(adminS,'GET','/crm/clients?user='+oscar.id)).status,400);
   assert.deepEqual(await ids(outsider),[o1.id]);
-  // The user filter lists the regular users, and the admin themselves for the clients they took.
-  assert.deepEqual((await call(boss,'GET','/crm/clients')).body.users.map(u=>u.username).sort(),['ali','bea','tester']);
+  // The user filter: the admin themselves (the clients they took), for the head of the realm
+  // the admins under them, then the regular users. Another admin is not offered fellow admins.
+  assert.deepEqual((await call(boss,'GET','/crm/clients')).body.users.map(u=>u.username),['tester','hadmin','ali','bea']);
+  assert.deepEqual((await call(boss,'GET','/crm/summary')).body.users.filter(u=>u.isAdmin).map(u=>u.username),['hadmin']);
+  assert.deepEqual((await call(adminS,'GET','/crm/clients')).body.users.map(u=>u.username),['hadmin','ali','bea']);
 
   // An admin or manager takes a customer themselves (the assignee menu's "me").
   {

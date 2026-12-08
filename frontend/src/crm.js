@@ -115,7 +115,7 @@ export function useDueReminders(){
   return {alerts,dismiss};
 }
 // The "whose data" choices for an admin's filter.
-export const userOptions=users=>[{value:'',label:'All users'},...(users??[]).map(user=>({value:String(user.id),label:user.name,description:'@'+user.username}))];
+export const userOptions=users=>[{value:'',label:'All users'},...(users??[]).map(user=>({value:String(user.id),label:user.name,description:'@'+user.username+(user.isAdmin?' · Admin':'')}))];
 
 // The two lists admins keep for their realm (the Add Campaign and Add Project
 // tabs). A client, and a reminder, can be filed under one of each.
