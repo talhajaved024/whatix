@@ -23,8 +23,13 @@ import {isBusinessLabel} from './business-labels.js';
 // - Never shared across phones: the copy belongs to the phone the session was
 //   paired to when it was read (`account`), and reset() forgets everything,
 //   linked IDs included (the number was re-paired or removed).
-// - stale(): a label or its members were changed through Whatix; the next
-//   request reads again.
+// - Never waited for after the first read (8 December 2026): an old copy (ttlMs) or
+//   one marked stale() is answered at once and read again in the background. Linked
+//   IDs get lookupBudgetMs (1.5 s) inside a read; the rest are resolved after it is
+//   answered. While either is under way the answer says `settling`, and the browser
+//   asks again within seconds (frontend label-board.js), so it fills in by itself.
+// - stale(): a label or its members were changed through Whatix, or WhatsApp's
+//   session status changed; the next request reads again (in the background).
 // - applied(contactId, add, remove): a customer's labels were changed through Whatix
 //   and WhatsApp confirmed it (business-labels.js). WhatsApp's list of a label's chats
 //   (what the board reads) can still show the old labels for a while, and the card
@@ -43,9 +48,13 @@ const jidOf=row=>{
 };
 
 export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,onLearn=()=>{},ttlMs=30000,now=Date.now,workers=4,
-  maxLabels=60,maxMembers=3000,maxLookups=300}){
-  let copy=null,building=null,gen=0,listed=-Infinity,last=null;
-  const lids=new Map(),misses=new Map();
+  maxLabels=60,maxMembers=3000,maxLookups=300,lookupBudgetMs=1500,retryMs=5000}){
+  // copy: the last read ({account, at, labels with their raw chat IDs}); building: the read under way.
+  let copy=null,building=null,dirty=false,failedAt=-Infinity,gen=0,listed=-Infinity,last=null;
+  // learned / changes: bumped whenever a linked ID is resolved or a recent change comes or goes,
+  // so the answer's `rev` (and the browser's stamp) changes with what is shown.
+  let learned=0,changes=0,resolving=0,shaped=null;
+  const lids=new Map(),misses=new Map(),asking=new Set();
   // customer key -> {member, labels: Map(label ID -> carries it), until}
   const recent=new Map();
   const sameMember=(a,b)=>a.phone?a.phone===b.phone:!b.phone && a.lid===b.lid;
@@ -54,7 +63,7 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,onLe
   function overlay(built){
     if(!recent.size)return built;
     const t=now();
-    for(const [key,change] of recent)if(change.until<=t)recent.delete(key);
+    for(const [key,change] of recent)if(change.until<=t){recent.delete(key);changes++;}
     if(!recent.size)return built;
     return {...built,labels:built.labels.map(label=>{
       let members=label.members,total=label.total;
@@ -75,7 +84,7 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,onLe
         const label=built.labels.find(item=>item.id===id);
         if(label && !label.failed && label.members.some(member=>sameMember(member,change.member))===wanted)change.labels.delete(id);
       }
-      if(!change.labels.size)recent.delete(key);
+      if(!change.labels.size){recent.delete(key);changes++;}
     }
   }
   async function each(items,work){
@@ -87,7 +96,7 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,onLe
   const phoneOf=lid=>lids.get(lid) || knownPhone(lid) || null;
   const learn=(lid,phone)=>{
     if(lids.size>=LID_CACHE && !lids.has(lid))lids.delete(lids.keys().next().value);
-    misses.delete(lid);lids.set(lid,String(phone));
+    misses.delete(lid);lids.set(lid,String(phone));learned++;
   };
   // From WAHA's list (not through lidPhone): told to whoever keeps linked IDs for good.
   const listed_=(lid,phone)=>{learn(lid,phone);try{onLearn(lid,phone);}catch{/* keeping it is optional */}};
@@ -108,6 +117,25 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,onLe
       }
     }catch{/* one by one below */}
   }
+  // The phones behind unknown linked IDs: WAHA's whole list first, then one by one.
+  // Runs on after the read is answered when it takes longer than lookupBudgetMs.
+  async function resolve(started,unknown){
+    resolving++;
+    let rest=[];
+    try{
+      await readKnown(started,unknown);
+      rest=[...unknown].filter(lid=>!lids.has(lid) && !asking.has(lid)).slice(0,maxLookups);
+      for(const lid of rest)asking.add(lid);
+      await each(rest,async lid=>{
+        if(started!==gen)return;
+        let phone=null;
+        try{phone=await lidPhone(lid);}catch{/* asked again on a later read */}
+        if(started!==gen)return;
+        if(phone)learn(lid,phone);
+        else{if(misses.size>=LID_CACHE)misses.delete(misses.keys().next().value);misses.set(lid,now());}
+      });
+    }finally{for(const lid of rest)asking.delete(lid);resolving--;}
+  }
   async function build(account){
     const started=gen;
     const rows=await read('/labels');
@@ -122,26 +150,25 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,onLe
         label.ids=chats.map(jidOf).filter(id=>typeof id==='string' && DIRECT.test(id));
       }catch{label.failed=true;}   // this column says so; the others still show
     });
+    if(started!==gen)throw Error('The WhatsApp number changed while its labels were read');
     const unknown=new Set();
     for(const label of labels)for(const id of label.ids){
       const [,digits,server]=DIRECT.exec(id);
-      if(server!=='lid' || phoneOf(digits))continue;
+      if(server!=='lid' || phoneOf(digits) || asking.has(digits))continue;
       const missed=misses.get(digits);
       if(missed===undefined || now()-missed>=LID_MISS_MS)unknown.add(digits);
     }
-    if(unknown.size){
-      await readKnown(started,unknown);
-      for(const lid of [...unknown])if(lids.has(lid))unknown.delete(lid);
-    }
-    await each([...unknown].slice(0,maxLookups),async lid=>{
-      let phone=null;
-      try{phone=await lidPhone(lid);}catch{/* asked again on a later read */}
-      if(started!==gen)return;
-      if(phone)learn(lid,phone);
-      else{if(misses.size>=LID_CACHE)misses.delete(misses.keys().next().value);misses.set(lid,now());}
-    });
+    // Linked IDs still unresolved after the budget show as such for now; the
+    // answers after it carry their phones (`settling` meanwhile).
+    if(unknown.size)await Promise.race([resolve(started,unknown),new Promise(done=>setTimeout(done,lookupBudgetMs).unref?.())]);
     if(started!==gen)throw Error('The WhatsApp number changed while its labels were read');
-    return {account,at:now(),labels:labels.map(({ids,...label})=>{
+    return {account,at:now(),labels};
+  }
+  // The members of each label as phones (or linked IDs), worked out again only when
+  // a new read came or a linked ID was resolved since.
+  function shape(raw){
+    if(shaped && shaped.raw===raw && shaped.learned===learned)return shaped.value;
+    const value={account:raw.account,at:raw.at,labels:raw.labels.map(({ids,...label})=>{
       const phones=new Set(),linked=new Set();
       for(const id of ids){
         const [,digits,server]=DIRECT.exec(id);
@@ -151,28 +178,47 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,onLe
       const members=[...[...phones].sort().map(phone=>({phone})),...[...linked].sort().map(lid=>({lid}))];
       return {...label,total:members.length,members:members.slice(0,maxMembers)};
     })};
+    shaped={raw,learned,value};
+    return value;
   }
-  const forget=()=>{gen++;copy=null;building=null;lids.clear();misses.clear();recent.clear();listed=-Infinity;};
+  // settling: a newer read or linked-ID lookups are under way, so the browser asks again soon.
+  const answer=raw=>({...overlay(shape(raw)),rev:learned+'.'+changes,settling:!!building || resolving>0});
+  function refresh(account){
+    dirty=false;
+    const mine={account};
+    mine.promise=build(account).then(built=>{
+      // Not kept when the number was reset or re-paired while it was read.
+      if(building===mine){building=null;copy=built;failedAt=-Infinity;settle(shape(built));}
+      return built;
+    },error=>{if(building===mine){building=null;failedAt=now();}throw error;});
+    mine.promise.catch(()=>{});   // a background read that fails leaves the last copy shown
+    building=mine;
+    return mine;
+  }
+  const forget=()=>{gen++;copy=null;building=null;shaped=null;dirty=false;failedAt=-Infinity;lids.clear();misses.clear();recent.clear();listed=-Infinity;};
+  // Answered at once from the last copy of this phone whenever there is one: an old
+  // or stale() copy is read again in the background (stale-while-revalidate), so
+  // nobody waits for WhatsApp after the first read. Only the very first read waits.
   function get(account){
     // Paired to another phone since the last read: nothing learnt for the old one is kept.
     if(last!==null && last!==account)forget();
     last=account;
-    if(copy && copy.account===account && now()-copy.at<ttlMs)return Promise.resolve(overlay(copy));
-    if(building && building.account===account)return building.promise.then(overlay);
-    const mine={account};
-    mine.promise=build(account).then(built=>{
-      // Not kept when it was asked to go stale, or reset, while it was read (nor trusted to settle changes).
-      if(building===mine){copy=built;building=null;settle(built);}
-      return built;
-    },error=>{if(building===mine)building=null;throw error;});
-    building=mine;
-    return mine.promise.then(overlay);
+    if(copy && copy.account===account){
+      if(!building && (dirty || now()-copy.at>=ttlMs) && now()-failedAt>=retryMs)refresh(account);
+      return Promise.resolve(answer(copy));
+    }
+    const mine=building && building.account===account?building:refresh(account);
+    return mine.promise.then(answer);
   }
   return {get,
     // The linked-ID chats this board resolved to that phone: a label can sit on one
     // of them, so taking a label off a customer must look there too (business-labels.js).
     idsOf(phone){const ids=[];for(const [lid,known] of lids)if(known===String(phone))ids.push(lid+'@lid');return ids.slice(0,3);},
-    stale(){copy=null;building=null;},
+    // Something changed on WhatsApp (a label written through Whatix, a status event):
+    // the next request reads again, in the background.
+    stale(){dirty=true;},
+    // Resolves once no read and no linked-ID lookup is under way (tests, shutdown).
+    async idle(){while(building || resolving)await new Promise(done=>setTimeout(done,5));},
     applied(contact,add,remove){
       const [,digits,server]=DIRECT.exec(typeof contact==='string'?contact:'')??[];
       if(!digits)return;
@@ -185,6 +231,7 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,onLe
       change.until=now()+RECENT_MS;
       recent.delete(key);recent.set(key,change);
       while(recent.size>RECENT_MAX)recent.delete(recent.keys().next().value);
+      changes++;
     },
     reset(){forget();last=null;}};
 }
@@ -205,13 +252,13 @@ export function boardView(copy,access,{seen=null,clients=[],version=0}={}){
   const at=member=>member.phone?seen.phone(member.phone):seen.chat(member.lid+'@lid');
   const clientActivity={};
   for(const phone of clients){const when=seen.phone(String(phone));if(when)clientActivity[phone]=when;}
-  return {...view,stamp:copy.at+'|'+version,clientActivity,
+  return {...view,stamp:copy.at+'|'+(copy.rev??'')+'|'+version,clientActivity,
     labels:view.labels.map(label=>({...label,members:label.members.map(member=>{const when=at(member);return when?{...member,at:when}:member;})}))};
 }
 function plainView(copy,access){
   const labels=access?copy.labels.filter(label=>access.labels===null || access.labels===undefined || access.labels.includes(label.id)):copy.labels;
   // account (admins only): the number's own phone, which a write about its customers must name (X-Campaign-Phone).
-  return {at:copy.at,...(access?{}:{account:copy.account}),labels:labels.map(label=>access
+  return {at:copy.at,...(copy.settling?{settling:true}:{}),...(access?{}:{account:copy.account}),labels:labels.map(label=>access
     ?{...label,members:label.members.filter(member=>member.phone && access.numbers.has(member.phone))}
     :label)};
 }

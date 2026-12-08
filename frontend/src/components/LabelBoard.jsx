@@ -171,7 +171,11 @@ export default function LabelBoard({session,canChoose,numberLabel,admin,clients,
   if(!data.labels.length)return <div className="admin-empty"><h2>No labels on {numberLabel||'this number'}</h2>
     <p>{admin?'Create a label in WhatsApp Business, or in the Chat tab with Manage campaigns, and add chats to it. Each label then appears here as a column.':'No WhatsApp label is available to you on this number yet.'}</p></div>;
   const labels=data.labels;
+  // The server is still reading when each chat was last active (only just after it
+  // started): the dated filter cannot tell yet, so it says so instead of "no chat".
+  const checking=dated && !!data.activityPending;
   return <>
+    {checking&&<div className="crm-board-note" role="status"><span className="admin-spin" aria-hidden="true"/>Reading when each chat was last active…</div>}
     {error&&<div className="admin-msg error" role="alert">{error} Showing the last labels read.</div>}
     {failure&&<div className="admin-msg error" role="alert">{failure}</div>}
     <div ref={strip} className={'crm-board by-label'+(drag?' is-dragging':'')}>
@@ -248,7 +252,7 @@ export default function LabelBoard({session,canChoose,numberLabel,admin,clients,
                 </div>
               </article>;
             })}
-            {!cards.length&&!target&&<p className="crm-column-empty"><Icon name="contacts" size={22}/>{needle||narrowed?'No match here':dated&&label.total>0?'No chat active '+(rangeLabel(range)==='today'?'today':(range.from&&range.from===range.to?'on ':'in ')+rangeLabel(range)):label.total>0&&!admin?'None of this label’s chats are assigned to you':'No customer carries this label yet'}</p>}
+            {!cards.length&&!target&&<p className="crm-column-empty"><Icon name="contacts" size={22}/>{needle||narrowed?'No match here':checking&&label.total>0?'Checking recent chats…':dated&&label.total>0?'No chat active '+(rangeLabel(range)==='today'?'today':(range.from&&range.from===range.to?'on ':'in ')+rangeLabel(range)):label.total>0&&!admin?'None of this label’s chats are assigned to you':'No customer carries this label yet'}</p>}
             {cards.length>limit&&<NextPage count={limit} total={cards.length} onMore={()=>setMore(m=>({...m,[label.id]:(m[label.id]??SHOWN)+SHOWN}))}/>}
           </div>
         </section>;

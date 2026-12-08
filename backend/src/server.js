@@ -2098,9 +2098,14 @@ async function createInboxRouter(SESSION){
       const account=await access.identity({maxAgeMs:AVAILABILITY_MAX_AGE_MS});
       if(!account)return res.status(409).json({error:'This WhatsApp number is not connected.'});
       const copy=await board.get(account);
-      // Last chat activity comes from the shared chat list. If nobody has opened
-      // it yet it is built now, but the board waits at most 4 s for it.
-      await Promise.race([chats.get({stale:true,account}).catch(()=>null),new Promise(done=>setTimeout(done,4000).unref?.())]);
+      // Last chat activity comes from the shared chat list. If nobody has opened it
+      // since the server started, its read is started now and waited for 600 ms at
+      // most: the answer then says `activityPending` and the browser asks again
+      // within seconds, instead of this request (and the board) waiting for it.
+      if(!chats.has(account)){
+        const listed=chats.get({stale:true,account}).catch(()=>null);
+        await Promise.race([listed,new Promise(done=>setTimeout(done,600).unref?.())]);
+      }
       if(await access.identity()!==account){
         board.reset();
         return res.status(409).json({error:'This WhatsApp number changed. Try again.'});
@@ -2110,7 +2115,8 @@ async function createInboxRouter(SESSION){
       // (a regular user's own; for an admin, everyone's), so a client with no label has it too.
       const clients=req.campaign?[...req.campaign.numbers]
         :(await campaignStoreDb.contacts(SESSION,account).catch(()=>[])).map(row=>String(row.phoneNumber));
-      res.json(boardView(copy,req.campaign,{clients,version:chats.version(),seen:{phone:phone=>chats.lastActive(phone),chat:id=>chats.lastActiveChat(id)}}));
+      const view=boardView(copy,req.campaign,{clients,version:chats.version(),seen:{phone:phone=>chats.lastActive(phone),chat:id=>chats.lastActiveChat(id)}});
+      res.json(chats.has(account)?view:{...view,stamp:view.stamp+'|pending',activityPending:true});
     }catch{res.status(502).json({error:'The WhatsApp labels could not be loaded.'});}
   });
   app.get('/api/contacts/name',async(req,res)=>{
@@ -2397,6 +2403,19 @@ async function createInboxRouter(SESSION){
       event:onEvent
     });
   });
+  // Warmed in the background a little after start, so the first person to open the
+  // CRM board does not wait for WhatsApp: the chat list (the board's last-activity
+  // times) and the board's labels are read once. Spread over 5-25 s so several numbers
+  // do not all read at once; nothing happens while the number is not connected. Off
+  // in tests (NODE_ENV=test), whose mock WAHAs count requests.
+  if(process.env.NODE_ENV!=='test')setTimeout(async()=>{
+    try{
+      const account=await access.identity();
+      if(!account)return;
+      await chats.get({stale:true,account}).catch(()=>{});
+      await board.get(account).catch(()=>{});
+    }catch{ /* read on first use instead */ }
+  },5000+Math.random()*20000).unref();
   // The number left this session (number-retirement.js): drop what is held for it in memory.
   app.forget=async()=>{await broadcasts.clear();await store.erase().catch(()=>console.error('Stored messages of a removed number could not be erased'));reads.forgetAll();chats.reset();recipientsSeen.reset();photos.reset();board.reset();phones.invalidate(SESSION);identityAnswer=null;};
   // The number was removed: its WAHA socket closes at once (it otherwise lingers after the last stream).

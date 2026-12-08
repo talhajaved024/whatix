@@ -7,7 +7,12 @@ import {authorizedFetch,onAuthChange} from './auth.js';
 import {campaignApi} from './inbox.js';
 import {labelPalette} from './business-labels.js';
 
-const POLL=30000;
+// Read again every POLL while the page is visible. While the server says its answer is
+// still filling in (`settling`: a newer read of WhatsApp or linked-ID lookups under way;
+// `activityPending`: the last chat times are still being read), sooner: after 1, 2, 4,
+// then every 8 s, at most HURRIED times in a row, so the board completes itself in
+// seconds without anyone waiting on a single slow request.
+const POLL=30000,SOON=[1000,2000,4000,8000],HURRIED=12;
 const remembered=new Map();
 onAuthChange(signedIn=>{if(!signedIn)remembered.clear();});
 export const colorOf=label=>/^#[0-9a-f]{6}$/i.test(label.colorHex||'')?label.colorHex:labelPalette[label.color]||labelPalette[0];
@@ -35,23 +40,34 @@ export function useLabelBoard(session){
     if(!session)return;
     const controller=new AbortController();
     setState(previous=>previous.session===session?previous:{session,data:remembered.get(session)??null,error:''});
+    let timer=null,hurried=0;
+    function next(body){
+      clearTimeout(timer);
+      if(controller.signal.aborted)return;
+      const hurry=!!(body?.settling || body?.activityPending) && hurried<HURRIED;
+      const wait=hurry?SOON[Math.min(hurried,SOON.length-1)]:POLL;
+      hurried=hurry?hurried+1:0;
+      timer=setTimeout(()=>{if(document.visibilityState==='visible')load();else next(null);},wait);
+    }
     async function load(){
-      if(saving.current)return;
+      if(saving.current)return next(null);
+      let body=null;
       try{
         const response=await authorizedFetch(campaignApi(session,'/api/label-board'),{cache:'no-store',signal:controller.signal});
-        const body=await response.json().catch(()=>null);
-        if(controller.signal.aborted || saving.current)return;
+        body=await response.json().catch(()=>null);
+        if(controller.signal.aborted || saving.current)return next(null);
         if(!response.ok || !Array.isArray(body?.labels))throw new Error(typeof body?.error==='string'?body.error:'The WhatsApp labels could not be loaded (HTTP '+response.status+').');
         remembered.set(session,body);
         // The same answer again changes nothing on screen.
-        setState(previous=>previous.session===session && previous.data?.at===body.at && previous.data?.stamp===body.stamp && !previous.error?previous:{session,data:body,error:''});
+        setState(previous=>previous.session===session && previous.data?.at===body.at && previous.data?.stamp===body.stamp && !previous.data?.settling===!body.settling && !previous.error?previous:{session,data:body,error:''});
       }catch(error){
+        body=null;
         if(!controller.signal.aborted)setState(previous=>({...previous,session,error:error.message||'The WhatsApp labels could not be loaded.'}));
       }
+      next(body);
     }
     load();
-    const poll=setInterval(()=>{if(document.visibilityState==='visible')load();},POLL);
-    return ()=>{controller.abort();clearInterval(poll);};
+    return ()=>{controller.abort();clearTimeout(timer);};
   },[session,reload]);
   // Add and remove labels of one customer: shown at once, then saved.
   const change=useCallback(async(member,add,remove)=>{

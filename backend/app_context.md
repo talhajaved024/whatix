@@ -496,6 +496,26 @@ WAHA stores the labels themselves. `src/business-labels.js` creates labels and a
 - On success the route calls `changed(contactId, add, remove)`, wired in `server.js` to `board.applied()`. The board keeps the change per customer (at most 500, each at most 2 minutes) and lays it over every answer (`overlay`; the copy itself is not changed) until a fresh read from WhatsApp agrees (`settle`, label by label; a failed label read settles nothing). After 2 minutes WhatsApp's word stands. Forgotten on `reset()`. Cost: no extra WAHA requests besides the read-backs; the overlay is a pass over the labels only while changes are pending.
 Tests: `tests/chat-labels.test.js` (a move stays on the linked-ID chat; the answer waits for a lagging WAHA and tells the board; a change WAHA never applies gives 409 and tells nothing) and `tests/label-board.test.js` (shown at once, settled when WhatsApp agrees, given up after 2 minutes, forgotten on reset). 159 tests pass. Not reproduced against the real WAHA (not reachable here); checked in Chrome on the 127.0.0.1 stack with a mock whose label lists lag by 6 s.
 
+**Board load speed (8 December 2026).** The Board waited on WhatsApp far too often. Causes:
+- The server copy was dropped every 30 s, on every WAHA `session.status` event (frequent) and after every label write, and the next request waited for a full re-read of every label.
+- Linked-ID lookups (up to 300, one by one) ran inside that read.
+- With the chat list not yet in memory, `/api/label-board` waited 4 s and then answered without last-activity times. So the Today filter stayed empty until the next 30 s poll.
+
+Changes:
+- `src/label-board.js` is stale-while-revalidate. After the first read of a phone, `get()` always answers at once from the last copy. An expired or `stale()` copy is read again in the background, one read at a time; a `stale()` during a read gives one more read after it. A failed background read keeps the last copy and is retried after `retryMs` (5 s). Only the very first read of a phone is waited for.
+- Linked IDs get `lookupBudgetMs` (1.5 s) inside a read. The rest are resolved behind the answer (`asking` stops duplicate lookups), and members are worked out again from the raw chat IDs (`shape`, cached per read and per resolved count).
+- Answers carry `rev` (part of `stamp`) and `settling: true` while a read or lookups are under way.
+- The route no longer waits 4 s. If the chat list of this phone is not in memory (`chats.has(account)`, new in `chat-list.js`), its read is started and waited for 600 ms at most. Then the answer has `activityPending: true`, and its stamp ends in `|pending`.
+- Each inbox reads its chat list and board once in the background 5–25 s after start (random spread; off with `NODE_ENV=test`), so the first person to open the Board does not wait either.
+- New `board.idle()` (tests).
+
+Tests: 2 new in `tests/label-board.test.js`: a slow WhatsApp does not hold the answer, and slow linked IDs are resolved behind it. The existing ones wait with `idle()`. 161 pass.
+
+Checked in Chrome on the 127.0.0.1 stack, with a mock whose label reads take 2.5 s and chat list 3 s:
+- First open after start: 3.3 s.
+- After the copy expired: 30 ms after clicking CRM, today's card at 70 ms.
+- With a 9 s chat list: columns at 1.0 s with the activity note, today's card at 9.2 s (was about 34 s).
+
 **Self-assign (7 December 2026, later).** `PUT /api/campaign-contacts/self` `{phoneNumber}` (admin roles, `X-Campaign-Phone` required): the signed-in admin or manager takes the customer; everyone else on the number loses it, progress kept (`campaignStore.selfAssign`, sharing `moveTo` with `reassign`). The admin gets a `campaign_grants` row of their own the first time. That row gives no access (admins open numbers by role and realm) and is never offered as a holder: `grants()` and `userIdsFor()` return regular users only, and `reassign`/`POST campaign-contacts` still refuse an admin's username (422). It goes with the number, the account, a realm move, and on demotion to regular user (`dropAdminGrants`, called from the account update). CRM (`crm.js`): an admin's client lists, number lookup and `clientOf` now cover every account of their realm they may see (admins included), and the user filter lists the admin first as "(me)". No new table or index.
 
 **Chat IDs of one customer.** `GET /api/chat-ids/:phone` (admin roles, per inbox) returns `{ids}`: `<phone>@c.us` and every linked ID the chat list knows to be that phone (`chats.idsFor`, from memory, no WAHA request). The pop-up chat windows read the conversation under each. A regular user is refused by the campaign gate; their chats are always addressed by phone.

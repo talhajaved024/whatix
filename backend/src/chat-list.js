@@ -482,5 +482,7 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
     for(const id of idsFor(String(phone))){const at=lastActiveChat(id);if(at && (!newest || at>newest))newest=at;}
     return newest;
   }
-  return {get,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor,lastActive,lastActiveChat,version:()=>version};
+  // Whether the list of this phone is in memory (lastActive can answer); never starts a read.
+  const has=account=>!!list && list.account===account;
+  return {get,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor,lastActive,lastActiveChat,has,version:()=>version};
 }

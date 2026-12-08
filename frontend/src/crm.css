@@ -581,3 +581,17 @@
 .crm-labels-list span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .crm-labels-list input{flex:none;width:16px;height:16px;accent-color:#167456}
 @media(pointer:coarse){.crm-labels-list label{min-height:40px}.crm-labels-toggle,.crm-take{min-height:34px}}
+/* The Board while the server is still reading when each chat was last active (LabelBoard.jsx). */
+.crm-board-note{display:flex;align-items:center;gap:8px;margin:0 0 8px;padding:6px 12px;width:max-content;max-width:100%;font-size:12.5px;color:#3d5a4f;background:#ffffffc9;border:1px solid #d5e2da;border-radius:999px}
+.crm-board-note .admin-spin{width:14px;height:14px;flex:none}
+/* Each label column's scrollbars in that label's colour (--stage, set per column by
+   LabelBoard.jsx): the card list and the card's label list. Chrome 121+ and Firefox use
+   the standard scrollbar-color (it overrides the app's mint ::-webkit-scrollbar there);
+   Safari uses the ::-webkit-scrollbar parts below. A lighter track keeps it visible on
+   pale colours; hover and drag darken the thumb, as elsewhere in the app. */
+.crm-column .crm-cards,.crm-column .crm-labels-list{scrollbar-color:var(--stage) color-mix(in srgb,var(--stage) 12%,transparent)}
+.crm-column .crm-cards:hover,.crm-column .crm-labels-list:hover{scrollbar-color:color-mix(in srgb,var(--stage) 80%,#000) color-mix(in srgb,var(--stage) 12%,transparent)}
+.crm-column .crm-cards::-webkit-scrollbar-track,.crm-column .crm-labels-list::-webkit-scrollbar-track{background:color-mix(in srgb,var(--stage) 12%,transparent)}
+.crm-column .crm-cards::-webkit-scrollbar-thumb,.crm-column .crm-labels-list::-webkit-scrollbar-thumb{background:var(--stage) padding-box}
+.crm-column .crm-cards::-webkit-scrollbar-thumb:hover,.crm-column .crm-labels-list::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--stage) 80%,#000) padding-box}
+.crm-column .crm-cards::-webkit-scrollbar-thumb:active,.crm-column .crm-labels-list::-webkit-scrollbar-thumb:active{background:color-mix(in srgb,var(--stage) 65%,#000) padding-box}
