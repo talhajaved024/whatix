@@ -1017,6 +1017,44 @@ body{overflow-x:clip}
 .assignee-chip.none{border-style:dashed;color:#6a7f75;background:#ffffffb3}
 .assignee-chip.none:hover,.assignee-chip.none[aria-expanded=true]{color:#145c48;border-style:solid}
 .assignee-none{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#eef3f0}
+/* The row menu's other parts (components/ChatRowMenu.jsx): pin, and the customer's labels. */
+.assignee-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.assignee-scroll .assignee-options{overflow:visible}
+.assignee-section{display:grid;gap:2px;padding:9px 14px 1px;border-top:1px solid #e4ece6}
+.assignee-section strong{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#4d6a5e}
+.assignee-section small{font-size:11.5px;line-height:1.35;color:#6a7f75}
+.assignee-glyph{display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:50%;color:#2c5a4a;background:#eef3f0}
+.assignee-option.on .assignee-glyph{color:#fff;background:#167456}
+.assignee-swatch{flex:none;width:14px;height:14px;margin:0 7px;border-radius:50%;box-shadow:inset 0 0 0 1px #0000001f}
+.assignee-label{padding-block:6px}
+.assignee-dots{display:inline-flex;align-items:center;padding:0 1px 0 3px}
+.assignee-dots i{width:9px;height:9px;margin-left:-3px;border-radius:50%;box-shadow:0 0 0 1.5px #fff}
+.assignee-dots i:first-child{margin-left:0}
+.assignee-chip.plain{padding-left:5px}
+.chat-list-entry:has(.assignee-dots) .chat-row{padding-right:90px}
+.chat-list-entry:has(.assignee-dots):has(>.message-menu) .chat-row{padding-right:124px}
+.row-pin{display:inline-flex;flex:none;margin-left:5px;color:#167456}
+/* The pin stays visible when a long name is cut short. */
+.chat-row strong:has(>.row-pin){display:flex;align-items:center}
+.chat-row strong>.row-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Message options: Forward (any message) beside Delete (the account's own). */
+.message-actions{display:flex;gap:4px;margin-right:2px}
+.message-forward{padding:5px 9px;border-radius:6px;background:white;color:#145c48}
+.sent-note{display:flex;align-items:center;gap:6px;margin:7px 0;font-size:13px;font-weight:600;color:#145c48}
+.forward-preview{display:flex;align-items:flex-start;gap:8px;margin:0 0 12px;padding:9px 12px;font-size:13.5px;color:#31483f;border-left:3px solid #167456;border-radius:0 10px 10px 0;background:#eef7f1}
+.forward-preview svg{flex:none;margin-top:2px;color:#167456}
+.forward-preview span{display:-webkit-box;overflow:hidden;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere;white-space:pre-wrap}
+.forward-results li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 4px}
+.forward-to{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.forward-state{flex:none;max-width:60%;font-size:12.5px;font-weight:700;color:#6a7f75;text-align:right}
+.forward-state.ok{color:#167456}.forward-state.bad{color:#a13026;font-weight:600}
+/* Files dragged over the open chat (App.jsx): dropped, they join the message being written. */
+.window{position:relative}
+.drop-hint{position:absolute;inset:8px;z-index:6;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:20px;text-align:center;pointer-events:none;
+ color:#145c48;border:2px dashed #167456;border-radius:16px;background:#eefaf2f0;animation:app-bubble .14s ease both}
+.drop-hint strong{font-size:18px}.drop-hint span{max-width:340px;font-size:13px;color:#4d6a5e}
+@media(prefers-reduced-motion:reduce){.drop-hint{animation:none}}
+@media(forced-colors:active){.drop-hint{border-color:Highlight;background:Canvas;color:CanvasText}}
 /* Placeholder rows while a chat or contact list loads (components/ListLoader.jsx). */
 .list-loader{display:grid;gap:4px}
 .list-loader-row{display:flex;align-items:center;gap:10px;padding:10px 8px}

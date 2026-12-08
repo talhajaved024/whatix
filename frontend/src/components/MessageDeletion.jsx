@@ -1,7 +1,9 @@
 import {useEffect,useRef,useState} from 'react';
 import Dropdown from './Dropdown.jsx';
 
-export function MessageMenu({receipts,onDelete,preview=false}){
+// onForward: offered for any message WhatsApp knows (sent or received). onDelete with
+// receipts: only for messages this account sent (the server decides which).
+export function MessageMenu({receipts,onDelete,onForward,preview=false}){
   const menu=useRef(null);
   const [open,setOpen]=useState(false);
   useEffect(()=>{
@@ -14,7 +16,10 @@ export function MessageMenu({receipts,onDelete,preview=false}){
     onKeyDown={e=>{if(e.key==='Escape'){setOpen(false);menu.current.firstElementChild.focus();}}}>
     <button type="button" className="message-chevron" aria-label={preview?'Previewed message options':'Message options'} aria-expanded={open}
       onClick={()=>setOpen(!open)}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" strokeWidth="2"/></svg></button>
-    {open&&<button type="button" className="message-delete" onClick={()=>{setOpen(false);onDelete(receipts);}}>{preview?'Delete previewed message':'Delete message'}</button>}
+    {open&&<div className="message-actions">
+      {onForward&&<button type="button" className="message-forward" onClick={()=>{setOpen(false);onForward();}}>Forward</button>}
+      {!!receipts?.length&&onDelete&&<button type="button" className="message-delete" onClick={()=>{setOpen(false);onDelete(receipts);}}>{preview?'Delete previewed message':'Delete message'}</button>}
+    </div>}
   </div>;
 }
 

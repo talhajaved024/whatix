@@ -18,6 +18,7 @@ import { messageStore } from './message-store.js';
 import { connectDatabase } from './sqlite.js';
 import { labelDeletionRoutes } from './label-deletion.js';
 import { personalChats } from './personal-chats.js';
+import { pinnedChats } from './pinned-chats.js';
 import { callEvents, createCalls } from './calls.js';
 import { broadcastQueue, broadcastSender, BULK_MAX, dailyLimitFromEnv } from './broadcasts.js';
 import { recipientHistory, recipientKey } from './recipient-history.js';
@@ -1022,7 +1023,9 @@ app.route('/api/admin/users/:id')
         account=>{revokeAccount(account);teamChatServer.forget(account.id);
           // Kept per username: erased, or the next account given this username would inherit them.
           aliases.forget(account.username).catch(()=>console.error('The contact names of a deleted account could not be erased'));
-          notices.forget(account.username).catch(()=>console.error('The notices of a deleted account could not be erased'));});
+          notices.forget(account.username).catch(()=>console.error('The notices of a deleted account could not be erased'));
+          // Pinned chats are kept per account ID in every number's own namespace.
+          db.use(s=>s.run("DELETE FROM app_records WHERE namespace LIKE 'pins:%' AND record_key=?",[String(account.id)])).catch(()=>console.error('The pinned chats of a deleted account could not be erased'));});
       if(status===204){
         await realms.refresh();campaignStoreDb.touch();
         if(target.realm===target.id){
@@ -1216,11 +1219,11 @@ const directory=mountNumberManagement(app,{protectedRoute,adminAccess,superUserO
       routers.delete(name);router?.shutdown();phones.invalidate(name);
     }catch{console.error('A deleted WhatsApp number could not be fully erased');}
   }});
-const sessionNamespaces=name=>{const key=crypto.createHash('sha256').update(name).digest('hex');return ['personal:'+key,'labels:'+key,'broadcasts:'+key];};
+const sessionNamespaces=name=>{const key=crypto.createHash('sha256').update(name).digest('hex');return ['personal:'+key,'labels:'+key,'broadcasts:'+key,'pins:'+key];};
 numberState=await numberRetirement({store:records(db,'number-state'),campaigns:campaignStoreDb,
   async forget(name){
     await (await routers.get(name)?.catch(()=>null))?.forget();
-    await db.use(s=>s.run('DELETE FROM app_records WHERE namespace IN (?,?,?)',sessionNamespaces(name)));
+    await db.use(s=>s.run('DELETE FROM app_records WHERE namespace IN (?,?,?,?)',sessionNamespaces(name)));
     await crm.forgetNumber(name);
   }});
 // Every WhatsApp number's health, for the Super Admin's warning banner
@@ -1577,6 +1580,56 @@ async function createInboxRouter(SESSION){
       return res.status(400).json({error:'Choose an individual chat.'});
     try{res.json({personalChats:await myChats.remove(req.userId,ids)});}
     catch{res.status(503).json({error:'Could not save your chat list change.'});}
+  });
+  // Chats this person pinned to the top of their own list in this number (pinned-chats.js).
+  // A regular user's are limited to their customers by the number gate and again here.
+  const pins=pinnedChats(records(db,'pins:'+sessionKey));
+  const ownPins=(req,list)=>req.campaign?list.filter(id=>req.campaign.numbers.has(id)):list;
+  app.get('/api/pinned-chats',async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    try{res.json({pinned:ownPins(req,await pins.list(req.userId))});}
+    catch{res.status(503).json({error:'Your pinned chats could not be loaded.'});}
+  });
+  app.put('/api/pinned-chats/:id',async(req,res)=>{
+    try{res.json({pinned:ownPins(req,await pins.set(req.userId,req.params.id,req.body?.pinned))});}
+    catch(error){res.status(error.status||503).json({error:error.status?error.message:'Your pinned chats could not be saved.'});}
+  });
+  // Forward one message of this number to another chat of this number, as WhatsApp's
+  // own Forward does (the copy is marked "Forwarded"). Body {session, chatId, messageId}:
+  // one destination per request, paced with the other sends. The message ID names the
+  // chat it is in, so a regular user is checked against both chats by the number gate.
+  const forwardSource=/^(?:true|false)_(?:\d{1,20}@(?:c\.us|lid|s\.whatsapp\.net)|\d{1,24}(?:-\d{1,24})?@g\.us)_[A-Za-z0-9_@.:-]+$/;
+  const forwardTarget=/^(?:\d{1,20}@(?:c\.us|lid|s\.whatsapp\.net)|\d{1,24}(?:-\d{1,24})?@g\.us)$/;
+  app.post('/api/forwardMessage',async(req,res)=>{
+    const {session,chatId,messageId}=req.body || {};
+    if(session!==SESSION)return res.status(400).json({error:'Invalid WAHA session'});
+    if(typeof chatId!=='string' || !forwardTarget.test(chatId))return res.status(400).json({error:'Choose a chat to forward to.'});
+    if(!validMessageId(messageId) || !forwardSource.test(messageId))return res.status(400).json({error:'This message cannot be forwarded.'});
+    if(!sendLimit.take(req.userId)){
+      res.set('Retry-After',String(sendLimit.retryAfter(req.userId)));
+      return res.status(429).json({error:'You are sending messages too quickly. Wait a moment and try again.'});
+    }
+    const target=chatId.replace(/@s\.whatsapp\.net$/,'@c.us');
+    try{
+      const upstream=await fetch(WAHA+'/api/forwardMessage',{method:'POST',headers:{...wahaHeaders(),'Content-Type':'application/json'},
+        body:JSON.stringify({session:SESSION,chatId:target,messageId}),redirect:'error',signal:AbortSignal.timeout(60000)});
+      if(!upstream.ok){
+        await upstream.body?.cancel();
+        if(upstream.status===401 || upstream.status===403)console.error('WAHA rejected the backend API key (upstream HTTP '+upstream.status+'). Verify WAHA_API_KEY and WAHA_URL in backend/.env.');
+        return res.status(502).json({error:upstream.status===404 || upstream.status===422?'WhatsApp could not find this message to forward. It may be too old or deleted.':'WhatsApp could not forward the message. Try again.'});
+      }
+      const receipt=await upstream.json().catch(()=>null);
+      const id=typeof receipt?.id==='string'?receipt.id:receipt?.id?._serialized;
+      busy?.attended(target).catch(()=>{});
+      try{
+        // The copy is the sender's own message: they may delete it like any other they sent.
+        if(validMessageId(id) && receipt?.fromMe!==false && /^\d+@(c\.us|lid)$/.test(target))await sent.record(id,target,req.userId);
+        if(validMessageId(id)){chats.sent(target,receipt);store.saw(target,receipt);}
+        // Some WhatsApp engines confirm a forward without returning the new message: the chat list checks for it.
+        else chats.recheck();
+      }catch{console.warn('A forwarded message could not be recorded');}
+      res.json({id:validMessageId(id)?id:null,chatId:target});
+    }catch{res.status(502).json({error:'Could not reach WhatsApp'});}
   });
   // A label or its members changed through Whatix: the CRM board's copy is read again (label-board.js).
   app.use('/api/business-labels',(req,res,next)=>{

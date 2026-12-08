@@ -52,6 +52,8 @@
 .tc-window{display:flex;flex-direction:column;width:330px;height:min(460px,calc(100dvh - 90px));background:var(--tc-bg);border-radius:12px 12px 0 0;
   box-shadow:0 12px 40px #173b3045,0 0 0 1px #173b301a;overflow:hidden;animation:tc-rise .22s cubic-bezier(.2,.9,.3,1.1) both}
 .tc-window.is-minimized{height:auto;width:240px}
+/* Holds the pop-up chat's drop hint; before the phone rule below, which makes the window fixed. */
+.cc-window{position:relative}
 .tc-window.has-unread.is-minimized .tc-head{background:var(--tc-accent)}
 .tc-head{flex:none;display:flex;align-items:center;gap:2px;padding:6px 6px 6px 8px;color:#fff;background:var(--tc-mast)}
 .tc-head-main{flex:1;min-width:0;display:flex;align-items:center;gap:9px;padding:2px;font:inherit;text-align:left;color:inherit;background:none;border:0;border-radius:8px;cursor:pointer;box-shadow:none}
@@ -131,5 +133,22 @@
 .cc-audio{display:block;width:210px;max-width:100%;height:36px;margin-bottom:2px}
 .cc-file{display:flex;align-items:center;gap:6px;margin-bottom:2px;font-weight:700;color:inherit;overflow-wrap:anywhere}
 .cc-file.is-missing{font-weight:500;opacity:.75}
+/* Pop-up customer chat: files waiting to be sent, and files dragged over the window. */
+.cc-composer{flex-wrap:wrap}
+.cc-attachments{flex:0 0 100%;display:flex;gap:6px;padding-bottom:2px;overflow-x:auto;scrollbar-width:thin}
+.cc-attached{position:relative;flex:none;display:flex;align-items:center;gap:5px;height:52px;max-width:170px;padding:0 24px 0 8px;font-size:12px;color:var(--tc-ink);background:#f0f4f1;border:1px solid var(--tc-line);border-radius:10px}
+.cc-attached.is-image{width:52px;padding:0;overflow:hidden}
+.cc-attached img{display:block;width:100%;height:100%;object-fit:cover}
+.cc-attached>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cc-attached>svg{flex:none}
+.cc-attached button{position:absolute;top:2px;right:2px;display:grid;place-items:center;width:18px;height:18px;padding:0;color:#fff;background:#16221fb8;border:0;border-radius:50%;cursor:pointer;box-shadow:none}
+.cc-attached button:hover:not(:disabled){background:#b2392d}
+.cc-note{flex:0 0 100%;font-size:12px;color:#b2392d}
+.cc-clip{color:var(--tc-muted)}
+.cc-clip svg{width:19px;height:19px}
+.cc-drop{position:absolute;inset:6px;z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;pointer-events:none;
+ color:var(--tc-accent);background:#f3fbf6f0;border:2px dashed var(--tc-accent);border-radius:12px}
+.cc-drop strong{font-size:15px}
+@media(hover:none),(any-pointer:coarse){.cc-attached button{width:24px;height:24px}}
 .tc-dock-solo{right:16px}
 @media(max-width:719px){.tc-dock-solo{right:12px}}

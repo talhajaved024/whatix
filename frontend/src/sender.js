@@ -7,9 +7,11 @@ function recipientId(number) {
   return /@(g\.us|lid|c\.us|s\.whatsapp\.net)$/.test(number) ? number : number + "@c.us";
 }
 
-function mediaPayload(kind, number, file, caption, convert = false) {
-  const payload = { chatId: recipientId(number), file, mentions: null, reply_to: null, caption, session: SESSION };
-  if (kind === "voice") return {chatId:recipientId(number),file,session:SESSION,convert};
+// inbox: the WhatsApp number to send from when it is not the open one (the pop-up chat windows).
+function mediaPayload(kind, number, file, caption, convert = false, inbox) {
+  const session = inbox || SESSION;
+  const payload = { chatId: recipientId(number), file, mentions: null, reply_to: null, caption, session };
+  if (kind === "voice") return {chatId:recipientId(number),file,session,convert};
   if (kind === "video") Object.assign(payload, { asNote: false, convert });
   return payload;
 }
@@ -67,16 +69,24 @@ export function sendText(number, text, inbox) {
     text, linkPreview: true, linkPreviewHighQuality: false, session: inbox || SESSION });
 }
 
-export function sendImage(number, file, caption) {
-  return postMessage("/api/sendImage", mediaPayload("image", number, file, caption));
+const route = (inbox, path) => inbox ? campaignApi(inbox, path) : path;
+
+export function sendImage(number, file, caption, inbox) {
+  return postMessage(route(inbox, "/api/sendImage"), mediaPayload("image", number, file, caption, false, inbox));
+}
+
+// Forward one message of the open number to another of its chats, as WhatsApp's
+// own Forward does. The server checks both chats against the sender's access.
+export function forwardMessage(chatId, messageId) {
+  return postMessage("/api/forwardMessage", { session: SESSION, chatId: recipientId(chatId), messageId });
 }
 
 export function sendVoice(number,file,convert) {
   return postMessage("/api/sendVoice",mediaPayload("voice",number,file,"",convert));
 }
 
-export function sendVideo(number, file, caption, convert = false) {
-  return postMessage("/api/sendVideo", mediaPayload("video", number, file, caption, convert));
+export function sendVideo(number, file, caption, convert = false, inbox) {
+  return postMessage(route(inbox, "/api/sendVideo"), mediaPayload("video", number, file, caption, convert, inbox));
 }
 
 export function sendSeen(sender) {
@@ -91,6 +101,6 @@ export function markAttended(sender) {
   return postMessage("/api/chats/attended", { chatId });
 }
 
-export function sendFile(number, file, caption) {
-  return postMessage("/api/sendFile", mediaPayload("document", number, file, caption));
+export function sendFile(number, file, caption, inbox) {
+  return postMessage(route(inbox, "/api/sendFile"), mediaPayload("document", number, file, caption, false, inbox));
 }

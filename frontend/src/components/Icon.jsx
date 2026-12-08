@@ -40,6 +40,8 @@ const icons = {
   list: "M4 6h1 M4 12h1 M4 18h1 M9 6h11 M9 12h11 M9 18h11",
   expand: "M14 4h6v6 M20 4l-7 7 M10 20H4v-6 M4 20l7-7",
   alert: "M12 3.5 2.5 20h19L12 3.5Z M12 10v4.5 M12 17.5h.01",
+  pin: "M9 3h6l-1 6 3.5 4v2h-11v-2L10 9 9 3Z M12 15v6",
+  forward: "M14 5l7 7-7 7v-4c-5.5 0-9 1.5-11 5 0-6.5 3.5-10.5 11-11V5Z",
 };
 export default function Icon({name,size=21}) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={icons[name]} /></svg>;

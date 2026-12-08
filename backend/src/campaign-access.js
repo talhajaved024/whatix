@@ -126,6 +126,17 @@ export function campaignAccess({session,base,headers,store,requirements,primary,
       }
       if(post && /^\/(sendText|sendVoice|sendVideo|sendImage|sendFile|sendSeen|chats\/attended)$/.test(path))return check(req.body?.chatId);
       if(method==='PUT' && path==='/reaction')return check(participant(req.body?.messageId));
+      // Forwarding: the message must be in one of their chats, and so must the chat it goes to.
+      if(post && path==='/forwardMessage'){
+        if(!await allowed(access,participant(req.body?.messageId)))return res.sendStatus(403);
+        return check(req.body?.chatId);
+      }
+      // Their own pinned chats: only their customers can be pinned; unpinning is always allowed.
+      if(get && path==='/pinned-chats')return next();
+      if(method==='PUT' && path.startsWith('/pinned-chats/')){
+        const id=decodeURIComponent(path.slice('/pinned-chats/'.length));
+        return req.body?.pinned===false || /^[1-9]\d{5,19}$/.test(id) && access.numbers.has(id)?next():res.sendStatus(403);
+      }
       if(post && path==='/messages/deletion-state')return next();
       // A user may file one of their own chats under a label assigned to them.
       const labelled=post && /^\/business-labels\/([\w-]+)\/contacts$/.exec(path);

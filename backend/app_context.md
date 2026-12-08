@@ -65,7 +65,9 @@ For a VPS cutover, stop the old Whatix backend before taking the final copy of `
 
 | 17 | Campaigns and projects assigned to regular users (`crmAssignmentSchema`): `crm_campaign_users` and `crm_project_users` (`item_id, user_id, assigned_by, assigned_at`), cascading with the item and the account. |
 
-`SCHEMA_VERSION` in `src/sqlite.js` is currently **17**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
+| 18 | WAHA message store (`messageStoreSchema`): `wa_contacts` (linked ID to phone, per session and account) and `wa_messages` (one row per message, indexed by chat and time). |
+
+`SCHEMA_VERSION` in `src/sqlite.js` is currently **18**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
 
 **Other per-user and per-number state in `app_records`** (key-value rows, `namespace` + `record_key`; no schema change):
 
@@ -229,7 +231,7 @@ Writes must send header `X-Campaign-Phone` with the phone the admin was looking 
 
 A number leaves in one of two ways: the super user deletes its session on the Add Number tab, or the session name gets paired to a **different phone**. Either way the backend erases everything Whatix kept for it, so nothing can show up under the number that replaces it:
 - **Grants and assignments:** which users held it, their label limits and the customers assigned to them (`campaigns.retire`).
-- **Per-number records:** queued broadcasts, hidden chats and label deletions (the `personal:`, `labels:` and `broadcasts:` namespaces).
+- **Per-number records:** queued broadcasts, hidden chats and label deletions (the `personal:`, `labels:`, `broadcasts:` and `pins:` namespaces; `pins:` holds each person's pinned chats).
 - **CRM data:** stages, campaign codes and projects filed for that number, reminders tied to it, and the follow-ups logged on it (`crm.forgetNumber`, `campaigns.retire`).
 - **Saved chat history on devices:** handled through account IDs (below).
 
@@ -1016,3 +1018,27 @@ Tests: `backend/tests/crm.test.js` (projects, filters, reminder tags, the client
 | `POST /api/tasks/seen` | everyone | `{id}` marks one of this user's tasks as looked at; without `id`, all of them. |
 
 Tests: `tests/tasks.test.js`.
+
+## Message forwarding and pinned chats (8 December 2026)
+
+| Endpoint (per inbox) | Contract |
+| --- | --- |
+| `POST /api/forwardMessage` | `{session, chatId, messageId}`. Forwards one existing message to one chat of the same number. 400 for a malformed chat or message ID, 502 when WhatsApp refuses or cannot find the message. Answers `{id, chatId}` (`id` is null when WAHA confirms without returning the message). |
+| `GET /api/pinned-chats` | `{pinned:[chat keys]}`: this account's pins in this number, newest first, `no-store`. A regular user only gets pins that are still their customers. |
+| `PUT /api/pinned-chats/:id` | `{pinned:boolean}`. Answers the new list. 400 invalid chat key, 409 at 20 pins. |
+
+**Forwarding** (inbox router, `src/server.js`). The browser asks once per destination; the server rebuilds the body and calls WAHA `POST /api/forwardMessage {session, chatId, messageId}`, so the copy arrives marked "Forwarded" and media is forwarded without being uploaded again.
+- **Validation:** the session must be the router's own; `chatId` a direct chat or a group; `messageId` a real WAHA ID (`true|false_<chat>_<id>`) whose embedded chat is well formed. Nothing else from the request reaches WAHA.
+- **Limits:** every forward takes one unit of `sendLimit` (120 a minute per user per number), like any send. The browser offers at most 5 destinations per forward. Forwards are **not** counted toward the daily bulk limit, the same known gap as direct sends.
+- **Regular users** (`campaign-access.js` `gate`): the message's own chat and the destination must both be customers assigned to them, otherwise 403. So a user cannot forward out of, or into, a chat that is not theirs, and cannot forward to groups.
+- **Afterwards:** the copy is recorded in `sent` (the sender can delete it like any message they sent), and the shared chat list and message store are updated (`chats.sent`, `store.saw`); when WAHA returns no message the chat list is rechecked (`chats.recheck`).
+
+**Pinned chats** (`src/pinned-chats.js`). A pin keeps a chat first in **that person's own** list of one number. Nothing is sent to WhatsApp; the phone's own pins are untouched.
+- **Storage:** `app_records`, namespace `pins:<hash of the session>`, key = account ID, value = JSON list of chat keys (phone digits, `digits@lid`, or a group ID), newest pin first. No new table.
+- **Rules:** at most `PIN_MAX` = 20 per person per number (409 beyond); changes by one account are applied one after another; an empty list deletes the row.
+- **Regular users:** may pin only a customer assigned to them (403 otherwise); unpinning is always allowed; the list they read is filtered to their current customers.
+- **Erasure:** the namespace is in `sessionNamespaces`, so it is erased when the number leaves (number isolation); deleting an account deletes its rows in every `pins:` namespace.
+
+**Labels from the chat list** need no new route: the row menu uses the existing `GET /api/label-board` and `POST /api/business-labels/chat-labels`, with their existing permission checks.
+
+Tests: `tests/forward-pins.test.js` (the pin store; and against a mock WAHA: admin forward, 400/401/502 answers, regular-user 403s for source and destination, ownership of the forwarded copy, pin rules and the cap of 20). Full suite: 145 pass.

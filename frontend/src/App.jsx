@@ -1,4 +1,4 @@
-import {inboxUrl,onInboxChange,openChatIn,openInbox} from "./inbox.js";
+import {inboxUrl,onInboxChange,openChatIn,openInbox,useInboxSession} from "./inbox.js";
 import {InboxSwitcher} from "./AddNumber.jsx";
 import DeleteChatDialog from "./components/DeleteChatDialog.jsx";
 import {LabelHighlights,ContactHighlight} from "./components/LabelHighlights.jsx";
@@ -56,10 +56,15 @@ import { IncomingCalls, listenForCalls, useIncomingCalls } from "./components/In
 import {VoiceRecorder,VoicePlayer} from "./components/VoiceNote.jsx";
 import {useMessageDeletion,visibleCopies,deletionPlaceholder} from "./message-deletion.js";
 import {MessageMenu,DeleteMessageDialog} from "./components/MessageDeletion.jsx";
-import AssigneeMenu from "./components/AssigneeMenu.jsx";
+import ChatRowMenu from "./components/ChatRowMenu.jsx";
+import ForwardDialog from "./components/ForwardDialog.jsx";
+import {usePinnedChats} from "./pinned-chats.js";
+import {colorOf,useLabelBoard} from "./label-board.js";
+import {carriesFiles,fileKind,formats,namedFile,readBase64,transferFiles} from "./attachments.js";
 import {useContactAssignees} from "./contact-assignees.js";
 
-const formats = {image: ["image/jpeg","image/png","image/webp","image/gif"], video: ["video/mp4"], document: ["application/pdf","text/plain","application/octet-stream"]};
+// Files added by a drop or a paste, at most this many in one message.
+const DROP_MAX = 10;
 function Preview({kind, src, filename, incoming,recordedDuration}) {
   const viewer = useRef(null);
   const [expanded,setExpanded] = useState(false);
@@ -209,7 +214,7 @@ function MessageReactions({id,peer,history,changes,onChange}) {
   </div>;
 }
 
-function IncomingBubble({body,authorLabel,item,children,seen,onSeen,onResolved,preferenceKey,allowRead}) {
+function IncomingBubble({body,authorLabel,item,children,menu,seen,onSeen,onResolved,preferenceKey,allowRead}) {
   const bubble = useRef(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -241,6 +246,7 @@ function IncomingBubble({body,authorLabel,item,children,seen,onSeen,onResolved,p
     return () => { mounted = false; stopWatching(); };
   }, [item.sender,item.id,attempt,seen,onSeen,preferenceKey,allowRead]);
   return <article className="bubble incoming" ref={bubble}>
+    {menu}
     <strong>{authorLabel || <ContactName id={item.sender}><SenderLabel sender={item.sender} onResolved={onResolved}/></ContactName>}</strong>
     {item.kind && <Preview kind={item.kind} src={item.src} filename={item.filename} incoming={item}/>}
     <div className="body-text">{body}</div><div className="meta"><time>{new Date(item.timestamp).toLocaleDateString()} · {item.time}</time></div>
@@ -354,6 +360,29 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   // Admins: who handles each customer in this number, changeable from the chat list.
   const assignees=useContactAssignees(hasAdminAccess,{username,name:fullName});
   const [deletingLabel,setDeletingLabel]=useState(false);
+  // The chats this person pinned to the top of their own list in this number.
+  const pins=usePinnedChats();
+  // This number's labels and who carries each (label-board.js, shared with the CRM
+  // board), for the row menu's label ticks. Not read while another tab covers the chat.
+  const inboxSession=useInboxSession();
+  const labelBoard=useLabelBoard(panel?"":inboxSession);
+  const labelChoices=useMemo(()=>(labelBoard.data?.labels??[]).map(item=>({id:item.id,name:item.name||"Label "+item.id,color:colorOf(item)})),[labelBoard.data]);
+  // chat key (phone digits, or digits@lid while the phone is unknown) -> label IDs carried
+  const carriedLabels=useMemo(()=>{
+    const map=new Map();
+    for(const item of labelBoard.data?.labels??[])for(const member of item.members){
+      const key=member.phone||member.lid+"@lid";
+      if(map.has(key))map.get(key).push(item.id);else map.set(key,[item.id]);
+    }
+    return map;
+  },[labelBoard.data]);
+  // The message being forwarded: {id, preview}.
+  const [forwarding,setForwarding]=useState(null);
+  const [notice,setNotice]=useState("");
+  useEffect(()=>{if(!notice)return;const timer=setTimeout(()=>setNotice(""),6000);return ()=>clearTimeout(timer);},[notice]);
+  // Files dragged over the open chat.
+  const [dropping,setDropping]=useState(false);
+  const dragDepth=useRef(0);
   const [personalChats,setPersonalChats]=useState({});
   const [deletingChat,setDeletingChat]=useState(null);
   function rememberPersonalChats(incoming){
@@ -728,11 +757,33 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   // The chat list's rows, most recently active first. Under a campaign filter,
   // members whose chat has not been paged in yet are listed too (without a
   // preview until it arrives), since the list only holds the newest chats.
+  // Pinned chats come first (the most recently active of them on top). One that has
+  // not been paged in yet is listed too, like a campaign's members.
+  const pinnedKeys = useMemo(() => new Set(pins.pinned.map(id => conversationKey([id],contacts))), [pins.pinned,contacts]);
   const chatRows = (() => {
     const rows = [...threads.entries()].filter(([id])=>!id.startsWith("label:") && visibleToUser(id) && (!filterLabel || labelMembers.has(id)));
-    if (filterLabel) for (const id of labelMembers) if (!threads.has(id) && visibleToUser(id)) rows.push([id,[]]);
-    return rows.sort((a,b)=>lastActive(b)-lastActive(a));
+    if (filterLabel) { for (const id of labelMembers) if (!threads.has(id) && visibleToUser(id)) rows.push([id,[]]); }
+    else { for (const id of pinnedKeys) if (id && !threads.has(id) && visibleToUser(id) && !chatTimes.has(id) && !personalTimes.has(id)) rows.push([id,[]]); }
+    return rows.sort((a,b)=>(pinnedKeys.has(b[0])-pinnedKeys.has(a[0])) || lastActive(b)-lastActive(a));
   })();
+  // Pin or unpin a row: a chat pinned under its linked ID is unpinned under that ID.
+  async function togglePin(id,on) {
+    if (on) return pins.toggle(id,true);
+    for (const saved of pins.pinned.filter(item => conversationKey([item],contacts) === id)) await pins.toggle(saved,false);
+  }
+  // Add and remove labels of one chat-list row (a customer by phone, or by linked ID).
+  async function changeRowLabels(id,add,remove) {
+    await labelBoard.change(/^\d+$/.test(id) ? {phone:id} : {lid:id.split("@")[0]},add,remove);
+    // The names' label colours are read again; the list filtered to a campaign follows at once.
+    refreshLabels(value => value + 1);
+    setAudience(previous => {
+      if (!previous || !Array.isArray(previous.members) || (!add.includes(previous.labelId) && !remove.includes(previous.labelId))) return previous;
+      const had = previous.members.includes(id), has = add.includes(previous.labelId);
+      if (had === has) return previous;
+      return {...previous,members:has ? [...previous.members,id].sort() : previous.members.filter(member => member !== id),
+        total:previous.total == null ? previous.total : Math.max(0,previous.total + (has ? 1 : -1))};
+    });
+  }
   // Rows drawn so far: a long list (a big campaign, many pages) grows as it is
   // scrolled instead of drawing every row at once. Starts again per campaign.
   const [rowLimit,setRowLimit] = useState(ROW_WINDOW);
@@ -871,22 +922,67 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     setAttachments(next ? [next] : []);
     setError("");
   }
-  function pickFile(e,kind) {
-    const files = Array.from(e.target.files);
-    e.target.value = "";
+  // kind: what the paperclip menu was asked for. Without it (a drop or a paste) each
+  // file goes as what it is: a photo, a video, or otherwise a document.
+  function addFiles(files,kind) {
     if (!files.length) return;
-    const invalid = files.find(f => !f.size || (kind !== "document" && !formats[kind].includes(f.type)));
+    const invalid = files.find(f => !f.size || (kind && kind !== "document" && !formats[kind].includes(f.type)));
     if (invalid) return setError("Unsupported or empty file: " + invalid.name);
-    const added = files.map(file => {
+    const keep = attachments.filter(a => a.file && a.kind !== "voice");
+    if (!kind && keep.length + files.length > DROP_MAX) return setError("Attach up to " + DROP_MAX + " files to one message.");
+    const added = files.map(raw => {
+      const file = kind ? raw : namedFile(raw);
       const src = URL.createObjectURL(file);
       blobUrls.current.add(src);
-      return {kind,file,src,convert:false};
+      return {kind:kind || fileKind(file),file,src,convert:false};
     });
-    const keep = attachments.filter(a => a.file && a.kind !== "voice");
     attachments.filter(a => !keep.includes(a)).forEach(discard);
     setAttachments([...keep,...added]);
     setError("");
   }
+  function pickFile(e,kind) {
+    const files = Array.from(e.target.files);
+    e.target.value = "";
+    addFiles(files,kind);
+  }
+  // Photos, videos and files dropped on the open chat, or pasted into it (a
+  // screenshot, an image copied on this computer), become attachments of the message
+  // being written. Nothing is sent until Send is pressed.
+  const canAttach = loaded && numbers.length > 0 && !sending && !panel;
+  const attachFrom = useRef(null);
+  attachFrom.current = transfer => {
+    const files = transferFiles(transfer);
+    if (!files.length) return false;
+    if (!canAttach) { if (!panel && !sending) setError("Open a chat first, then drop or paste the file."); return true; }
+    addFiles(files);
+    return true;
+  };
+  const dropTarget = {
+    onDragEnter: e => { if (!carriesFiles(e)) return; e.preventDefault(); dragDepth.current++; if (canAttach) setDropping(true); },
+    onDragOver: e => { if (!carriesFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = canAttach ? "copy" : "none"; },
+    onDragLeave: e => { if (!carriesFiles(e)) return; dragDepth.current = Math.max(0,dragDepth.current-1); if (!dragDepth.current) setDropping(false); },
+    onDrop: e => { if (!carriesFiles(e)) return; e.preventDefault(); dragDepth.current = 0; setDropping(false); attachFrom.current(e.dataTransfer); }
+  };
+  useEffect(() => {
+    // A file dropped beside the chat must never make the browser leave the app to show it.
+    const guard = e => { if (carriesFiles(e)) e.preventDefault(); };
+    // Pasted while the chat is open: into the message box, or with nothing focused.
+    // Text is left to the box (a copy from Word or Excel carries a picture of it too),
+    // and so is a paste into any other field or window (search, a pop-up chat).
+    const pasted = e => {
+      const target = e.target instanceof Element ? e.target : null;
+      const field = target?.closest("input,textarea,select,[contenteditable=true]");
+      if (target?.closest("dialog,.tc-window") || (field && !composer.current?.contains(field))) return;
+      if (e.clipboardData?.getData("text/plain")) return;
+      if (attachFrom.current(e.clipboardData)) e.preventDefault();
+    };
+    const ended = () => { dragDepth.current = 0; setDropping(false); };
+    window.addEventListener("dragover",guard);
+    window.addEventListener("drop",guard);
+    window.addEventListener("dragend",ended);
+    document.addEventListener("paste",pasted);
+    return () => { window.removeEventListener("dragover",guard); window.removeEventListener("drop",guard); window.removeEventListener("dragend",ended); document.removeEventListener("paste",pasted); };
+  }, []);
   function patchAttachment(target,changes) {
     setAttachments(prev => prev.map(a => a === target ? {...a,...changes} : a));
   }
@@ -934,12 +1030,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         const file = attachment?.file, url = attachment?.url?.trim();
         let payload;
         if (file) {
-          const encoded = await new Promise((resolve,reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result.split(",")[1]);
-            reader.onerror = () => reject(new Error("Could not read the attachment. Please select it again."));
-            reader.readAsDataURL(file);
-          });
+          const encoded = await readBase64(file);
           payload = {filename:file.name,mimetype:file.type || "application/octet-stream",data:encoded};
         } else if (attachment) {
           const ext = attachment.mime.split("/")[1].replace("jpeg","jpg");
@@ -1022,13 +1113,17 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     const body = messageBody(item);
     const id = item.sender ? item.id.replace(/^incoming:/,"") : item.results?.length === 1 ? item.results[0].id : null;
     const controls = id && !item.display && <MessageReactions id={id} peer={item.sender || item.chatId || String(item.results[0].number).replace(/^(\d+)$/,"$1@c.us")} changes={reactions} onChange={rememberReaction} history={remote.messages.get((item.sender?"incoming:":"remote:")+id)?.reactions}/>;
+    // Any message WhatsApp knows by its ID can be forwarded to another chat of this number.
+    const sourceId = item.display ? null : item.sender ? item.id.replace(/^(incoming|remote):/,"") : item.results?.find(r => r.ok !== false && r.id)?.id;
+    const onForward = typeof sourceId === "string" && /^(?:true|false)_/.test(sourceId) ? () => setForwarding({id:sourceId,
+      preview:item.text || item.filename || (item.kind === "video" ? "Video" : item.kind === "voice" ? "Voice message" : item.kind === "document" ? "Document" : item.kind ? "Photo" : "Message")}) : null;
     const author = groupId && item.sender === groupId ? messageAuthor(item) : null;
     const member = author && roster?.groupId === groupId && membersById.get(author.participant);
-    if(item.sender)return <IncomingBubble body={body} authorLabel={author && memberLabel(member || {id:author.participant,name:author.participantName})} key={item.id} item={item} seen={item.alreadyRead || seen.current.has(item.id)} allowRead={allowRead} preferenceKey={preferenceKey} onSeen={onSeen} onResolved={onResolved}>{controls}</IncomingBubble>;
+    if(item.sender)return <IncomingBubble body={body} authorLabel={author && memberLabel(member || {id:author.participant,name:author.participantName})} key={item.id} item={item} menu={onForward && <MessageMenu onForward={onForward}/>} seen={item.alreadyRead || seen.current.has(item.id)} allowRead={allowRead} preferenceKey={preferenceKey} onSeen={onSeen} onResolved={onResolved}>{controls}</IncomingBubble>;
     const eligible=item.results?.filter(r=>deletion.states.get(r.id)?.mine)??[];
     const showJob = item.job && !item.display && item.job.status !== "completed";
     return <Fragment key={JSON.stringify([item.id,item.display])}><article className="bubble">
-    {!!eligible.length&&<MessageMenu receipts={eligible} onDelete={receipts=>setDeleteTarget({receipts,broadcast:isBroadcast})}/>}
+    {(!!eligible.length || onForward)&&<MessageMenu receipts={eligible} onForward={onForward} onDelete={receipts=>setDeleteTarget({receipts,broadcast:isBroadcast})}/>}
     {item.display?<div className="message-placeholder">{item.display==='revoked'?deletionPlaceholder:'Checking message…'}</div>:<>
       {item.kind && <Preview kind={item.kind} src={item.src} filename={item.filename} recordedDuration={item.recordedDuration} incoming={item.chatId?item:undefined}/>}
       <div className="body-text">{body}</div></>}
@@ -1088,18 +1183,25 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             const latest = items.at(-1);
             const eligible=latest&&!latest.sender?latest.results?.filter(r=>deletion.states.get(r.id)?.mine):null;
             const unread = items.reduce((count,item) => count + Number(!!item.sender && !item.remote && !viewed.has(item.id)),0);
-            // Admins: every customer (direct chat with a known phone) gets the assignee button.
+            // Every chat gets the row menu: pin it; for a customer also the labels; and for
+            // admins who handles a customer with a known phone.
+            const direct = !broadcast && /^\d+(?:@lid)?$/.test(id);
+            const hasMenu = direct || (!broadcast && isGroupChat(id));
             const assignable = hasAdminAccess && assignees.ready && !broadcast && /^\d+$/.test(id);
+            const pinned = pinnedKeys.has(id);
             return <div key={id} className="chat-list-entry"><button type="button" className="chat-row" aria-current={id===key ? "true" : undefined}
               disabled={sending} onClick={()=>openChat(id)}>
               <ContactAvatar broadcast={broadcast || isGroupChat(id)} contactId={photoIds.get(id)??id}>
                 {unread > 0 && <span className="unread-count" aria-label={unread+" unread "+(unread===1 ? "message" : "messages")}>{unread}</span>}</ContactAvatar>
-              <span className="row-copy"><strong>{broadcast ? "Broadcast · "+members.length : isGroupChat(id) ? label(id) : directLabel(id)}{newCustomers.has(id) && <em className="row-new">New</em>}</strong>
+              <span className="row-copy"><strong>{(name => pinned ? <span className="row-name">{name}</span> : name)(broadcast ? "Broadcast · "+members.length : isGroupChat(id) ? label(id) : directLabel(id))}{pinned && <i className="row-pin" role="img" aria-label="Pinned" title="Pinned to the top of your list"><Icon name="pin" size={13}/></i>}{newCustomers.has(id) && <em className="row-new">New</em>}</strong>
                 {broadcast && <span title={members.map(label).join(", ")}>{highlightedRecipients(members)}</span>}
                 <small>{latest?.display==='revoked'?deletionPlaceholder:latest?.display==='checking'?'Checking message…':latest ? latest.text || (latest.filename || (latest.kind==="video" ? "Video" : "Photo")) : "Open conversation"}</small></span>
             </button>
-            {assignable && <div className="row-assignee"><AssigneeMenu number={id} customer={"+"+id} assigned={assignees.assigneesOf(id)}
-              users={assignees.users} disabled={sending} onPick={assignees.reassign} onRemove={assignees.unassign}/></div>}
+            {hasMenu && <div className="row-assignee"><ChatRowMenu number={id} customer={isGroupChat(id) ? label(id) : /^\d+$/.test(id) ? "+"+id : "this chat"} disabled={sending}
+              pin={{on:pinned,onToggle:on=>togglePin(id,on)}}
+              assign={assignable ? {assigned:assignees.assigneesOf(id),users:assignees.users,onPick:assignees.reassign,onRemove:assignees.unassign} : null}
+              labels={!direct ? null : {all:labelChoices,carried:carriedLabels.get(id) || [],loading:!labelBoard.data && !labelBoard.error,error:labelBoard.data ? "" : labelBoard.error,
+                onChange:(add,remove)=>changeRowLabels(id,add,remove)}}/></div>}
             {!!eligible?.length&&!sending&&<MessageMenu key={latest.id} preview receipts={eligible} onDelete={receipts=>setDeleteTarget({receipts,broadcast})}/>}
             </div>;
           })}
@@ -1108,7 +1210,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             busy={!moreRows && remote.loadingMore} error={moreRows ? "" : remote.moreError} progress={Math.min(rowLimit,chatRows.length)}/>}
         </nav>{remote.error &&<div className="error" role="status">{remote.error}<button type="button" onClick={remote.retry}>Retry history sync</button></div>}{storageError && <small className="error" role="alert">{storageError}</small>}
       </aside>
-      <section className="window" aria-label="Selected conversation">
+      <section className={"window"+(dropping ? " is-dropping" : "")} aria-label="Selected conversation" {...dropTarget}>
+        {dropping && <div className="drop-hint" aria-hidden="true"><Icon name="image" size={34}/><strong>Drop to attach</strong><span>Photos, videos and files are added to your message. Nothing is sent until you press Send.</span></div>}
         <header className="chat-head"><button type="button" className="chat-back" aria-label="Back to chats" disabled={sending} onClick={()=>openChat("")}><Icon name="back"/></button>{groupId ? <button type="button" className="group-icon" aria-label={"View members of " + title}
           aria-haspopup="dialog" onClick={() => {setDetailsFor(groupId);refreshGroup(n => n+1);}}>
           <ContactAvatar broadcast/></button> : <ContactAvatar broadcast={isBroadcast} contactId={photoIds.get(activeKey)??activeKey}/>}
@@ -1159,6 +1262,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             {attachment.kind==="video" && <label className="convert"><input type="checkbox" checked={attachment.convert} onChange={e=>patchAttachment(attachment,{convert:e.target.checked})}/> Convert with FFmpeg</label>}
           </fieldset>;})}</div>
           {(sizeError || error) && <div className="error" role="alert">{sizeError || error}</div>}
+          {notice && <div className="sent-note" role="status"><Icon name="check" size={15}/>{notice}</div>}
           {hasAdminAccess && selectedId && /^\d+@(lid|c\.us|s\.whatsapp\.net)$/.test(selectedId) && <button
             className="label-delete-trigger" type="button" disabled={sending} onClick={()=>setDeletingChat({
               id:selectedId.replace(/@s\.whatsapp\.net$/,"@c.us"),alias:photoIds.get(activeKey)?.replace(/@s\.whatsapp\.net$/,"@c.us"),key:activeKey
@@ -1169,7 +1273,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             {menu && <div className="popover">{["image","video","document"].map(kind=><button key={kind} type="button" onClick={()=>{setMenu(false);pickers.current[kind].click();}}><Icon name={kind}/>{kind === "image" ? "Photo" : kind === "video" ? "Video" : "Document"}</button>)}
               <button type="button" onClick={()=>{setMenu(false);replaceAttachment({kind:"image",mime:"image/jpeg",url:"",name:"",convert:false});}}><Icon name="link"/>Media link</button></div>}
             {["image","video","document"].map(kind=><input hidden key={kind} type="file" multiple aria-label={"Choose "+kind} ref={el=>pickers.current[kind]=el} accept={kind === "document" ? undefined : formats[kind].join(",")} onChange={e=>pickFile(e,kind)}/>)}
-          </div><textarea hidden={attachment?.kind==="voice"} aria-label={attachment ? "Caption" : "Message"} rows="1" disabled={sending} value={message} placeholder={attachment ? "Add a caption…" : "Type a message…"} onChange={e=>setMessage(e.target.value)} onKeyDown={e=>{if(e.key==="Enter" && !e.shiftKey && !e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form.requestSubmit();}}}/>
+          </div><textarea hidden={attachment?.kind==="voice"} aria-label={attachment ? "Caption" : "Message"} rows="1" disabled={sending} value={message} placeholder={attachment ? "Add a caption…" : "Type a message, or paste or drop a photo…"} onChange={e=>setMessage(e.target.value)} onKeyDown={e=>{if(e.key==="Enter" && !e.shiftKey && !e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form.requestSubmit();}}}/>
           {!panel && numbers.length>0 && !message && !attachment ? <VoiceRecorder key={view+"|"+key} disabled={sending} onError={setError} onDraft={(recording,recordedDuration)=>{
             const src=URL.createObjectURL(recording);blobUrls.current.add(src);
             replaceAttachment({kind:"voice",file:recording,src,recordedDuration,convert:!/^audio\/ogg.*opus/i.test(recording.type)});
@@ -1221,6 +1325,11 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         setDeletingLabel(false);setLabels(prev=>prev?.filter(label=>label.id!==labelId));setLabelFilter("");
         openChat("");drafts.current.delete("label:"+labelId);refreshLabels(n=>n+1);
       }}/>}
+    {forwarding && <ForwardDialog key={forwarding.id} messageId={forwarding.id} preview={forwarding.preview}
+      chats={chatRows.filter(([id]) => !id.includes(",") && (/^\d+(?:@lid)?$/.test(id) || isGroupChat(id))).map(([id]) => ({id,
+        search:[id,remote.directory.get(id),remote.directory.get(photoIds.get(id)),aliases?.get(id)].filter(Boolean).join(" ").toLowerCase()}))}
+      renderName={id => isGroupChat(id) ? label(id) : directLabel(id)} onClose={() => setForwarding(null)}
+      onDone={sentTo => { setForwarding(null); setNotice("Forwarded to " + sentTo.length + (sentTo.length === 1 ? " chat." : " chats.")); remote.refresh?.(); }}/>}
     {deleteTarget&&<DeleteMessageDialog {...deleteTarget} states={deletion.states} remove={deletion.remove} onClose={()=>setDeleteTarget(null)}/>}
     {renaming && aliases && <RenameContact key={renaming} phone={renaming} current={aliases.get(renaming) || ""} onClose={() => setRenaming("")}/>}
   </LabelHighlights></AliasContext.Provider>;
