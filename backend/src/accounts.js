@@ -27,6 +27,7 @@ export function passwordCipher(key){
     }
   };
 }
+export const SUBSCRIPTION_ENDED='Your subscription has ended. Contact your provider to renew it.';
 function profile(row){
   return row?{id:row.ID,name:row.NAME,username:row.USER_NAME,banLogin:!!row.BAN_LOGIN,dateCreated:row.DATE_CREATED,
     userIp:row.USER_IP,phoneNumber:row.PHONE_NUMBER,isAdmin:!!row.IS_ADMIN,mustChangePassword:!!row.MUST_CHANGE_PASSWORD,
@@ -36,9 +37,12 @@ function profile(row){
     // Banning an Outsider suspends their whole realm: true for everyone they created
     // while the Outsider is banned. Nothing is written on their own rows, so lifting
     // the ban gives each of them back exactly the access they had.
-    realmBanned:!!row.REALM_BANNED}:null;
+    realmBanned:!!row.REALM_BANNED,
+    // When the realm's demo or subscription ends (subscriptions.js); null for the home
+    // realm and for a realm marked as our own. Past that moment nobody of the realm can sign in.
+    subscriptionEndsAt:row.REALM_ENDS??null}:null;
 }
-const ROW="SELECT u.*,(SELECT o.BAN_LOGIN FROM users o WHERE o.ID=u.REALM AND o.ID<>u.ID) AS REALM_BANNED FROM users u";
+const ROW="SELECT u.*,(SELECT o.BAN_LOGIN FROM users o WHERE o.ID=u.REALM AND o.ID<>u.ID) AS REALM_BANNED,(SELECT p.ends_at FROM subscriptions p WHERE p.realm=u.REALM AND p.own=0) AS REALM_ENDS FROM users u";
 export function accountStore(db,admin,cipher){
   const get=(s,id)=>s.get(ROW+' WHERE u.ID=?',[id]);
   // scrypt is slow on purpose. It runs outside the database queue, so a sign-in
@@ -124,6 +128,8 @@ export function accountStore(db,admin,cipher){
         // Renamed, deleted or given a new password while the hash ran: not this password any more.
         if(!unchanged(row,checked))return {status:401};
         if(row.BAN_LOGIN || row.REALM_BANNED)return {status:403};
+        // The realm's demo or subscription is over (subscriptions.js). Said only to someone who knows the password.
+        if(row.REALM_ENDS && Date.parse(row.REALM_ENDS)<=Date.now())return {status:403,error:SUBSCRIPTION_ENDED};
         const result=verified(profile(row),false);
         if(result.status!==200)return result;
         if(row.USER_IP!==ip)await s.run('UPDATE users SET USER_IP=? WHERE ID=?',[ip,row.ID]);

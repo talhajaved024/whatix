@@ -36,6 +36,8 @@ const Calendar=lazyComponent(()=>import('./Calendar.jsx'));
 const Campaigns=lazyComponent(()=>import('./Campaigns.jsx'));
 // Tasks an admin gives to regular users (tasks.js).
 const Tasks=lazyComponent(()=>import('./Tasks.jsx'));
+// Subscriptions of the Outsiders (Super Admin only; subscriptions.js). Fetched when opened.
+const Subscriptions=lazyComponent(()=>import('./Subscriptions.jsx'));
 const adminScreens=[Users,Register,AssignedNumbers,AssignCampaigns,OfflineRequirements];
 // Everyone's screens besides Chat: fetched in the background too, so switching to one never shows "Loading…" for its code.
 const sharedScreens=[Dashboard,Kanban,Calendar,Tasks];
@@ -56,7 +58,7 @@ class Boundary extends Component{
 const OFFLINE='offline-requirements';
 // [id, label, icon]
 const TABS=[['chat','Chat','chat'],['dashboard','Dashboard','chart'],['crm','CRM','board'],['tasks','Tasks','tasks'],['users','Users','users'],['register','Register user','userPlus'],['campaigns','Assign WA Num','campaign'],
- ['assigned','Assign Contacts','contacts'],[OFFLINE,'Whatix AI','clipboard'],['numbers','Add Number','phone']];
+ ['assigned','Assign Contacts','contacts'],[OFFLINE,'Whatix AI','clipboard'],['numbers','Add Number','phone'],['subscriptions','Subscriptions','calendar']];
 // On a phone these get their own bottom-bar button; the rest open from "More".
 const PHONE_TABS=['chat','users','campaigns','assigned'];
 // Regular users: the chat, their own clients and reminders, and their tasks.
@@ -69,7 +71,7 @@ const ADMIN_CRM_VIEWS=['campaigns','projects'];
 const USER_TABS=TABS.filter(([id])=>USER_TAB_IDS.includes(id));
 // Add Number (pairing, logging out and deleting WhatsApp numbers) is the Super
 // Admin's alone; the server refuses it to everyone else.
-const SUPER_TABS=['numbers'];
+const SUPER_TABS=['numbers','subscriptions'];
 const ADMIN_TABS=TABS.filter(([id])=>!SUPER_TABS.includes(id));
 function Tabs({tabs:TABS,tab,onChange}){
  // Roving tabindex + arrow keys, per the ARIA tabs pattern.
@@ -261,6 +263,7 @@ function AuthGate(){
    :<Calendar id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} focus={reminderFocus} onOpenChat={clientChat}/>}
  </Suspense></Boundary>;
  if(tab==='tasks')panel=<Boundary key="tasks" name="tasks"><Suspense fallback={<PanelLoading/>}><Tasks id="panel-tasks" labelledBy="tab-tasks" admin={admin} focus={taskFocus}/></Suspense></Boundary>;
+ if(superUser&&tab==='subscriptions')panel=<Boundary key="subscriptions" name="subscriptions"><Suspense fallback={<PanelLoading/>}><Subscriptions id="panel-subscriptions" labelledBy="tab-subscriptions"/></Suspense></Boundary>;
  if(admin&&tab==='users')panel=<Boundary key="users" name="user management"><Suspense fallback={<PanelLoading/>}><Users id="panel-users" labelledBy="tab-users" superUser={superUser} realmOwner={realmOwner} signedInUsername={user.username} onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='register')panel=<Boundary key="register" name="registration"><Suspense fallback={<PanelLoading/>}><Register id="panel-register" labelledBy="tab-register" superUser={superUser} realmOwner={realmOwner} outsiderRealm={user.realm>0} onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='campaigns')panel=<Boundary key="campaigns" name="campaign assignment"><Suspense fallback={<PanelLoading/>}><AssignCampaigns id="panel-campaigns" labelledBy="tab-campaigns" onForbidden={toChat}/></Suspense></Boundary>;

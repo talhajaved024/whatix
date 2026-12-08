@@ -328,7 +328,39 @@ CREATE TABLE wa_messages(session TEXT NOT NULL,account TEXT NOT NULL,message_id 
  PRIMARY KEY(session,account,message_id)) WITHOUT ROWID;
 CREATE INDEX wa_messages_chat ON wa_messages(session,account,chat_id,ts DESC,message_id DESC);
 `;
-export const SCHEMA_VERSION=18;
+// Schema version 19: subscriptions (subscriptions.js). One row per Outsider: the
+// demo or the monthly period their realm runs on, and when it ends; after that
+// nobody of the realm can sign in. subscription_events keeps every change (who,
+// when, how long, the amount and note the Super Admin typed). Both go with the
+// Outsider. Outsiders that existed before this step get a 15-day demo from the
+// moment it runs, so nobody is cut off by the upgrade.
+export const subscriptionSchema=`
+CREATE TABLE subscriptions(realm INTEGER PRIMARY KEY REFERENCES users(ID) ON DELETE CASCADE,
+ plan TEXT NOT NULL CHECK(plan IN ('demo','monthly')),started_at TEXT NOT NULL,ends_at TEXT NOT NULL,updated_at TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE subscription_events(ID INTEGER PRIMARY KEY AUTOINCREMENT,realm INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,
+ kind TEXT NOT NULL CHECK(kind IN ('demo_started','demo_extended','renewed','ended')),months INTEGER,days INTEGER,
+ amount TEXT,note TEXT,ends_at TEXT NOT NULL,actor TEXT,created_at TEXT NOT NULL);
+CREATE INDEX subscription_events_realm ON subscription_events(realm,ID);
+INSERT INTO subscriptions(realm,plan,started_at,ends_at,updated_at)
+ SELECT ID,'demo',strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now','+15 days'),strftime('%Y-%m-%dT%H:%M:%fZ','now')
+ FROM users WHERE REALM=ID AND REALM>0;
+INSERT INTO subscription_events(realm,kind,days,note,ends_at,created_at)
+ SELECT realm,'demo_started',15,'Started when subscriptions were introduced',ends_at,started_at FROM subscriptions;
+`;
+// Schema version 20: a realm of our own (subscriptions.js). subscriptions.own marks
+// an Outsider's realm as the provider's own: it is outside the subscription and
+// never ends. The history gains the two kinds that record the tag.
+export const ownRealmSchema=`
+ALTER TABLE subscriptions ADD COLUMN own INTEGER NOT NULL DEFAULT 0 CHECK(own IN (0,1));
+CREATE TABLE subscription_events_next(ID INTEGER PRIMARY KEY AUTOINCREMENT,realm INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,
+ kind TEXT NOT NULL CHECK(kind IN ('demo_started','demo_extended','renewed','ended','own_set','own_cleared')),months INTEGER,days INTEGER,
+ amount TEXT,note TEXT,ends_at TEXT NOT NULL,actor TEXT,created_at TEXT NOT NULL);
+INSERT INTO subscription_events_next SELECT ID,realm,kind,months,days,amount,note,ends_at,actor,created_at FROM subscription_events;
+DROP TABLE subscription_events;
+ALTER TABLE subscription_events_next RENAME TO subscription_events;
+CREATE INDEX subscription_events_realm ON subscription_events(realm,ID);
+`;
+export const SCHEMA_VERSION=20;
 
 export function records(db,namespace){
   return {

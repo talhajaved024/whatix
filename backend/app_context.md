@@ -67,7 +67,11 @@ For a VPS cutover, stop the old Whatix backend before taking the final copy of `
 
 | 18 | WAHA message store (`messageStoreSchema`): `wa_contacts` (linked ID to phone, per session and account) and `wa_messages` (one row per message, indexed by chat and time). |
 
-`SCHEMA_VERSION` in `src/sqlite.js` is currently **18**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
+| 19 | Subscriptions (`subscriptionSchema`): `subscriptions` (one row per Outsider: `plan` demo or monthly, `started_at`, `ends_at`) and `subscription_events` (the history of every change), both cascading with the Outsider. Outsiders that already existed get a 15-day demo from the moment the step runs. |
+
+| 20 | Our own realms (`ownRealmSchema`): `subscriptions.own` (0/1), and `subscription_events` rebuilt so `kind` also allows `own_set` and `own_cleared`. |
+
+`SCHEMA_VERSION` in `src/sqlite.js` is currently **20**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
 
 **Other per-user and per-number state in `app_records`** (key-value rows, `namespace` + `record_key`; no schema change):
 
@@ -1059,3 +1063,30 @@ This replaces the rule in "Tasks" above that only regular users are given tasks.
 - A Sub-Admin or home admin does not see tasks the head gave to another admin. They still see all regular users' tasks, whoever created them, as before.
 
 Tests: `tests/tasks.test.js` (both realms: head to admin, the admin working on it, 403 on edit and delete, 422 for upward, sideways, self and cross-realm assignment, 404 across realms). Full suite: 145 pass.
+
+## Subscriptions of the Outsiders (8 December 2026)
+
+`src/subscriptions.js`, wired in `src/server.js`. Whatix is sold to Outsiders; this is how the Super Admin runs what each one has paid for. **Only the Super Admin sees or changes any of it** (`superUserOnly`); the home realm has no subscription.
+
+- **Demo:** registering an Outsider saves a demo of `DEMO_DAYS` = 15 days in the same transaction as the account (`subscriptions.startIn`).
+- **Monthly:** payment is taken outside Whatix. The Super Admin records it by renewing for 1 to 24 calendar months, with an optional amount and note. The months are added to the end of whatever is still running (demo days already given are kept), or from now when it is over.
+- **When the period is over:** nobody of that realm (the Outsider, Sub-Admins, users) can sign in. `accounts.login` answers 403 "Your subscription has ended. Contact your provider to renew it." only after the password was right (the `REALM_ENDS` column in `ROW`). Whoever is signed in is signed out: `endLapsedRealms` runs every minute over the in-memory `realmEnds` map (no database read) and at once after a change, ending sessions with `admin_revoked`. `barred()` also counts an ended realm, so its queued broadcasts stop and its people leave the team-chat directory. Nothing is erased; renewing gives everything back.
+- **Not affected:** the Super Admin's impersonation of an account in an ended realm (he can still look in), and the home realm.
+- **A realm with no row** is not limited. None should exist (new Outsiders get the row in their transaction, old ones in the schema step).
+- **Ban and subscription are separate:** a banned Outsider stays banned after a renewal.
+
+| Endpoint (Super Admin only) | Contract |
+| --- | --- |
+| `GET /api/admin/subscriptions` | `{subscriptions:[{id,username,name,banned,registeredAt,users,plan,status,startedAt,endsAt,daysLeft,endingSoon}],demoDays,warnDays,summary:{total,demo,active,expired,endingSoon}}`, soonest to end first. `status`: `demo`, `active`, `expired` or `none`. `endingSoon`: 5 days or fewer left. |
+| `GET /api/admin/subscriptions/:id` | One Outsider, plus `history` (newest first, up to 100): `{id,kind,months,days,amount,note,endsAt,actor,createdAt}`, kind `demo_started`, `demo_extended`, `renewed` or `ended`. 404 for anyone who is not an Outsider. |
+| `POST /api/admin/subscriptions/:id/renew` | `{months:1..24, amount?≤40, note?≤300}`. The plan becomes `monthly`. |
+| `POST /api/admin/subscriptions/:id/demo` | `{days:1..90, note?}` adds demo days. 409 once the Outsider has been on a monthly subscription. |
+| `POST /api/admin/subscriptions/:id/end` | `{note?}` ends it now and signs the realm out. 409 when already over. |
+
+Every change is one transaction (read, write, history row) and answers the Outsider's row with its history. Tests: `tests/subscriptions.test.js` (the store with a fixed clock: demo, month arithmetic, extending, renewing during and after, ending, cascade; and against the real server: 403 for every other role of both realms, validation, the realm signed out and refused at sign-in with the right password only, home untouched, access back after renewal). Full suite: 147 pass.
+
+**Not built:** an online payment gateway, automatic reminders to the Outsider, and any notice inside the Outsider's own screens that the end is near (they learn at sign-in). The time of the last minute before the end is not tested with a real clock; the every-minute sign-out uses the same function the tests exercise through "End now".
+
+## "Our own" realms (8 December 2026)
+
+An Outsider's realm can be tagged as the provider's own (`subscriptions.own`): a realm the Super Admin's organisation runs itself. It is **outside the subscription**: it never ends (`REALM_ENDS` is null for it, and `realmEnds` skips it), and renew, demo and end answer 409 while it carries the tag. `POST /api/admin/subscriptions/:id/own` with `{own:boolean, note?}` (Super Admin only; 400 unless boolean, 409 when nothing would change) sets or removes it and is recorded in the history (`own_set`, `own_cleared`). Tagging a realm whose period is over lets its people sign in again at once. Removing the tag puts the realm back on what it had; when that period ran out meanwhile, a fresh 15-day demo starts instead of an instant cut-off. Rows report `status:'own'`, `own:true`, `endsAt:null`; `summary.own` counts them and they sort last. Tests: `tests/subscriptions.test.js`.

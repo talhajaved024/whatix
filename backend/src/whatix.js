@@ -2,7 +2,7 @@ import {chmod,readFile,readdir} from 'node:fs/promises';
 import {basename,join,dirname} from 'node:path';
 import {hkdfSync} from 'node:crypto';
 import ExcelJS from 'exceljs';
-import {connectDatabase,messageStoreSchema,schema,campaignSchema,auditSchema,indexSchema,labelScopeSchema,receivedBySchema,passwordChangeSchema,realmSchema,adminNumberSchema,crmSchema,crmCampaignSchema,crmProgressSchema,taskSchema,impersonationSchema,crmProjectSchema,reminderSharingSchema,crmAssignmentSchema,SCHEMA_VERSION} from './sqlite.js';
+import {connectDatabase,messageStoreSchema,subscriptionSchema,ownRealmSchema,schema,campaignSchema,auditSchema,indexSchema,labelScopeSchema,receivedBySchema,passwordChangeSchema,realmSchema,adminNumberSchema,crmSchema,crmCampaignSchema,crmProgressSchema,taskSchema,impersonationSchema,crmProjectSchema,reminderSharingSchema,crmAssignmentSchema,SCHEMA_VERSION} from './sqlite.js';
 import {hashPassword,passwordCipher,verifierPattern} from './accounts.js';
 
 async function optional(action){
@@ -159,6 +159,8 @@ export async function openWhatix(options){
       if(version<16)await s.exec(reminderSharingSchema);
       if(version<17)await s.exec(crmAssignmentSchema);
       if(version<18)await s.exec(messageStoreSchema);
+      if(version<19)await s.exec(subscriptionSchema);
+      if(version<20)await s.exec(ownRealmSchema);
       if(version!==SCHEMA_VERSION)await s.exec('PRAGMA user_version='+SCHEMA_VERSION);
       const account=await s.get('SELECT ID,USER_NAME,PASSWORD FROM users WHERE USER_NAME=? AND IS_ADMIN=1',[options.admin]);
       if(!account)throw Error('Configured super user missing from Whatix database');

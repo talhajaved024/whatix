@@ -34,6 +34,7 @@ import { realmStore, HOME } from './realms.js';
 import { crmRoutes, crmStore } from './crm.js';
 import { taskRoutes, taskStore } from './tasks.js';
 import { accountStore } from './accounts.js';
+import { subscriptionRoutes, subscriptionStore, expired as subscriptionOver } from './subscriptions.js';
 import { impersonationLog } from './impersonation.js';
 import { records, replyMarkers } from './sqlite.js';
 import { assignmentStore } from './assigned-numbers.js';
@@ -83,6 +84,8 @@ const storePath=resolve(process.env.WHATIX_DB_PATH || join(dataDir,'whatix.db'))
 const storeDb=process.env.WHATIX_DB_PATH===':memory:'?db:await connectDatabase(storePath);
 const STORE_MESSAGES=process.env.MESSAGE_STORE!=='off';
 const accounts=accountStore(db,USERNAME,cipher);
+// What each Outsider's realm runs on: a demo, then a monthly subscription (subscriptions.js).
+const subscriptions=subscriptionStore(db);
 // ADMIN_PASSWORD only seeds a new database, so the check above cannot see a
 // default password that is already stored. Warn loudly instead of refusing to
 // start, which would take production down.
@@ -819,8 +822,9 @@ app.post('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
   if(allot && !validAdminNumbers(req.auth.sub,sessions))return res.status(400).json({error:'Choose WhatsApp numbers you hold for this admin.'});
   try{
     const account=await accounts.add({username,password,name:name.trim(),phoneNumber,isAdmin,banLogin,realm:outsider?'own':realmOf(req.auth.sub)},
-      outsider?async(s,created)=>{for(const name of realmNumbers)await realms.allotIn(s,name,created.id);}:allot?(s,created)=>realms.authorizeIn(s,created.id,sessions):undefined);
+      outsider?async(s,created)=>{for(const name of realmNumbers)await realms.allotIn(s,name,created.id);await subscriptions.startIn(s,created.id,req.impersonator||req.username);}:allot?(s,created)=>realms.authorizeIn(s,created.id,sessions):undefined);
     if(outsider || allot){await realms.refresh();campaignStoreDb.touch();}
+    if(outsider)await loadRealmEnds().catch(()=>{});
     if(!account)return res.status(409).json({error:'Username already in use'});
     res.status(201).json({...userProfile(account),role:account.isAdmin?'admin':'user'});
   }catch(err){
@@ -943,7 +947,37 @@ function revokeAccount(account){
   if(session && session.userId===account.id)endSession(session,'admin_revoked');
 }
 // A banned account, or anyone in the realm of a banned Outsider.
-const barred=account=>!!account && (account.banLogin || account.realmBanned);
+const barred=account=>!!account && (account.banLogin || account.realmBanned || subscriptionOver(account.subscriptionEndsAt));
+// Subscriptions (Super Admin only). When a realm's demo or paid period is over,
+// everyone of that realm is signed out, and accounts.login refuses them until the
+// Super Admin renews. realmEnds (realm -> end, ms) is kept in memory so the check
+// each minute reads no database; it is rebuilt after every change.
+const realmEnds=new Map();
+async function loadRealmEnds(){
+  const rows=await subscriptions.all();
+  realmEnds.clear();
+  // A realm marked as our own is outside the subscription: it never ends.
+  for(const row of rows)if(!row.own)realmEnds.set(row.realm,Date.parse(row.endsAt));
+}
+function endLapsedRealms(now=Date.now()){
+  for(const username of [...sessions.keys()]){
+    const session=sessions.get(username);
+    // The Super Admin looking into a realm (impersonation) is not the realm signing in.
+    if(!session || session.impersonator || !session.realm)continue;
+    const ends=realmEnds.get(session.realm);
+    if(ends!==undefined && ends<=now)endSession(session,'admin_revoked');
+  }
+}
+await loadRealmEnds();
+setInterval(()=>endLapsedRealms(),60000).unref?.();
+app.use('/api/admin/subscriptions',protectedRoute,superUserOnly,subscriptionRoutes({store:subscriptions,
+  actor:req=>req.impersonator||req.username,
+  async outsiders(){
+    const all=await accounts.list(),people=new Map();
+    for(const account of all)if(account.realm!==HOME && account.realm!==account.id)people.set(account.realm,(people.get(account.realm)??0)+1);
+    return all.filter(account=>account.realm!==HOME && account.realm===account.id).map(account=>({...account,users:people.get(account.id)??0}));
+  },
+  async changed(){await loadRealmEnds();endLapsedRealms();}}));
 // Banning an Outsider suspends the whole realm: everyone they created is signed
 // out with them, and none of them can sign in until the ban is lifted.
 function revokeBanned(account){
