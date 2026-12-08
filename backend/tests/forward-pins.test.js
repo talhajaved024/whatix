@@ -161,6 +161,20 @@ test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
   assert.deepEqual(await pinned(alice),[]);
   assert.equal((await pin(alice,A2)).status,403);
   assert.equal((await pin(alice,A2,false)).status,200);
+  // Unread state: each person's own; a regular user reads or marks only their own customers.
+  const reads=async Cookie=>(await call(Cookie,'GET','/chat-reads'));
+  const answer=await reads(alice);
+  assert.equal(answer.status,200);
+  assert.deepEqual([answer.body.enabled,answer.body.chats],[true,{}]);
+  for(const [Cookie,chatId,want] of [[alice,A1,204],[alice,A1+'@c.us',204],[alice,B1,403],[alice,'120363000000000001@g.us',403],[alice,'77777@lid',403],
+    [admin,B1,204],[admin,'120363000000000001@g.us',204],[admin,'abc',400],[admin,'status@broadcast',400]]){
+    assert.equal((await call(Cookie,'POST','/chat-reads/read',{chatId,upTo:Date.now()})).status,want,'read '+chatId);
+    assert.equal((await call(Cookie,'POST','/chat-reads/unread',{chatId})).status,want,'unread '+chatId);
+  }
+  assert.equal((await call(admin,'GET','/chat-reads')).body.chats[B1].marked,true);
+  assert.deepEqual(Object.keys((await reads(alice)).body.chats),[A1]);          // her own mark only, never the admin's
+  assert.deepEqual((await reads(bob)).body.chats,{});
+  assert.equal((await call('','GET','/chat-reads')).status,401);
   // Up to 20 pins.
   for(let i=0;i<18;i++)assert.equal((await pin(admin,'9230055500'+String(i).padStart(2,'0'))).status,200);
   assert.equal((await pin(admin,'923005550099')).status,409);

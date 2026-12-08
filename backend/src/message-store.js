@@ -51,7 +51,7 @@ export function messageRow(msg,chatId=chatOf(msg)){
     if(data.length>DATA_MAX)data=JSON.stringify({id,timestamp:ts,fromMe:!!msg.fromMe,hasMedia:!!msg.hasMedia});
   }catch{return null;}
   const ack=Number.isInteger(msg.ack)?msg.ack:null;
-  return {chatId,id,ts,fromMe:msg.fromMe?1:0,ack,kind:typeof msg.type==='string'?msg.type.slice(0,40):null,
+  return {chatId,id,ts,fromMe:msg.fromMe?1:0,ack,kind:(type=>typeof type==='string'?type.slice(0,40):null)(msg.type||msg._data?.type),
     body:typeof msg.body==='string'?msg.body.slice(0,BODY_MAX):null,hasMedia:msg.hasMedia?1:0,data};
 }
 
@@ -186,6 +186,8 @@ export function messageStore({db,session,account,enabled=true,flushMs=400,batch=
       await db.transaction(async s=>{
         await s.run('DELETE FROM wa_messages WHERE session=?',[session]);
         await s.run('DELETE FROM wa_contacts WHERE session=?',[session]);
+        // Each person's read state of its chats (chat-reads.js).
+        await s.run('DELETE FROM chat_reads WHERE session=?',[session]);
       });
     },
     // Shutting down: what is queued is written first.

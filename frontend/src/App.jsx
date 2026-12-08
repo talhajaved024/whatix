@@ -46,6 +46,7 @@ const ManageLabels = lazyComponent(() => import("./components/ManageLabels.jsx")
 import { lazyComponent } from "./lazy.js";
 import DateRange from "./components/DateRange.jsx";
 import ChatCrm from "./components/ChatCrm.jsx";
+import { useChatReads } from "./chat-reads.js";
 import { useQuickReplyMenu } from "./components/QuickReplies.jsx";
 import { rangeLabel, setDateRange, showsTime, useDateRange } from "./date-range.js";
 import { applyHistoryChange, chatDeletionTimes, cleanSavedHistory, loadHistory, save, saveViewed } from "./history.js";
@@ -503,6 +504,11 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   // The chat list's refresh (useWahaHistory), called when the live stream comes
   // back: messages that came while it was away were not received live.
   const refreshChats = useRef(null);
+  // Each person's own unread counts (chat-reads.js): opening a chat clears it for this
+  // person only. A live message asks for them again shortly after (the stream below).
+  const reads = useChatReads(inboxSession,contacts,!panel);
+  const nudgeReads = useRef(null);
+  nudgeReads.current = reads.nudge;
   const streamWasReady = useRef(false);
   useEffect(() => {
     if (!loaded) return;
@@ -599,6 +605,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       persist("messages",item.id,{...item,time});
       setHistory(previous => previous.some(existing => existing.id === item.id)
         ? previous : [...previous, {...item, time}]);
+      if (item.sender) nudgeReads.current?.();
     };
     return () => {
       clearTimeout(statusRefresh);
@@ -837,6 +844,30 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       document.removeEventListener("visibilitychange",markViewed);
     };
   }, [activeKey,threads,viewed]);
+  // The open chat is read by this person (only while the window is in front), up to the
+  // newest message the server counted. Asked once per chat and newest message.
+  const readSent = useRef("");
+  const openUnread = reads.enabled ? reads.lookup(activeKey) : null;
+  useEffect(() => {
+    // Not while another tab is shown: the chat stays mounted there, hidden.
+    if (panel || !openUnread || !activeKey || activeKey.includes(",")) return;
+    const mark = () => {
+      const sent = activeKey + "|" + (openUnread.last ?? "") + "|" + !!openUnread.marked;
+      if (readSent.current === sent || document.visibilityState !== "visible" || !document.hasFocus()) return;
+      readSent.current = sent;
+      reads.read(activeKey, openUnread.last ?? Date.now());
+    };
+    mark();
+    window.addEventListener("focus",mark);
+    document.addEventListener("visibilitychange",mark);
+    return () => { window.removeEventListener("focus",mark); document.removeEventListener("visibilitychange",mark); };
+  }, [activeKey,openUnread,reads,panel]);
+  // Mark as unread / as read from a row's menu. The open chat is closed first, or
+  // opening it would read it again at once.
+  async function toggleRead(id,unread) {
+    if (unread) { if (id === key) openChat(""); readSent.current = ""; await reads.markUnread(id); }
+    else await reads.read(id, Date.now());
+  }
   const isBroadcast = Boolean(labelId) || numbers.length > 1;
   const label = id => isGroupChat(id) ? remote.directory.get(id) || id : id.endsWith("@lid") ? id : "+" + id;
   function directLabel(id) {
@@ -1192,7 +1223,12 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             const broadcast = members.length > 1;
             const latest = items.at(-1);
             const eligible=latest&&!latest.sender?latest.results?.filter(r=>deletion.states.get(r.id)?.mine):null;
-            const unread = items.reduce((count,item) => count + Number(!!item.sender && !item.remote && !viewed.has(item.id)),0);
+            // This person's own count from the server; without it (no message copy kept), the
+            // messages this browser received live and has not shown yet.
+            const own = reads.enabled ? reads.lookup(id) : null;
+            const unread = !reads.enabled ? items.reduce((count,item) => count + Number(!!item.sender && !item.remote && !viewed.has(item.id)),0)
+              : id === key ? 0 : own?.count || 0;
+            const markedUnread = reads.enabled && id !== key && !unread && !!own?.marked;
             // Every chat gets the row menu: pin it; for a customer also the labels; and for
             // admins who handles a customer with a known phone.
             const direct = !broadcast && /^\d+(?:@lid)?$/.test(id);
@@ -1202,13 +1238,15 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             return <div key={id} className="chat-list-entry"><button type="button" className="chat-row" aria-current={id===key ? "true" : undefined}
               disabled={sending} onClick={()=>openChat(id)}>
               <ContactAvatar broadcast={broadcast || isGroupChat(id)} contactId={photoIds.get(id)??id}>
-                {unread > 0 && <span className="unread-count" aria-label={unread+" unread "+(unread===1 ? "message" : "messages")}>{unread}</span>}</ContactAvatar>
+                {unread > 0 && <span className="unread-count" aria-label={unread+" unread "+(unread===1 ? "message" : "messages")}>{unread > 99 ? "99+" : unread}</span>}
+                {markedUnread && <span className="unread-count marked" role="img" aria-label="Marked as unread"/>}</ContactAvatar>
               <span className="row-copy"><strong>{(name => pinned ? <span className="row-name">{name}</span> : name)(broadcast ? "Broadcast · "+members.length : isGroupChat(id) ? label(id) : directLabel(id))}{pinned && <i className="row-pin" role="img" aria-label="Pinned" title="Pinned to the top of your list"><Icon name="pin" size={13}/></i>}{newCustomers.has(id) && <em className="row-new">New</em>}</strong>
                 {broadcast && <span title={members.map(label).join(", ")}>{highlightedRecipients(members)}</span>}
                 <small>{latest?.display==='revoked'?deletionPlaceholder:latest?.display==='checking'?'Checking message…':latest ? latest.text || (latest.filename || (latest.kind==="video" ? "Video" : "Photo")) : "Open conversation"}</small></span>
             </button>
             {hasMenu && <div className="row-assignee"><ChatRowMenu number={id} customer={isGroupChat(id) ? label(id) : /^\d+$/.test(id) ? "+"+id : "this chat"} disabled={sending}
               pin={{on:pinned,onToggle:on=>togglePin(id,on)}}
+              read={reads.enabled ? {unread:unread > 0 || markedUnread,onToggle:on=>toggleRead(id,on)} : null}
               assign={assignable ? {assigned:assignees.assigneesOf(id),users:assignees.users,onPick:assignees.reassign,onRemove:assignees.unassign} : null}
               labels={!direct ? null : {all:labelChoices,carried:carriedLabels.get(id) || [],loading:!labelBoard.data && !labelBoard.error,error:labelBoard.data ? "" : labelBoard.error,
                 onChange:(add,remove)=>changeRowLabels(id,add,remove)}}/></div>}

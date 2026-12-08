@@ -135,6 +135,9 @@ export function campaignAccess({session,base,headers,store,requirements,primary,
       if(get && path==='/pinned-chats')return next();
       // The number's quick replies: read by anyone who holds the number (managed by admins only).
       if(get && path==='/quick-replies')return next();
+      // Their own unread counts (only their customers are answered); read or mark unread one of their chats.
+      if(get && path==='/chat-reads')return next();
+      if(post && (path==='/chat-reads/read' || path==='/chat-reads/unread'))return check(req.body?.chatId);
       if(method==='PUT' && path.startsWith('/pinned-chats/')){
         const id=decodeURIComponent(path.slice('/pinned-chats/'.length));
         return req.body?.pinned===false || /^[1-9]\d{5,19}$/.test(id) && access.numbers.has(id)?next():res.sendStatus(403);

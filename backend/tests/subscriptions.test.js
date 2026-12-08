@@ -135,7 +135,7 @@ test('subscriptions: only the Super Admin manages them, and a realm whose period
   const adminS=await signIn('hadmin'),userS=await signIn('huser');
   const listed=(await call(boss,'GET','/admin/subscriptions')).body;
   assert.deepEqual(listed.subscriptions.map(s=>[s.username,s.plan,s.status,s.daysLeft,s.users]),[['out1','demo','demo',15,2]]);
-  assert.deepEqual(listed.summary,{total:1,own:0,demo:1,active:0,expired:0,endingSoon:0,due:0});
+  assert.deepEqual(listed.summary,{total:1,own:0,demo:1,active:0,expired:0,endingSoon:0,due:0,usersRequests:0});
   assert.equal(listed.noticeDays,2);
   // No notice with 15 days left. The Outsiders grid carries each realm's payment status.
   assert.equal((await login('oscar')).body.subscription,null);
@@ -145,6 +145,15 @@ test('subscriptions: only the Super Admin manages them, and a realm whose period
   assert.equal((await call(outS,'GET','/admin/users')).body.users.some(u=>'subscription' in u),false);
   const one=(await call(boss,'GET','/admin/subscriptions/'+out.id)).body;
   assert.deepEqual(one.history.map(e=>[e.kind,e.days,e.actor]),[['demo_started',15,'tester']]);
+  // The realm's owner sees its own subscription (read-only); nobody else has the tab or the answer.
+  assert.equal((await call(outS,'GET','/auth/me')).body.subscriptionTab,true);
+  for(const who of [subS,oscarS,adminS,userS,boss])assert.equal((await call(who,'GET','/auth/me')).body.subscriptionTab,false);
+  const mine=await call(outS,'GET','/my-subscription');
+  assert.equal(mine.status,200);
+  assert.deepEqual((({plan,status,daysLeft,own})=>[plan,status,daysLeft,own])(mine.body.subscription),['demo','demo',15,false]);
+  assert.deepEqual(mine.body.subscription.history.map(e=>[e.kind,e.days,'actor' in e,'note' in e]),[['demo_started',15,false,false]]);
+  for(const who of [subS,oscarS,adminS,userS,boss])assert.equal((await call(who,'GET','/my-subscription')).status,403);
+  assert.equal((await call({Cookie:''},'GET','/my-subscription')).status,401);
 
   // Nobody else sees or changes it: the Outsider, their people, and the Super Admin's own admins and users.
   for(const who of [outS,subS,oscarS,adminS,userS]){
@@ -203,6 +212,10 @@ test('subscriptions: only the Super Admin manages them, and a realm whose period
   const ours=await call(boss,'POST','/admin/subscriptions/'+out.id+'/own',{own:true,note:'Our second office'});
   assert.deepEqual([ours.status,ours.body.status,ours.body.own,ours.body.endsAt],[200,'own',true,null]);
   assert.deepEqual([(await login('oscar')).status,(await call(boss,'GET','/admin/subscriptions')).body.summary.own],[200,1]);
+  // A realm of our own has no subscription to show its owner.
+  outS=await signIn('out1');
+  assert.equal((await call(outS,'GET','/auth/me')).body.subscriptionTab,false);
+  assert.deepEqual((await call(outS,'GET','/my-subscription')).body,{subscription:null});
   for(const [path,body] of [['renew',{months:1}],['demo',{days:5}],['end',{}],['own',{own:true}]])
     assert.equal((await call(boss,'POST','/admin/subscriptions/'+out.id+'/'+path,body)).status,409);
   // The tag taken off: the old period was over, so a fresh demo starts instead of a cut-off.
@@ -219,7 +232,56 @@ test('subscriptions: only the Super Admin manages them, and a realm whose period
   assert.deepEqual([renewed.body.history[0].months,renewed.body.history[0].amount,renewed.body.history[0].note],[3,'15000 PKR','Bank transfer']);
   outS=await signIn('out1');subS=await signIn('osub');oscarS=await signIn('oscar');
   assert.deepEqual((await call(outS,'GET','/admin/users')).body.users.map(u=>u.username).sort(),['oscar','osub','out1']);
+  // The owner sees the payment (months and amount), never the Super Admin's note.
+  const paid=(await call(outS,'GET','/my-subscription')).body.subscription;
+  assert.deepEqual([paid.plan,paid.status,paid.history[0].kind,paid.history[0].months,paid.history[0].amount,paid.history[0].note],['monthly','active','renewed',3,'15000 PKR',undefined]);
+  assert.deepEqual(paid.history.map(e=>e.kind),['renewed','ended','ended','demo_extended','demo_started']);   // the "our own" tag is the provider's bookkeeping
   assert.equal((await call(boss,'POST','/admin/subscriptions/'+out.id+'/demo',{days:5})).status,409);   // no demo after paying
+  // People per realm: 20 by default (owner included), checked when one more is added.
+  assert.deepEqual((await call(outS,'GET','/admin/user-limit')).body,{limit:20,used:3});
+  assert.deepEqual((await call(subS,'GET','/admin/user-limit')).body,{limit:20,used:3});
+  assert.deepEqual((await call(boss,'GET','/admin/user-limit')).body,{limit:null});   // the Super Admin's own organisation
+  for(const who of [subS,oscarS])assert.equal((await call(who,'POST','/admin/subscriptions/'+out.id+'/users',{limit:50})).status,403);
+  for(const limit of [0,10001,'5',null,2.5])assert.equal((await call(boss,'POST','/admin/subscriptions/'+out.id+'/users',{limit})).status,400,String(limit));
+  const four=await call(boss,'POST','/admin/subscriptions/'+out.id+'/users',{limit:4});
+  assert.deepEqual([four.status,four.body.userLimit,four.body.usedUsers,four.body.history[0].kind,four.body.history[0].users],[200,4,3,'users_limit',4]);
+  await make(outS,'agent4');                                                          // the 4th: allowed
+  const full=account=>call(outS,'POST','/admin/users',account);
+  const refused=await full(account('agent5'));
+  assert.deepEqual([refused.status,refused.body.code,refused.body.limit,refused.body.used,refused.body.owner,refused.body.requested],[409,'user_limit',4,4,true,true]);
+  assert.match(refused.body.error,/limit of 4 users.*Contact your Whatix provider/);
+  assert.equal((await call(boss,'GET','/admin/users')).body.users.some(u=>u.username==='agent5'),false);   // not kept
+  assert.equal((await full(account('agent5',{category:'admin',sessions:[]}))).status,409);                  // a Manager neither
+  const byManager=await call(subS,'POST','/admin/users',account('agent6'));
+  assert.deepEqual([byManager.status,byManager.body.owner,byManager.body.requested],[409,false,undefined]);
+  assert.match(byManager.body.error,/Contact your admin/);
+  // The Super Admin sees the owner's request (asked twice, kept from the first time).
+  let listed2=(await call(boss,'GET','/admin/subscriptions')).body;
+  assert.equal(listed2.summary.usersRequests,1);
+  assert.deepEqual([listed2.subscriptions.find(s=>s.id===out.id).usersRequest.tries,listed2.defaultUsers],[2,20]);
+  // Paid for two more: the request is answered and two more can be added.
+  const six=await call(boss,'POST','/admin/subscriptions/'+out.id+'/users',{limit:6,amount:'2000 PKR',note:'2 extra users'});
+  assert.deepEqual([six.body.userLimit,six.body.usersRequest],[6,null]);
+  await make(subS,'agent6');await make(outS,'agent7');
+  assert.equal((await full(account('agent8'))).status,409);
+  const seen=(await call(outS,'GET','/my-subscription')).body.subscription;
+  assert.deepEqual([seen.users,seen.history[0].kind,seen.history[0].users,seen.history[0].amount],[{limit:6,used:6},'users_limit',6,'2000 PKR']);
+  // Dismissed without a change; nothing to dismiss after that.
+  assert.equal((await call(boss,'DELETE','/admin/subscriptions/'+out.id+'/users-request')).body.usersRequest,null);
+  assert.equal((await call(boss,'DELETE','/admin/subscriptions/'+out.id+'/users-request')).status,409);
+  // A realm of our own has no limit; back on the subscription, the limit holds again.
+  assert.equal((await call(boss,'POST','/admin/subscriptions/'+out.id+'/own',{own:true})).status,200);
+  assert.deepEqual((await call(outS,'GET','/admin/user-limit')).body,{limit:null});
+  await make(outS,'agent8');
+  assert.equal((await call(boss,'POST','/admin/subscriptions/'+out.id+'/users',{limit:30})).status,409);
+  assert.equal((await call(boss,'POST','/admin/subscriptions/'+out.id+'/own',{own:false})).status,200);
+  assert.deepEqual((await call(outS,'GET','/admin/user-limit')).body,{limit:6,used:7});
+  assert.equal((await full(account('agent9'))).status,409);
+  // One place left and two people registered at the same moment: exactly one is kept.
+  assert.equal((await call(boss,'POST','/admin/subscriptions/'+out.id+'/users',{limit:8})).status,200);
+  const both=await Promise.all([full(account('agent9')),call(subS,'POST','/admin/users',account('agentx'))]);
+  assert.deepEqual(both.map(r=>r.status).sort(),[201,409]);
+  assert.deepEqual((await call(outS,'GET','/admin/user-limit')).body,{limit:8,used:8});
   // Deleting the Outsider removes the subscription with the realm.
   assert.equal((await call(boss,'DELETE','/admin/users/'+out.id)).status,204);
   assert.deepEqual((await call(boss,'GET','/admin/subscriptions')).body.subscriptions,[]);

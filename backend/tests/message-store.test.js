@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {connectDatabase,messageStoreSchema} from '../src/sqlite.js';
+import {connectDatabase,messageStoreSchema,chatReadSchema} from '../src/sqlite.js';
 import {messageStore,messageRow} from '../src/message-store.js';
 
 async function database(t){
   const db=await connectDatabase(':memory:');
   t.after(()=>db.close());
-  await db.use(s=>s.exec(messageStoreSchema));
+  await db.use(s=>s.exec('CREATE TABLE users(ID INTEGER PRIMARY KEY);'+messageStoreSchema+chatReadSchema));
   return db;
 }
 const incoming=(id,chat,ts,extra={})=>({event:'message',payload:{id,from:chat,to:'15550001111@c.us',fromMe:false,timestamp:ts,body:'text '+id,type:'chat',...extra}});

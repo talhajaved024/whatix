@@ -1224,3 +1224,10 @@ main:not(.auth-screen),.admin-panel{view-transition-name:workspace}
 .msg-link:hover{color:#084578}
 .msg-link:focus-visible{outline:2px solid #167456;outline-offset:2px;border-radius:3px}
 .tc-msg.is-mine .msg-link,.tc-msg.is-mine .msg-link:hover{color:#fff}
+/* A chat this person marked as unread (chat-reads.js): a dot, no number. */
+.unread-count.marked{min-width:14px;width:14px;height:14px;padding:0;top:-3px;right:-3px}
+/* Register user: how many people an Outsider's realm has and may have (Register.jsx). */
+.um-usage{display:flex;align-items:center;gap:8px;margin:0 0 14px;padding:9px 13px;font-size:13.5px;color:#2f5546;border:1px solid #d6e6dc;border-radius:12px;background:#f2f8f4}
+.um-usage svg{flex:none;color:#167456}
+.um-usage.full{color:#8a4b00;border-color:#f3d39a;background:#fff7e6}.um-usage.full svg{color:#b7791f}
+.user-limit .sub-notice-icon{color:#b7791f}

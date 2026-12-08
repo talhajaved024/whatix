@@ -1,5 +1,5 @@
 import './perf.js';
-import React, {Component,Suspense,useCallback,useEffect,useState} from 'react';
+import React, {Component,Suspense,useCallback,useEffect,useMemo,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {useInboxAvailability} from './inbox-availability.js';
 import {useTeamChat} from './team-chat.js';
@@ -40,6 +40,9 @@ const Campaigns=lazyComponent(()=>import('./Campaigns.jsx'));
 const Tasks=lazyComponent(()=>import('./Tasks.jsx'));
 // Subscriptions of the Outsiders (Super Admin only; subscriptions.js). Fetched when opened.
 const Subscriptions=lazyComponent(()=>import('./Subscriptions.jsx'));
+// The realm owner's own subscription (an Outsider's main account, not a realm of our own).
+const MySubscription=lazyComponent(()=>import('./MySubscription.jsx'));
+const MY_SUBSCRIPTION=['my-subscription','Subscription','calendar'];
 const adminScreens=[Users,Register,AssignedNumbers,AssignCampaigns,OfflineRequirements];
 // Everyone's screens besides Chat: fetched in the background too, so switching to one never shows "Loading…" for its code.
 const sharedScreens=[Dashboard,Kanban,Calendar,Tasks];
@@ -179,7 +182,9 @@ function AuthGate(){
  // An Outsider owns a realm: their own users, Sub-Admins and WhatsApp numbers, apart from
  // everyone else's. The owner of a realm (the Super Admin for his own) registers its admins.
  const realmOwner=!!user?.realmOwner;
- const tabs=superUser?TABS:admin?ADMIN_TABS:USER_TABS;
+ const roleTabs=superUser?TABS:admin?ADMIN_TABS:USER_TABS;
+ const subscriptionTab=!!user?.subscriptionTab;
+ const tabs=useMemo(()=>subscriptionTab?[...roleTabs,MY_SUBSCRIPTION]:roleTabs,[roleTabs,subscriptionTab]);
  // Warm the other screens while the browser is idle, one at a time: everyone's
  // first, then (for admins) the admin screens.
  useEffect(()=>{
@@ -268,6 +273,7 @@ function AuthGate(){
    :<Calendar id="panel-crm" labelledBy="tab-crm" admin={admin} subtabs={crmTabs} focus={reminderFocus} onOpenChat={clientChat}/>}
  </Suspense></Boundary>;
  if(tab==='tasks')panel=<Boundary key="tasks" name="tasks"><Suspense fallback={<PanelLoading/>}><Tasks id="panel-tasks" labelledBy="tab-tasks" admin={admin} focus={taskFocus}/></Suspense></Boundary>;
+ if(subscriptionTab&&tab==='my-subscription')panel=<Boundary key="my-subscription" name="subscription"><Suspense fallback={<PanelLoading/>}><MySubscription id="panel-my-subscription" labelledBy="tab-my-subscription"/></Suspense></Boundary>;
  if(superUser&&tab==='subscriptions')panel=<Boundary key="subscriptions" name="subscriptions"><Suspense fallback={<PanelLoading/>}><Subscriptions id="panel-subscriptions" labelledBy="tab-subscriptions" focus={subscriptionFocus}/></Suspense></Boundary>;
  if(admin&&tab==='users')panel=<Boundary key="users" name="user management"><Suspense fallback={<PanelLoading/>}><Users id="panel-users" labelledBy="tab-users" superUser={superUser} realmOwner={realmOwner} signedInUsername={user.username} onForbidden={toChat}/></Suspense></Boundary>;
  if(admin&&tab==='register')panel=<Boundary key="register" name="registration"><Suspense fallback={<PanelLoading/>}><Register id="panel-register" labelledBy="tab-register" superUser={superUser} realmOwner={realmOwner} outsiderRealm={user.realm>0} onForbidden={toChat}/></Suspense></Boundary>;

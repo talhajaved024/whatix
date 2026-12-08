@@ -97,7 +97,7 @@ export default function WaitingAlerts({ alerts, onOpen, onDismiss, reminderAlert
   const latestChat = chatAlerts[0];
   const latestAssignment = assignmentAlerts[0];
   // The newest of the three kinds is what a screen reader hears.
-  const announcement = subscriptionAlerts.length ? subscriptionText(subscriptionAlerts[0], Date.now()) : taskAlerts.length ? "New task: " + taskAlerts[0].title : reminderAlerts.length ? reminderText(reminderAlerts[0]) : latestAssignment && latestAssignment.at >= Math.max(latest?.since || 0, latestChat?.since || 0)
+  const announcement = subscriptionAlerts.length ? (subscriptionAlerts[0].kind === "users" ? (subscriptionAlerts[0].name || subscriptionAlerts[0].username) + " asks for more users." : subscriptionText(subscriptionAlerts[0], Date.now())) : taskAlerts.length ? "New task: " + taskAlerts[0].title : reminderAlerts.length ? reminderText(reminderAlerts[0]) : latestAssignment && latestAssignment.at >= Math.max(latest?.since || 0, latestChat?.since || 0)
     ? (groups[0].length > 1 ? latestAssignment.assignedBy.name + " assigned " + groups[0].length + " customers to you." : plainText(latestAssignment))
     : latestChat ? latestChat.name + " sent you a message." : latest ? (latest.phoneNumber || latest.chatId) + " is waiting for your reply." : "";
   return <div className="waiting-alerts" ref={box}>
@@ -112,8 +112,18 @@ export default function WaitingAlerts({ alerts, onOpen, onDismiss, reminderAlert
       <div className="waiting-head">Notifications</div>
       {count ? <ul>
         {subscriptionAlerts.map(item => {
+          // An owner who reached their realm's user limit and asks for more.
+          if (item.kind === "users") return <li key={"users-" + item.id} className="waiting-subscription users">
+            <button type="button" className="waiting-item" onClick={() => { setOpen(false); onOpenSubscription?.(item); }}>
+              <span><strong>{item.name || item.username}</strong> <small>@{item.username}</small> · asks for more users ({item.usedUsers} of {item.userLimit} in use).</span>
+              <time dateTime={item.usersRequest.at}>Asked {endStamp(item.usersRequest.at)} · Change limit</time>
+            </button>
+            <button type="button" className="waiting-dismiss" aria-label={"Dismiss: " + (item.name || item.username) + " asks for more users"} onClick={() => onDismissSubscription?.(item)}>
+              <Icon name="close" />
+            </button>
+          </li>;
           const over = Date.parse(item.endsAt) <= now;
-          return <li key={"subscription-" + item.id} className={"waiting-subscription" + (over ? " over" : "")}>
+          return <li key={"subscription-" + item.id + "-" + item.kind} className={"waiting-subscription" + (over ? " over" : "")}>
             <button type="button" className="waiting-item" onClick={() => { setOpen(false); onOpenSubscription?.(item); }}>
               <span><strong>{item.name || item.username}</strong> <small>@{item.username}</small> · {subscriptionWhat(item)} {subscriptionLeft(item, now)}.{over && " Their realm can’t sign in."}</span>
               <time dateTime={item.endsAt}>{over ? "Ended " : "Ends "}{endStamp(item.endsAt)} · {over ? "Renew" : "Manage"}</time>

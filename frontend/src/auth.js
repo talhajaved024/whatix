@@ -67,6 +67,8 @@ const remember=data=>{
   realm:Number.isSafeInteger(data.realm) && data.realm>0?data.realm:0,
   // An Outsider: the owner of that realm. Other admins in it are their Sub-Admins.
   realmOwner:data.realmOwner===true,
+  // That owner, with a realm on a subscription (not one of the provider's own): the Subscription tab.
+  subscriptionTab:data.subscriptionTab===true,
   // An admin set this account's password: the app stays behind PasswordSetup until the user picks their own.
   mustChangePassword:data.mustChangePassword===true,
   // An Outsider's realm whose demo or subscription ends within 2 days: {plan, endsAt, daysLeft}, else null.
@@ -234,7 +236,7 @@ export async function authorizedFetch(input,init={}){
     // Every /api/admin/… route is global on the server (none sits under an inbox), so the
     // whole prefix is: listing admin routes one by one sent new ones (subscriptions,
     // outsider-numbers, impersonation-log) to the open inbox, which answered "Unsupported route".
-    const globalRoute=/^\/api\/(?:auth\/(?:me|activity|login|refresh|logout|password)|admin\/[\w-]+|assigned-numbers|assignment-notices|crm|tasks|contact-aliases|history-accounts|my-campaigns|inboxes\/[\w-]+)(?:[/?]|$)/;
+    const globalRoute=/^\/api\/(?:auth\/(?:me|activity|login|refresh|logout|password)|admin\/[\w-]+|assigned-numbers|assignment-notices|crm|tasks|contact-aliases|history-accounts|my-campaigns|my-subscription|inboxes\/[\w-]+)(?:[/?]|$)/;
     if(!globalRoute.test(input))input=inboxUrl(input);
   }
   // An impersonation tab sends its bearer token and no cookies, so every request

@@ -1,4 +1,5 @@
-import {useEffect,useState} from 'react';
+import {useCallback,useEffect,useRef,useState} from 'react';
+import Icon from './components/Icon.jsx';
 import {authorizedFetch,checkSession} from './auth.js';
 import {usernameProblem} from './usernames.js';
 import Dropdown from './components/Dropdown.jsx';
@@ -17,6 +18,25 @@ const CATEGORIES=[
 const REALM_CATEGORIES=[
  {value:'admin',label:'Manager',icon:'users',description:'Works under you: manages your agents in the numbers you allot'},
  AGENT_TYPE];
+// An Outsider's realm is full (server: subscriptions.js usersCheckIn). The owner is told
+// to contact the provider (their request has reached the Super Admin); a Manager to
+// contact their admin.
+function UserLimitDialog({limit,onClose}){
+ const dialog=useRef(null);
+ useEffect(()=>{const d=dialog.current;if(d && !d.open)d.showModal();},[]);
+ return <dialog ref={dialog} className="idle-dialog sub-notice user-limit" aria-labelledby="user-limit-title" aria-describedby="user-limit-desc" onClose={onClose}>
+  <span className="sub-notice-icon" aria-hidden="true"><Icon name="users" size={30}/></span>
+  <h2 id="user-limit-title">User limit reached</h2>
+  {limit.impersonating
+   ?<><p id="user-limit-desc">This realm can have <strong>{limit.limit} users</strong>, and all of them are in use.</p>
+    <p className="sub-notice-ask">Raise its limit on your Subscriptions tab.</p></>
+   :<><p id="user-limit-desc">Your account can have <strong>{limit.limit} users</strong>{limit.owner?', you included':''}, and all of them are in use. {limit.owner
+    ?'To add more users, contact your Whatix provider.':'To add more users, contact your admin.'}</p>
+    <p className="sub-notice-ask">{limit.owner?(limit.requested?'Your request for more users has been sent to your provider.':'Contact your provider to add more users.')
+     :'Ask your admin to get more users added to your account.'}</p></>}
+  <div className="idle-actions sub-notice-actions"><button type="button" className="idle-keep" autoFocus onClick={()=>dialog.current?.close()}>OK</button></div>
+ </dialog>;
+}
 const offline=err=>err instanceof TypeError?'Could not reach the server. Check your connection and try again.':err.message;
 function validate(f){
  const e={},digits=f.phone.replace(/[\s()-]/g,'').replace(/^\+/,'');
@@ -38,6 +58,13 @@ export default function Register({id,labelledBy,onForbidden,onRegistered,superUs
  const adminWord=superUser?'admin':'Manager';
  const [form,setForm]=useState(EMPTY);const[errors,setErrors]=useState({});const[busy,setBusy]=useState(false);const[peek,setPeek]=useState(false);
  const [note,setNote]=useState('');const[error,setError]=useState('');
+ // An Outsider's realm: how many people it has and may have ({limit:null}: no limit). Read again after each registration.
+ const [usage,setUsage]=useState(null);const[limitHit,setLimitHit]=useState(null);
+ const readUsage=useCallback(async()=>{
+  if(!outsiderRealm)return;
+  try{const r=await authorizedFetch('/api/admin/user-limit',{cache:'no-store'});if(r.ok)setUsage(await r.json());}catch{ /* the server still checks */ }
+ },[outsiderRealm]);
+ useEffect(()=>{readUsage();},[readUsage]);
  const username=form.username;
  const [lookup,setLookup]=useState(null);
  const problem=username?usernameProblem(username):'';
@@ -116,7 +143,11 @@ export default function Register({id,labelledBy,onForbidden,onRegistered,superUs
      :adminType?`Registered ${form.username} as ${superUser?'an admin':'a Manager'} with ${form.sessions.length?form.sessions.length+' WhatsApp number'+(form.sessions.length===1?'':'s'):'no WhatsApp number yet (allot one in their profile)'}. They appear in the Users tab.`
      :`Registered ${form.username}${outsiderRealm?' as an Agent':''}. They appear in the Users tab.`);
     if(outsider)setNumbersAttempt(n=>n+1);
-    onRegistered?.();return;
+    readUsage();onRegistered?.();return;
+   }
+   if(response.status===409){
+    const body=await response.clone().json().catch(()=>null);
+    if(body?.code==='user_limit'){setLimitHit({...body,impersonating:body.owner===undefined});readUsage();return;}
    }
    if(response.status===409){setLookup({username,status:'taken'});setErrors({username:'That username is already taken. Choose another.'});document.getElementById('reg-username')?.focus();return;}
    const body=await response.json().catch(()=>null);
@@ -134,6 +165,11 @@ export default function Register({id,labelledBy,onForbidden,onRegistered,superUs
   <header className="admin-head"><div><h1>Register user</h1><p>Create a sign-in for a team member. All fields are required. They choose their own password the first time they sign in. You can manage their account in the Users tab.{superUser&&' An Outsider gets a WhatsApp number and users of their own, which nobody else sees.'}{realmOwner&&' A Manager helps you manage your agents in the numbers you allot to them.'}</p></div></header>
   {error&&<div className="admin-msg error" role="alert">{error}</div>}
   {note&&<div className="admin-msg" role="status">{note}</div>}
+  {usage?.limit!=null&&<p className={'um-usage'+(usage.used>=usage.limit?' full':'')} role="status">
+   <Icon name="users" size={15}/><span><strong>{usage.used} of {usage.limit}</strong> users in your account{realmOwner?', you included':''}.
+    {usage.used>=usage.limit?(realmOwner?' The limit is reached: contact your Whatix provider to add more.':' The limit is reached: contact your admin to add more.')
+     :' '+(usage.limit-usage.used)+' more can be added.'}</span></p>}
+  {limitHit&&<UserLimitDialog limit={limitHit} onClose={()=>setLimitHit(null)}/>}
   <form className="um-form" onSubmit={submit} noValidate aria-label="Register user">
    {field('name','Name','required',{autoComplete:'off',maxLength:128,'aria-required':true})}
    {field('username','Username','required · lowercase, no spaces · 1–64 characters',{autoComplete:'off',spellCheck:false,autoCapitalize:'none',maxLength:64,'aria-required':true})}

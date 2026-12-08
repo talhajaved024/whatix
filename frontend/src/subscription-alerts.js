@@ -2,7 +2,9 @@ import {useCallback,useEffect,useMemo,useState} from 'react';
 import {authorizedFetch} from './auth.js';
 
 // The Super Admin's bell: Outsiders whose demo or subscription ends within 2 days
-// (`due` from the server, NOTICE_DAYS in subscriptions.js) or has already ended.
+// (`due` from the server, NOTICE_DAYS in subscriptions.js) or has already ended, and
+// owners who reached their realm's user limit and asked for more (kind 'users').
+// Each alert is the subscription row with `kind` ('end' or 'users') and its own key.
 // Read from GET /api/admin/subscriptions every 5 minutes while the page is visible,
 // when it is shown again, and at once after a change on the Subscriptions tab.
 // Dismissing hides an entry in this browser for that end date: a renewal, an
@@ -26,7 +28,8 @@ export function endsInWords(endsAt,now=Date.now()){
   const days=Math.round((day(ends)-day(now))/(24*HOUR));
   return days<=0?'today':days===1?'tomorrow':days<7?'on '+new Date(ends).toLocaleDateString([],{weekday:'long'}):'in '+days+' days';
 }
-const keyOf=item=>item.id+'|'+item.endsAt;
+// A request is dismissed for that request: a new one (after an answer) shows again.
+const keyOf=item=>item.kind==='users'?'users|'+item.id+'|'+item.usersRequest?.at:item.id+'|'+item.endsAt;
 const readDismissed=()=>{try{const list=JSON.parse(localStorage.getItem(DISMISSED)||'[]');return Array.isArray(list)?list:[];}catch{return [];}};
 export function useSubscriptionAlerts(enabled){
   const [items,setItems]=useState([]);
@@ -36,7 +39,9 @@ export function useSubscriptionAlerts(enabled){
       const response=await authorizedFetch('/api/admin/subscriptions',{cache:'no-store'});
       if(!response.ok)return;
       const body=await response.json();
-      if(Array.isArray(body?.subscriptions))setItems(body.subscriptions.filter(item=>item.due || item.status==='expired'));
+      if(Array.isArray(body?.subscriptions))setItems(body.subscriptions.flatMap(item=>[
+        ...(item.due || item.status==='expired'?[{...item,kind:'end'}]:[]),
+        ...(item.usersRequest?[{...item,kind:'users'}]:[])]));
     }catch{ /* keep what is shown; the next read tries again */ }
   },[]);
   useEffect(()=>{

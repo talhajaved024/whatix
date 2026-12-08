@@ -360,7 +360,39 @@ DROP TABLE subscription_events;
 ALTER TABLE subscription_events_next RENAME TO subscription_events;
 CREATE INDEX subscription_events_realm ON subscription_events(realm,ID);
 `;
-export const SCHEMA_VERSION=20;
+// Schema version 21: each person's own read state of each chat (chat-reads.js), so
+// one person opening a chat no longer clears it for everyone else. A row is the
+// newest incoming message time (seconds) that person has read in that chat, and
+// whether they marked the chat unread again. chat_id '*' is their starting point
+// in the number: messages before it are never counted. Rows belong to one session
+// and the phone paired to it (account), and go with the number or the account.
+// wa_messages_incoming: the incoming messages of a number by time, for the counts.
+export const chatReadSchema=`
+CREATE TABLE chat_reads(session TEXT NOT NULL,account TEXT NOT NULL,user_id INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,
+ chat_id TEXT NOT NULL,read_ts INTEGER NOT NULL,marked INTEGER NOT NULL DEFAULT 0 CHECK(marked IN (0,1)),
+ PRIMARY KEY(session,account,user_id,chat_id)) WITHOUT ROWID;
+CREATE INDEX chat_reads_user ON chat_reads(user_id);
+CREATE INDEX wa_messages_incoming ON wa_messages(session,account,ts) WHERE from_me=0;
+`;
+// Schema version 22: how many people an Outsider's realm may have (subscriptions.js).
+// subscriptions.user_limit: the realm's limit, owner included (NULL: the default,
+// DEFAULT_USERS). users_requested_at / users_request_tries: the owner reached it and
+// asked for more (the Super Admin's bell lists it until it is answered). The history
+// gains users_limit, with the new limit in `users`.
+export const userLimitSchema=`
+ALTER TABLE subscriptions ADD COLUMN user_limit INTEGER CHECK(user_limit IS NULL OR user_limit BETWEEN 1 AND 10000);
+ALTER TABLE subscriptions ADD COLUMN users_requested_at TEXT;
+ALTER TABLE subscriptions ADD COLUMN users_request_tries INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE subscription_events_next(ID INTEGER PRIMARY KEY AUTOINCREMENT,realm INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,
+ kind TEXT NOT NULL CHECK(kind IN ('demo_started','demo_extended','renewed','ended','own_set','own_cleared','users_limit')),months INTEGER,days INTEGER,
+ amount TEXT,note TEXT,ends_at TEXT NOT NULL,actor TEXT,created_at TEXT NOT NULL,users INTEGER);
+INSERT INTO subscription_events_next(ID,realm,kind,months,days,amount,note,ends_at,actor,created_at)
+ SELECT ID,realm,kind,months,days,amount,note,ends_at,actor,created_at FROM subscription_events;
+DROP TABLE subscription_events;
+ALTER TABLE subscription_events_next RENAME TO subscription_events;
+CREATE INDEX subscription_events_realm ON subscription_events(realm,ID);
+`;
+export const SCHEMA_VERSION=22;
 
 export function records(db,namespace){
   return {

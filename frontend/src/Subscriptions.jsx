@@ -16,17 +16,21 @@ import './subscriptions.css';
 // - The list shows the ones that need attention first (over, then ending soonest).
 // - Pressing an Outsider opens their subscription: renew, add demo days, end it now,
 //   and the history of every change.
+// - People: each realm may have so many people, its owner included (20 unless set
+//   otherwise, usually after a payment for extra users). When the owner reaches the
+//   limit their request shows here and in the bell, until the limit is changed or the
+//   request is dismissed. A realm of our own has no limit.
 const POLL=60000;
-const FILTERS=[['','All'],['demo','Demo'],['active','Active'],['expired','Expired'],['soon','Ending soon'],['own','Our own']];
+const FILTERS=[['','All'],['demo','Demo'],['active','Active'],['expired','Expired'],['soon','Ending soon'],['users','Asking for users'],['own','Our own']];
 const MONTHS=[1,3,6,12];
 const STATUS={demo:'Demo',active:'Active',expired:'Expired',own:'Our own',none:'Not set'};
 const day=iso=>iso?new Date(iso).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'';
 const stamp=iso=>new Date(iso).toLocaleString([],{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
 const plural=(count,word)=>count+' '+word+(count===1?'':'s');
-async function api(path='',body){
+async function api(path='',body,method=body===undefined?'GET':'POST'){
   let response;
   try{
-    response=await authorizedFetch('/api/admin/subscriptions'+path,{method:body===undefined?'GET':'POST',cache:'no-store',
+    response=await authorizedFetch('/api/admin/subscriptions'+path,{method,cache:'no-store',
       ...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
   }catch{throw new Error('Could not reach the server. Check your connection and try again.');}
   const data=await response.json().catch(()=>null);
@@ -53,6 +57,7 @@ function eventText(event){
   if(event.kind==='demo_extended')return 'Demo extended by '+plural(event.days,'day');
   if(event.kind==='own_set')return 'Marked as our own realm';
   if(event.kind==='own_cleared')return 'No longer our own realm'+(event.days?' · new '+event.days+'-day demo':'');
+  if(event.kind==='users_limit')return 'User limit set to '+event.users;
   return 'Ended';
 }
 
@@ -62,16 +67,26 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
   // Which form is open: 'renew', 'demo', 'end' or 'own' (tag or untag as our own realm).
   const [mode,setMode]=useState('');
   const [months,setMonths]=useState(1);const[days,setDays]=useState(7);const[amount,setAmount]=useState('');const[note,setNote]=useState('');
+  const [limit,setLimit]=useState(20);
   useEffect(()=>{const d=dialog.current;if(d&&!d.open)d.showModal();},[]);
   useEffect(()=>{let live=true;api('/'+id).then(body=>{if(live)setItem(body);}).catch(err=>{if(live)setError(err.message);});return ()=>{live=false;};},[id]);
-  const open=next=>{setMode(mode===next?'':next);setError('');setNote('');setAmount('');};
+  const open=next=>{setMode(mode===next?'':next);setError('');setNote('');setAmount('');if(next==='users')setLimit(Math.max(item.userLimit,item.usedUsers)+1);};
+  // The owner's request answered without changing the limit.
+  async function dismissRequest(){
+    if(busy)return;
+    setBusy(true);setError('');
+    try{setItem(await api('/'+id+'/users-request',undefined,'DELETE'));onChanged();}
+    catch(err){setError(err.message);}
+    finally{setBusy(false);}
+  }
   async function submit(event){
     event.preventDefault();
     if(busy)return;
     setBusy(true);setError('');
     try{
       const body=mode==='renew'?{months:Number(months),amount:amount.trim()||undefined,note:note.trim()||undefined}
-        :mode==='demo'?{days:Number(days),note:note.trim()||undefined}:mode==='own'?{own:!item.own,note:note.trim()||undefined}:{note:note.trim()||undefined};
+        :mode==='demo'?{days:Number(days),note:note.trim()||undefined}
+        :mode==='users'?{limit:Number(limit),amount:amount.trim()||undefined,note:note.trim()||undefined}:mode==='own'?{own:!item.own,note:note.trim()||undefined}:{note:note.trim()||undefined};
       const saved=await api('/'+id+'/'+mode,body);
       setItem(saved);setMode('');onChanged();
     }catch(err){setError(err.message);}
@@ -81,7 +96,7 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
   return <dialog ref={dialog} className="idle-dialog crm-dialog sub-dialog" aria-labelledby="sub-dialog-title" onCancel={e=>{if(busy)e.preventDefault();}} onClose={onClose}>
     <div className="crm-dialog-head">
       <span className="crm-dialog-icon assign" aria-hidden="true"><Icon name="calendar" size={20}/></span>
-      <div><h2 id="sub-dialog-title">{item?item.name||item.username:'Subscription'}</h2>{item&&<p>@{item.username} · {plural(item.users,'user')} in this realm</p>}</div>
+      <div><h2 id="sub-dialog-title">{item?item.name||item.username:'Subscription'}</h2>{item&&<p>@{item.username} · {plural(item.usedUsers,'user')} in this realm, owner included</p>}</div>
       <button type="button" className="crm-dialog-close" aria-label="Close" disabled={busy} onClick={()=>dialog.current?.close()}><Icon name="close" size={16}/></button>
     </div>
     {!item?<div className="admin-empty" aria-busy={!error}>{error?<p className="idle-error" role="alert">{error}</p>:<><span className="admin-spin" aria-hidden="true"/>Loading…</>}</div>:<>
@@ -91,10 +106,17 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
         {item.status==='expired'&&!item.banned&&<small>Nobody of this realm can sign in. Renew to give access back; nothing of theirs was erased.</small>}
         {item.due&&<small>Everyone of this realm is shown an “ends soon” notice each time they sign in, until you renew.</small>}
       </div>
+      {!item.own&&item.userLimit!=null&&<div className={'sub-users'+(item.usersRequest?' asked':item.usedUsers>=item.userLimit?' full':'')}>
+        <Icon name="users" size={16}/>
+        <span><strong>{item.usedUsers} of {item.userLimit} users</strong> in use, owner included.
+          {item.usersRequest&&<> The owner asked for more users on {stamp(item.usersRequest.at)}{item.usersRequest.tries>1?' ('+item.usersRequest.tries+' tries)':''}.</>}</span>
+        {item.usersRequest&&<button type="button" className="sub-act" disabled={busy} onClick={dismissRequest}>Dismiss request</button>}
+      </div>}
       <div className="sub-actions">
         {item.own?<button type="button" className={'sub-act'+(mode==='own'?' on':'')} aria-expanded={mode==='own'} onClick={()=>open('own')}><Icon name="close" size={15}/>Remove the “Our own” tag</button>:<>
         <button type="button" className={'sub-act primary'+(mode==='renew'?' on':'')} aria-expanded={mode==='renew'} onClick={()=>open('renew')}><Icon name="plus" size={15}/>{paid?'Renew':'Start monthly subscription'}</button>
         {!paid&&<button type="button" className={'sub-act'+(mode==='demo'?' on':'')} aria-expanded={mode==='demo'} onClick={()=>open('demo')}><Icon name="calendar" size={15}/>Add demo days</button>}
+        <button type="button" className={'sub-act'+(mode==='users'?' on':'')} aria-expanded={mode==='users'} onClick={()=>open('users')}><Icon name="users" size={15}/>Change user limit</button>
         {!over&&<button type="button" className={'sub-act danger'+(mode==='end'?' on':'')} aria-expanded={mode==='end'} onClick={()=>open('end')}><Icon name="close" size={15}/>End now</button>}
         <button type="button" className={'sub-act'+(mode==='own'?' on':'')} aria-expanded={mode==='own'} onClick={()=>open('own')}><Icon name="check" size={15}/>Mark as our own</button>
         </>}
@@ -111,15 +133,24 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
           </div>
           <p className="sub-hint">{over?'The new period starts today.':'The months are added after the '+day(item.endsAt)+', so no day already given is lost.'}</p>
         </>}
+        {mode==='users'&&<>
+          <div className="crm-when">
+            <label><span>Users allowed <small>(owner included)</small></span><input type="number" min={1} max={10000} step={1} required value={limit} onChange={e=>setLimit(e.target.value)}/></label>
+            <label><span>Amount <small>(optional)</small></span><input type="text" maxLength={40} value={amount} placeholder="e.g. 2000 PKR" onChange={e=>setAmount(e.target.value)}/></label>
+          </div>
+          <p className={'sub-hint'+(Number(limit)<item.usedUsers?' warn':'')}>{Number(limit)<item.usedUsers
+            ?'This realm already has '+item.usedUsers+' users. Nobody is removed, but no one new can be added until it has fewer than '+Number(limit)+'.'
+            :'In use now: '+item.usedUsers+'. With '+(Number(limit)||0)+' allowed, '+Math.max(0,(Number(limit)||0)-item.usedUsers)+' more can be added.'+(item.usersRequest?' This answers the owner’s request.':'')}</p>
+        </>}
         {mode==='demo'&&<label><span>Extra demo days</span><input type="number" min={1} max={90} step={1} required value={days} onChange={e=>setDays(e.target.value)}/></label>}
         {mode==='own'&&<p className="sub-hint">{item.own
           ?'This realm goes back on the subscription it had before. If that period is already over, a new '+demoDays+'-day demo starts now, so nobody is cut off on the spot.'
           :'Use this for a realm you run yourselves. It is taken out of the subscription: it never ends and needs no renewal.'+(over?' Its people can sign in again at once.':'')}</p>}
         {mode==='end'&&<p className="sub-hint warn">Everyone of this realm is signed out now and cannot sign in again until you renew. Their data is kept.</p>}
-        <label><span>Note <small>(optional)</small></span><input type="text" maxLength={300} value={note} placeholder={mode==='renew'?'e.g. bank transfer, invoice number':'Why'} onChange={e=>setNote(e.target.value)}/></label>
+        <label><span>Note <small>(optional)</small></span><input type="text" maxLength={300} value={note} placeholder={mode==='renew'?'e.g. bank transfer, invoice number':mode==='users'?'e.g. 2 extra users, bank transfer':'Why'} onChange={e=>setNote(e.target.value)}/></label>
         <div className="idle-actions">
           <button type="button" className="idle-leave" disabled={busy} onClick={()=>setMode('')}>Cancel</button>
-          <button type="submit" className={'idle-keep'+(mode==='end'?' sub-danger':'')} disabled={busy}>{busy?'Saving…':mode==='renew'?'Record '+plural(Number(months)||0,'month'):mode==='demo'?'Add '+plural(Number(days)||0,'day'):mode==='own'?(item.own?'Remove the tag':'Mark as our own'):'End subscription now'}</button>
+          <button type="submit" className={'idle-keep'+(mode==='end'?' sub-danger':'')} disabled={busy}>{busy?'Saving…':mode==='users'?'Set limit to '+(Number(limit)||0):mode==='renew'?'Record '+plural(Number(months)||0,'month'):mode==='demo'?'Add '+plural(Number(days)||0,'day'):mode==='own'?(item.own?'Remove the tag':'Mark as our own'):'End subscription now'}</button>
         </div>
       </form>}
       {error&&<p className="idle-error" role="alert">{error}</p>}
@@ -127,7 +158,7 @@ function SubscriptionDialog({id,demoDays,onClose,onChanged}){
       <ol className="sub-history">
         {item.history.map(event=><li key={event.id} className={event.kind}>
           <div><strong>{eventText(event)}</strong>{event.amount&&<span className="sub-amount">{event.amount}</span>}</div>
-          <small>{stamp(event.createdAt)}{event.actor&&' · by '+event.actor}{!['ended','own_set'].includes(event.kind)&&(event.kind!=='own_cleared'||event.days)&&' · runs until '+day(event.endsAt)}</small>
+          <small>{stamp(event.createdAt)}{event.actor&&' · by '+event.actor}{!['ended','own_set','users_limit'].includes(event.kind)&&(event.kind!=='own_cleared'||event.days)&&' · runs until '+day(event.endsAt)}</small>
           {event.note&&<p>{event.note}</p>}
         </li>)}
         {!item.history.length&&<li className="sub-none">Nothing recorded yet.</li>}
@@ -159,9 +190,9 @@ export default function Subscriptions({id,labelledBy,focus}){
   const needle=search.trim().toLowerCase();
   const shown=useMemo(()=>all.filter(item=>{
     if(needle&&![item.name,item.username].some(value=>String(value??'').toLowerCase().includes(needle)))return false;
-    return !filter||(filter==='soon'?item.endingSoon:item.status===filter);
+    return !filter||(filter==='soon'?item.endingSoon:filter==='users'?!!item.usersRequest:item.status===filter);
   }),[all,needle,filter]);
-  const count=key=>!summary?0:key===''?summary.total:key==='soon'?summary.endingSoon:summary[key]??0;
+  const count=key=>!summary?0:key===''?summary.total:key==='soon'?summary.endingSoon:key==='users'?summary.usersRequests??0:summary[key]??0;
   return <section id={id} role="tabpanel" aria-labelledby={labelledBy} className="admin-panel crm-panel sub-panel">
     <header className="admin-head">
       <div><h1>Subscriptions</h1><p>{!data?'Loading…':'Each Outsider starts on a '+data.demoDays+'-day demo, then runs month by month. When the period ends, their whole realm cannot sign in until you renew.'}</p></div>
@@ -190,7 +221,8 @@ export default function Subscriptions({id,labelledBy,focus}){
       :<ul className="sub-list">
         {shown.map(item=><li key={item.id}>
           <button type="button" className={'sub-row '+tone(item)} onClick={()=>setOpened(item.id)} aria-label={'Subscription of '+(item.name||item.username)+': '+STATUS[item.status]+', '+remaining(item)}>
-            <span className="sub-who"><strong>{item.name||item.username}</strong><small>@{item.username} · {plural(item.users,'user')}{item.banned&&' · banned'}</small></span>
+            <span className="sub-who"><strong>{item.name||item.username}{item.usersRequest&&<em className="sub-asks">Asks for more users</em>}</strong>
+              <small>@{item.username} · {item.own||item.userLimit==null?plural(item.usedUsers,'user'):item.usedUsers+' of '+item.userLimit+' users'}{item.banned&&' · banned'}</small></span>
             <Badge item={item}/>
             <span className="sub-left">{remaining(item)}</span>
             <span className="sub-go">{item.status==='expired'?'Renew':'Manage'}<Icon name="chevron" size={15}/></span>

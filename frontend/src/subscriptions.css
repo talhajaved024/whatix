@@ -65,3 +65,27 @@
 }
 @media(prefers-reduced-motion:reduce){.sub-row{transition:none}.sub-row:hover{transform:none}}
 @media(forced-colors:active){.sub-row,.sub-now,.sub-form,.sub-history li{border:1px solid CanvasText}.sub-badge,.sub-dot{forced-color-adjust:none}}
+/* The realm owner's own page (MySubscription.jsx). */
+.my-sub-now{max-width:640px}
+.my-sub-now strong{font-size:20px}
+.my-sub-left{font-size:13.5px !important;font-variant-numeric:tabular-nums}
+.my-sub-tiles{grid-template-columns:repeat(3,minmax(0,1fr));max-width:640px;margin-top:12px}
+.my-sub-date{font-size:18px !important}
+.my-sub-hint{max-width:640px;margin-top:12px}
+.my-sub .sub-history{max-width:640px}
+@media(max-width:680px){.my-sub-tiles{grid-template-columns:1fr}}
+/* People in a realm and the owner's request for more (Subscriptions.jsx). */
+.sub-users{display:flex;align-items:center;gap:9px;margin-top:10px;padding:10px 13px;font-size:13px;color:#2f5546;border:1px solid #d9e4dc;border-radius:12px;background:#f8fbf9}
+.sub-users>svg{flex:none;color:#167456}
+.sub-users>span{flex:1;min-width:0;line-height:1.4}
+.sub-users.full{border-color:#f0dcae;background:#fdf7e8}
+.sub-users.asked{border-color:#f3c77a;background:#fff3dc}.sub-users.asked>svg{color:#b7791f}
+.sub-users .sub-act{flex:none;padding:6px 11px;font-size:12.5px}
+.sub-asks{margin-left:8px;padding:2px 8px;font-size:11px;font-style:normal;font-weight:700;color:#8a4b00;border-radius:999px;background:#fdebc8;vertical-align:1px}
+@media(max-width:680px){.sub-users{flex-wrap:wrap}}
+.my-sub-tiles.four{grid-template-columns:repeat(4,minmax(0,1fr))}
+.my-sub-of{font-size:14px;font-weight:600;color:#6a7f75}
+.my-sub-full{border-color:#f0dcae !important;background:#fdf7e8 !important}
+.my-sub-asked{padding:9px 12px;color:#8a4b00;border:1px solid #f3d39a;border-radius:10px;background:#fff7e6}
+@media(max-width:900px){.my-sub-tiles.four{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){.my-sub-tiles.four{grid-template-columns:1fr}}

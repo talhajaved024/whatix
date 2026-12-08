@@ -7,6 +7,8 @@ import Icon from './Icon.jsx';
 // parts, each shown only to who may use it:
 // - pin: put this chat at the top of the signed-in person's own list, or take it
 //   back out (everyone).
+// - read: mark the chat unread again for the signed-in person only, or read (everyone,
+//   when the server keeps per-person read state: chat-reads.js).
 // - assign (admins, a customer with a known phone): who handles the customer in the
 //   open WhatsApp number. Picking a user assigns the customer to them, or moves it
 //   to them if someone else had it (the others lose it); picking a user who already
@@ -17,7 +19,7 @@ import Icon from './Icon.jsx';
 //   own customers; the server checks it again.
 // The button shows who handles the customer (admins) and a dot per label carried.
 // The menu renders into <body> so the scrolling chat list never clips it.
-export default function ChatRowMenu({number,customer,pin,assign,labels,disabled=false}){
+export default function ChatRowMenu({number,customer,pin,read,assign,labels,disabled=false}){
   const chip=useRef(null),list=useRef(null);
   const [open,setOpen]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState('');
   const [place,setPlace]=useState(null);
@@ -74,6 +76,12 @@ export default function ChatRowMenu({number,customer,pin,assign,labels,disabled=
     try{await pin.onToggle(!pin.on);setBusy('');close();}
     catch(err){setBusy('');setError(err.message||'The chat could not be pinned.');}
   }
+  async function toggleRead(){
+    if(busy)return;
+    setBusy('read');setError('');
+    try{await read.onToggle(!read.unread);setBusy('');close();}
+    catch(err){setBusy('');setError(err.message||'The chat could not be updated.');}
+  }
   // The menu stays open: several labels can be ticked one after another.
   async function toggleLabel(label,on){
     if(busy)return;
@@ -114,7 +122,12 @@ export default function ChatRowMenu({number,customer,pin,assign,labels,disabled=
               <span className="assignee-glyph" aria-hidden="true"><Icon name="pin" size={16}/></span>
               <span className="assignee-who"><strong>{pin.on?'Unpin from the top':'Pin to the top'}</strong><small>{pin.on?'Pinned in your chat list':'First in your list. Only you see it.'}</small></span>
               {busy==='pin' ? <span className="assignee-state">Saving…</span> : pin.on ? <Icon name="check" size={16}/> : null}
-            </button></div>}
+            </button>
+            {read && <button type="button" role="menuitem" className="assignee-option" disabled={!!busy} onClick={toggleRead}>
+              <span className="assignee-glyph" aria-hidden="true"><Icon name={read.unread?'check':'chat'} size={16}/></span>
+              <span className="assignee-who"><strong>{read.unread?'Mark as read':'Mark as unread'}</strong><small>{read.unread?'Clears the unread count for you':'Shows as unread for you until you open it. Others are not affected.'}</small></span>
+              {busy==='read' && <span className="assignee-state">Saving…</span>}
+            </button>}</div>}
           {assign && <>
             <div className="assignee-section"><strong>{unassigned?'Assign to a user':'Assigned user'}</strong>
               <small>{unassigned?'Not assigned yet. Pick who handles this customer.':'Pick someone else to move this customer, or the ticked user to unassign.'}</small></div>

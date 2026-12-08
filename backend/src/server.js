@@ -20,6 +20,7 @@ import { labelDeletionRoutes } from './label-deletion.js';
 import { personalChats } from './personal-chats.js';
 import { pinnedChats } from './pinned-chats.js';
 import { quickReplies } from './quick-replies.js';
+import { chatReads } from './chat-reads.js';
 import { callEvents, createCalls } from './calls.js';
 import { broadcastQueue, broadcastSender, BULK_MAX, dailyLimitFromEnv } from './broadcasts.js';
 import { recipientHistory, recipientKey } from './recipient-history.js';
@@ -293,7 +294,7 @@ function issue(res,user,session){
   sessions.set(user,session);
   res.cookie('wa_access',access,tokenCookie);
   res.cookie('wa_refresh',refresh,refreshCookie);
-  return {username:user,name:session.name||user,role:roleOf(user),realm:session.realm??HOME,realmOwner:isOwner(user) && user!==USERNAME,mustChangePassword:!!session.mustChangePassword,expiresIn:900,...idleStatus(session),...subscriptionFields(session)};
+  return {username:user,name:session.name||user,role:roleOf(user),realm:session.realm??HOME,realmOwner:isOwner(user) && user!==USERNAME,subscriptionTab:subscriptionTab(user),mustChangePassword:!!session.mustChangePassword,expiresIn:900,...idleStatus(session),...subscriptionFields(session)};
 }
 function clear(res){res.clearCookie('wa_access',cookieBase);res.clearCookie('wa_refresh',{...cookieBase,path:'/api/auth'});}
 // Impersonation (the Super Admin opens an account as that user).
@@ -324,7 +325,7 @@ function impAccessToken(key,session){
 // in that tab ever sees it; the impersonated user is told nothing).
 function impIdentity(key,session,expiresIn){
   return {username:session.realName,name:session.name||session.realName,role:roleOf(key),realm:realmOf(key),
-    realmOwner:isOwner(key),mustChangePassword:false,impersonating:true,actor:session.impersonator,
+    realmOwner:isOwner(key),subscriptionTab:subscriptionTab(key),mustChangePassword:false,impersonating:true,actor:session.impersonator,
     expiresIn,...idleStatus(session)};
 }
 // Create the impersonation session and the one-time handoff code the new tab
@@ -516,7 +517,7 @@ app.post('/api/auth/logout',(req,res)=>{
 app.get('/api/auth/me',protectedRoute,(req,res)=>{
   const expiresIn=req.auth.exp-Math.floor(Date.now()/1000);
   if(req.impersonator)return res.json(impIdentity(req.auth.sub,sessions.get(req.auth.sub),expiresIn));
-  res.json({username:req.auth.sub,name:sessions.get(req.auth.sub)?.name||req.auth.sub,role:roleOf(req.auth.sub),realm:realmOf(req.auth.sub),realmOwner:isOwner(req.auth.sub) && req.auth.sub!==USERNAME,mustChangePassword:!!sessions.get(req.auth.sub)?.mustChangePassword,expiresIn,...idleStatus(sessions.get(req.auth.sub)),...subscriptionFields(sessions.get(req.auth.sub))});
+  res.json({username:req.auth.sub,name:sessions.get(req.auth.sub)?.name||req.auth.sub,role:roleOf(req.auth.sub),realm:realmOf(req.auth.sub),realmOwner:isOwner(req.auth.sub) && req.auth.sub!==USERNAME,subscriptionTab:subscriptionTab(req.auth.sub),mustChangePassword:!!sessions.get(req.auth.sub)?.mustChangePassword,expiresIn,...idleStatus(sessions.get(req.auth.sub)),...subscriptionFields(sessions.get(req.auth.sub))});
 });
 // The new impersonation tab exchanges its one-time code for a bearer access
 // token. No cookies are set: the token is returned in the body for the tab to
@@ -824,17 +825,43 @@ app.post('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
   }
   const allot=isAdmin && !outsider && sessions!==undefined;
   if(allot && !validAdminNumbers(req.auth.sub,sessions))return res.status(400).json({error:'Choose WhatsApp numbers you hold for this admin.'});
+  // An Outsider's realm may have only so many people (subscriptions.js usersCheckIn),
+  // checked in the transaction that adds the account.
+  const realm=outsider?null:realmOf(req.auth.sub),limited=!outsider && realm!==HOME;
   try{
-    const account=await accounts.add({username,password,name:name.trim(),phoneNumber,isAdmin,banLogin,realm:outsider?'own':realmOf(req.auth.sub)},
-      outsider?async(s,created)=>{for(const name of realmNumbers)await realms.allotIn(s,name,created.id);await subscriptions.startIn(s,created.id,req.impersonator||req.username);}:allot?(s,created)=>realms.authorizeIn(s,created.id,sessions):undefined);
+    const account=await accounts.add({username,password,name:name.trim(),phoneNumber,isAdmin,banLogin,realm:outsider?'own':realm},
+      outsider?async(s,created)=>{for(const name of realmNumbers)await realms.allotIn(s,name,created.id);await subscriptions.startIn(s,created.id,req.impersonator||req.username);}
+      :async(s,created)=>{if(limited)await subscriptions.usersCheckIn(s,realm);if(allot)await realms.authorizeIn(s,created.id,sessions);});
     if(outsider || allot){await realms.refresh();campaignStoreDb.touch();}
     if(outsider)await loadRealmEnds().catch(()=>{});
     if(!account)return res.status(409).json({error:'Username already in use'});
     res.status(201).json({...userProfile(account),role:account.isAdmin?'admin':'user'});
   }catch(err){
     if(outsider || allot)await realms.refresh().catch(()=>{});
+    if(err?.code==='user_limit')return res.status(409).json(await userLimitAnswer(req,realm,err));
     res.status(err?.status||503).json({error:err?.status?err.message:'Could not update the account database.'});
   }
+});
+// The realm is full. Its owner is told to contact the provider, and the request reaches
+// the Super Admin's bell; a Manager is told to contact their admin (the owner); the
+// Super Admin looking in (impersonation) is told where to raise it.
+async function userLimitAnswer(req,realm,err){
+  const base={code:'user_limit',limit:err.limit,used:err.used};
+  if(req.impersonator)return {...base,error:'This realm has reached its limit of '+err.limit+' users. Raise it on the Subscriptions tab.'};
+  if(isOwner(req.auth.sub)){
+    const requested=await subscriptions.requestUsers(realm).then(()=>true,()=>false);
+    return {...base,owner:true,requested,error:'Your account has reached its limit of '+err.limit+' users, you included. Contact your Whatix provider to add more users.'+
+      (requested?' Your request has been sent to them.':'')};
+  }
+  return {...base,owner:false,error:'Your account has reached its limit of '+err.limit+' users. Contact your admin to add more users.'};
+}
+// How many people this admin's realm has and may have: {limit, used}, or {limit:null}
+// (no limit: the Super Admin's own organisation, a realm of our own). For Register user.
+app.get('/api/admin/user-limit',protectedRoute,adminAccess,async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  const realm=realmOf(req.auth.sub);
+  try{res.json(realm===HOME?{limit:null}:(await subscriptions.usage(realm))??{limit:null});}
+  catch{res.status(503).json({error:'The user limit could not be loaded.'});}
 });
 // The WhatsApp numbers the Super Admin can allot, and who holds each one now.
 app.get('/api/admin/outsider-numbers',protectedRoute,superUserOnly,async(_req,res)=>{
@@ -976,6 +1003,12 @@ function subscriptionNotice(session,now=Date.now()){
   if(!Number.isFinite(left) || left<=0 || left>NOTICE_DAYS*86400000)return null;
   return {plan:realmPlans.get(session.realm)==='monthly'?'monthly':'demo',endsAt:new Date(ends).toISOString(),daysLeft:Math.ceil(left/86400000)};
 }
+// The owner of an Outsider's realm (its main account) sees the realm's own subscription
+// (GET /api/my-subscription): not its Sub-Admins or users, and not for a realm marked as
+// our own (outside the subscription). From memory, like the notice.
+function subscriptionTab(username){
+  return isOwner(username) && username!==USERNAME && realmEnds.has(realmOf(username));
+}
 function subscriptionFields(session){
   if(!session)return {};
   return {subscription:subscriptionNotice(session),signedInAt:session.signedInAt??session.startedAt??null};
@@ -991,6 +1024,21 @@ function endLapsedRealms(now=Date.now()){
 }
 await loadRealmEnds();
 setInterval(()=>endLapsedRealms(),60000).unref?.();
+// The realm owner's subscription, read-only: plan, dates, days left, and the history of
+// renewals and extensions. What the Super Admin typed as a note, who made each change,
+// and the "our own" tag being set or taken off (the provider's own bookkeeping) stay
+// with the Super Admin.
+app.get('/api/my-subscription',protectedRoute,async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  if(!isOwner(req.auth.sub) || req.auth.sub===USERNAME)return res.status(403).json({error:'Only the owner of the account sees its subscription.'});
+  try{
+    const realm=realmOf(req.auth.sub),row=await subscriptions.get(realm);
+    if(!row || row.own)return res.json({subscription:null});
+    const history=(await subscriptions.history(realm,50)).filter(event=>!['own_set','own_cleared'].includes(event.kind))
+      .map(({id,kind,months,days,amount,endsAt,createdAt,users})=>({id,kind,months,days,amount,endsAt,createdAt,users}));
+    res.json({subscription:{...subscriptionState(row),history,users:await subscriptions.usage(realm)},noticeDays:NOTICE_DAYS});
+  }catch{res.status(503).json({error:'Your subscription could not be loaded.'});}
+});
 app.use('/api/admin/subscriptions',protectedRoute,superUserOnly,subscriptionRoutes({store:subscriptions,
   actor:req=>req.impersonator||req.username,
   async outsiders(){
@@ -1281,6 +1329,8 @@ numberState=await numberRetirement({store:records(db,'number-state'),campaigns:c
     await (await routers.get(name)?.catch(()=>null))?.forget();
     const spaces=sessionNamespaces(name);
     await db.use(s=>s.run('DELETE FROM app_records WHERE namespace IN ('+spaces.map(()=>'?').join(',')+')',spaces));
+    // Each person's unread state of the number (chat-reads.js), also when its router never opened.
+    await db.use(s=>s.run('DELETE FROM chat_reads WHERE session=?',[name]));
     await crm.forgetNumber(name);
   }});
 // Every WhatsApp number's health, for the Super Admin's warning banner
@@ -1671,6 +1721,25 @@ async function createInboxRouter(SESSION){
   app.delete('/api/quick-replies/:id',adminAccess,async(req,res)=>{
     try{await quick.remove(req.params.id);res.sendStatus(204);}catch(error){quickFailed(res,error,'deleted');}
   });
+  // Each person's own unread counts in this number (chat-reads.js): one person opening a
+  // chat clears it for them only. A regular user's are limited to their customers, by the
+  // number gate (reads and marks) and again here (the counts).
+  const reads=chatReads({db:storeDb,session:SESSION,enabled:STORE_MESSAGES,account:()=>access.identity({maxAgeMs:60000}).catch(()=>null)});
+  const ownReads=(req,chats)=>req.campaign?Object.fromEntries(Object.entries(chats).filter(([key])=>req.campaign.numbers.has(key))):chats;
+  app.get('/api/chat-reads',async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    try{const answer=await reads.unread(req.userId);res.json({...answer,chats:ownReads(req,answer.chats)});}
+    catch{res.status(503).json({error:'Unread counts could not be loaded.'});}
+  });
+  // Body {chatId, upTo?}: read up to upTo (ms). {chatId}: marked unread again. The Super
+  // Admin viewing someone's account (impersonation) changes nothing of theirs.
+  for(const [path,change] of [['/api/chat-reads/read',(req)=>reads.read(req.userId,req.body?.chatId,Number(req.body?.upTo))],
+    ['/api/chat-reads/unread',(req)=>reads.markUnread(req.userId,req.body?.chatId)]])
+    app.post(path,async(req,res)=>{
+      if(req.impersonator)return res.sendStatus(204);
+      try{await change(req);res.sendStatus(204);}
+      catch(error){res.status(error.status||503).json({error:error.status?error.message:'The chat could not be updated.'});}
+    });
   // Forward one message of this number to another chat of this number, as WhatsApp's
   // own Forward does (the copy is marked "Forwarded"). Body {session, chatId, messageId}:
   // one destination per request, paced with the other sends. The message ID names the
@@ -2215,7 +2284,7 @@ async function createInboxRouter(SESSION){
     });
   });
   // The number left this session (number-retirement.js): drop what is held for it in memory.
-  app.forget=async()=>{await broadcasts.clear();await store.erase().catch(()=>console.error('Stored messages of a removed number could not be erased'));chats.reset();recipientsSeen.reset();photos.reset();board.reset();phones.invalidate(SESSION);identityAnswer=null;};
+  app.forget=async()=>{await broadcasts.clear();await store.erase().catch(()=>console.error('Stored messages of a removed number could not be erased'));reads.forgetAll();chats.reset();recipientsSeen.reset();photos.reset();board.reset();phones.invalidate(SESSION);identityAnswer=null;};
   // The number was removed: its WAHA socket closes at once (it otherwise lingers after the last stream).
   app.shutdown=()=>{store.close().catch(()=>{});broadcasts.close();upstream.close();if(!primary)auto?.stop();};
   return app;
