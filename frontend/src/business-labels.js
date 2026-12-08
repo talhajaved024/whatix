@@ -1,7 +1,6 @@
 import {memberId,phoneId} from "./group-members.js";
 import { authorizedFetch } from "./auth.js";
 import { SESSION } from "./sender.js";
-import { resolveLid } from "./contacts-directory.js";
 
 // WAHA label color indices, in API order.
 export const labelPalette=['#ff9485','#64c4ff','#ffd429','#dfaef0','#99b6c1','#55ccb3','#ff9dff','#d3a91d','#6d7cce','#d7e752',
@@ -63,50 +62,26 @@ export async function businessLabels(signal) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// Linked IDs (@lid) resolved to phone numbers; a mapping never changes.
-const lidPhones = new Map();
-async function phoneForLid(lid, signal) {
-  if (lidPhones.has(lid)) return lidPhones.get(lid);
-  const phone = await resolveLid(lid.split("@")[0], signal);
-  if (phone) lidPhones.set(lid, phone);
-  return phone;
-}
-
-// Everyone carrying a label, as phone digits where known (else the @lid ID).
-// A customer can be in a label both by phone and by linked ID; resolving the
-// linked IDs makes them one recipient, so a bulk send reaches them once and
-// matches the phone-keyed chat list.
+// Everyone carrying a label: phone digits where known, else the "<digits>@lid" ID.
+// A customer in a label by both phone and linked ID is one recipient, so a bulk send
+// reaches them once and matches the phone-keyed chat list.
 export async function labelRecipients(id, signal) {
   return (await labelAudience(id, signal)).members;
 }
 
-// The label's members as above, plus `total`: how many direct chats carry the
-// label. For a regular user the server lists only their own customers and
-// reports the total as a count, so an empty label can be explained.
+// The label's members as above, plus `total`: how many direct chats carry it. From the
+// server's shared copy of the number's labels, already resolved (backend
+// /api/label-chats/:id?all=1, label-board.js), in one request: before, this read the
+// label from WhatsApp and looked up every linked ID from the browser, a minute or more
+// for a large label. A regular user gets only their own customers and the label's whole
+// count, so an empty label can be explained. The composer and its check just before a
+// bulk send both read this, so they always agree.
 export async function labelAudience(id, signal) {
-  const {rows: chats, headers} = await read("/" + encodeURIComponent(id) + "/chats", signal, true);
-  const members = await labelMembers(chats, signal);
-  const header = headers.get("X-Label-Chats"), counted = header === null ? NaN : Number(header);
-  return {members, total: Number.isSafeInteger(counted) && counted >= 0 ? counted : null};
-}
-
-async function labelMembers(chats, signal) {
-  const members = new Set(), lids = [];
-  for (const chat of chats) {
-    const value = typeof chat === "string" ? chat : chat?.id ?? chat?.jid ?? chat?.JID;
-    const jid = typeof value === "string" ? value : value?._serialized ??
-      (value?.user && value.server ? value.user + "@" + value.server : "");
-    if (!jid) throw new Error("WAHA returned a chat without a recognizable ID.");
-    if (/^\d+@lid$/.test(jid)) lids.push(jid);
-    else if (/^\d+@(?:c\.us|s\.whatsapp\.net)$/.test(jid)) members.add(jid.replace(/@(?:c\.us|s\.whatsapp\.net)$/, ""));
-  }
-  // A few lookups at a time keeps WAHA responsive for large labels.
-  for (let i = 0; i < lids.length; i += 6) {
-    const batch = lids.slice(i, i + 6);
-    const phones = await Promise.all(batch.map(lid => phoneForLid(lid, signal)));
-    batch.forEach((lid, index) => members.add(phones[index] || lid));
-  }
-  return [...members].sort();
+  const response = await authorizedFetch("/api/label-chats/" + encodeURIComponent(id) + "?all=1", {cache: "no-store", signal});
+  const body = await response.json().catch(() => null);
+  if (!response.ok || !Array.isArray(body?.members))
+    throw new Error(typeof body?.error === "string" ? body.error : "The campaign’s members could not be loaded (HTTP " + response.status + ").");
+  return {members: body.members.filter(member => typeof member === "string"), total: Number.isSafeInteger(body.total) ? body.total : null};
 }
 
 export const labelContactKey=id=>phoneId(id) || memberId(id);

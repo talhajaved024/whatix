@@ -246,7 +246,9 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
   function startBuild(account){
     if(building && building.account===account)return building;
     const startedGen=gen,startedVersion=version,startedEpoch=epoch,wasWatching=watching,at=now();
-    const current={account,rows:[],waiters:[],done:false,dropped:false,failed:null};
+    // index: the rows read so far by ID. WAHA answers newest first, so while the list is
+    // being built it already knows the most recent chats (lastActiveChat, rowsOf).
+    const current={account,rows:[],index:new Map(),waiters:[],done:false,dropped:false,failed:null};
     current.promise=(async()=>{
       // WAHA's order shifts while it is read (a chat with a new message moves
       // up), so a chat can come twice: it is kept once.
@@ -261,7 +263,9 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
           const id=idOf(chat);
           if(id && seen.has(id))continue;
           seen.add(id);
-          current.rows.push(slimChat(chat));
+          const row=slimChat(chat);
+          current.rows.push(row);
+          if(id)current.index.set(id,row);
         }
         offset+=read.length;
         if(read.length<size)break;
@@ -475,7 +479,9 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
   // When a chat was last active (seconds), from the list in memory; null when the
   // list is not built or does not hold the chat. Never a WAHA request.
   const timeOf=row=>row?(Number(row._chat?.t) || Number(row.lastMessage?.timestamp) || null):null;
-  const lastActiveChat=chatId=>timeOf(list?.index.get(chatId));
+  // Before the first list is complete: from the rows its build has read so far (the newest chats).
+  const rowOf=chatId=>list?list.index.get(chatId):building?.index.get(chatId);
+  const lastActiveChat=chatId=>timeOf(rowOf(chatId));
   // A customer: the newest of their phone chat and the linked-ID chats known to be them.
   function lastActive(phone){
     let newest=null;
@@ -484,5 +490,21 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
   }
   // Whether the list of this phone is in memory (lastActive can answer); never starts a read.
   const has=account=>!!list && list.account===account;
-  return {get,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor,lastActive,lastActiveChat,has,version:()=>version};
+  // The rows of these chats, as a page answers them ({chats, recent, phones}), from the list
+  // in memory (never a WAHA request): the Chat tab's campaign filter (server.js
+  // /api/label-chats). A chat the list does not hold or does not show is left out.
+  function rowsOf(ids,account){
+    const chats=[],recent={};
+    const reading=!list && building?.account===account;
+    if(has(account) || reading)for(const id of ids){
+      const chat=rowOf(id);
+      if(!chat)continue;
+      const notice=isSystemRow(chat.lastMessage)?noticeFor(chat):null;
+      if(!shown(chat,notice))continue;
+      chats.push(chat);
+      if(notice)recent[idOf(chat)]=notice;
+    }
+    return {chats,recent,phones:phonesOf(chats)};
+  }
+  return {get,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor,lastActive,lastActiveChat,has,rowsOf,version:()=>version};
 }

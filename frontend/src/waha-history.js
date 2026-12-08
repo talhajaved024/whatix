@@ -170,6 +170,35 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones, ra
       return next;
     });
   }
+  // Rows of the chat list, as the server answers a page ({chats, recent, phones}), into
+  // the list: names, last activity and each chat's newest real message. A chat whose
+  // newest rows are only system notices is left out. Used by the list's own pages and by
+  // the campaign filter's pages (label-chats.js). Returns how many were taken in.
+  const phonesSeen = useRef(onPhones);
+  phonesSeen.current = onPhones;
+  const take = useCallback(({chats,recent,phones}) => {
+    if (!Array.isArray(chats)) throw new Error("WAHA returned an invalid chat list.");
+    if (phones) phonesSeen.current?.(phones);
+    const listed = [], found = [];
+    for (const c of chats) {
+      if (!direct.test(c.id) && !isGroupChat(c.id)) continue;
+      const rows = isSystemRow(c.lastMessage) ? recent?.[c.id] : null;
+      if (Array.isArray(rows)) {
+        const times = pageTimestamps(rows);
+        const real = rows.map((msg,index)=>historicalMessage(c.id,msg,times[index])).filter(Boolean);
+        if (!real.length) continue;
+        found.push(...real);
+      }
+      listed.push(c);
+    }
+    setDirectory(previous => new Map([...previous,...listed.map(c=>[c.id,c.name || c._chat?.name || c.id])]));
+    // The newer of the two: a list answered from the server's recent copy never
+    // moves back a chat that a live message has just moved up.
+    setActivity(previous => new Map([...previous,...listed.map(c=>[c.id,Math.max(previous.get(c.id) || 0,(Number(c._chat?.t) || Number(c.lastMessage?.timestamp) || 0)*1000)])]));
+    // The chat's own time (_chat.t) stands in if its last message has none.
+    append([...listed.map(c=>historicalMessage(c.id,c.lastMessage,Number(c._chat?.t)*1000)),...found]);
+    return listed.length;
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     setOverviewError("");
@@ -198,24 +227,10 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones, ra
         const detail = await response.json().catch(() => null);
         throw new Error("Chat list returned HTTP " + response.status + "." + (typeof detail?.error === "string" ? " " + detail.error.slice(0,240) : ""));
       }
-      const {chats,recent,phones,next} = await response.json();
+      const answer = await response.json();
       current();
-      if (!Array.isArray(chats)) throw new Error("WAHA returned an invalid chat list.");
-      if (phones) onPhones?.(phones);
-      const listed = [], found = [];
-      for (const c of chats) {
-        if (!direct.test(c.id) && !isGroupChat(c.id)) continue;
-        const rows = isSystemRow(c.lastMessage) ? recent?.[c.id] : null;
-        if (Array.isArray(rows)) {
-          const times = pageTimestamps(rows);
-          const real = rows.map((msg,index)=>historicalMessage(c.id,msg,times[index])).filter(Boolean);
-          if (!real.length) continue;
-          found.push(...real);
-        }
-        listed.push(c);
-      }
-      show(listed);
-      append(found);
+      take(answer);
+      const {next} = answer;
       return Number.isInteger(next) && next > offset ? next : null;
     }
     async function loadAll() {
@@ -299,7 +314,7 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones, ra
     }).catch(err=>{if (!controller.signal.aborted) setMessageError(err.message);});
     return () => controller.abort();
   },[chatId,request,retry,filter]);
-  return {messages,directory,activity,loading,error:overviewError || messageError,retry:()=>setRetry(n=>n+1),
+  return {messages,directory,activity,loading,take,error:overviewError || messageError,retry:()=>setRetry(n=>n+1),
     more:!loading && cursor !== null ? () => loadMore() : null,loadingMore,moreError,refresh,
     older:more?.chatId === chatId && more.filter === filter ? ()=>setRequest(more) : null};
 }

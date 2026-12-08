@@ -2100,6 +2100,20 @@ async function createInboxRouter(SESSION){
     knownPhone:lid=>chats.phoneOfLid(lid) || store.peekLid(lid),
     onLearn:(lid,phone)=>{store.learnLid(lid,phone).catch(()=>{});},
     lidPhone:lid=>lidPhoneOf(lid+'@lid')});
+  // A customer's chats on this number: their phone chat and every linked-ID chat known to
+  // be them, whether the chat list or the board's lookups learnt it. Their last activity
+  // is the newest of these, and their newest chat the one shown for them. Memory only.
+  const customerChats=phone=>[...new Set([...chats.idsFor(String(phone)),...board.idsOf(phone)])];
+  const lastActiveOf=phone=>{
+    let newest=null;
+    for(const id of customerChats(phone)){const at=chats.lastActiveChat(id);if(at && (!newest || at>newest))newest=at;}
+    return newest;
+  };
+  const newestChatOf=phone=>{
+    let best=null,when=-Infinity;
+    for(const id of customerChats(phone)){const at=chats.lastActiveChat(id)??-1;if(at>when){best=id;when=at;}}
+    return best;
+  };
   app.get('/api/label-board',async(req,res)=>{
     res.set('Cache-Control','no-store');
     try{
@@ -2124,9 +2138,56 @@ async function createInboxRouter(SESSION){
       // (a regular user's own; for an admin, everyone's), so a client with no label has it too.
       const clients=req.campaign?[...req.campaign.numbers]
         :(await campaignStoreDb.contacts(SESSION,account).catch(()=>[])).map(row=>String(row.phoneNumber));
-      const view=boardView(copy,req.campaign,{clients,version:chats.version(),seen:{phone:phone=>chats.lastActive(phone),chat:id=>chats.lastActiveChat(id)}});
+      const view=boardView(copy,req.campaign,{clients,version:chats.version(),seen:{phone:lastActiveOf,chat:id=>chats.lastActiveChat(id)}});
       res.json(chats.has(account)?view:{...view,stamp:view.stamp+'|pending',activityPending:true});
     }catch{res.status(502).json({error:'The WhatsApp labels could not be loaded.'});}
+  });
+  // The Chat tab's campaign filter (8 December 2026): one label's chats, newest activity
+  // first, a page at a time, from the CRM board's shared copy (members already resolved,
+  // label-board.js) and the shared chat list (rows and times): WhatsApp is not asked.
+  // Before, the browser read the label's whole chat list from WhatsApp and looked up each
+  // linked ID itself, a minute or more for a large label, before showing anything.
+  // - ?offset=&limit= (1-50, default 20): {members, chats, recent, phones, total, next,
+  //   activityPending}. members: this page's customer keys (phone digits, or "<lid>@lid"
+  //   when not resolved); chats: their chat-list rows (a member without one is listed
+  //   without a preview). next: where the next page starts, or null.
+  // - ?all=1: {members, total}: every member key, for the campaign composer and its
+  //   check just before a bulk send (one source for both).
+  // A regular user (req.campaign) gets only labels they may use and only their own customers.
+  app.get('/api/label-chats/:label',async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    const id=req.params.label,all=req.query.all==='1';
+    const limit=Number(req.query.limit??20),offset=Number(req.query.offset??0);
+    if(!/^[A-Za-z0-9_-]{1,100}$/.test(id) || (!all && !(Number.isInteger(limit) && limit>=1 && limit<=50 && Number.isInteger(offset) && offset>=0 && offset<=100000)))
+      return res.status(400).json({error:'Expected a campaign, limit 1 to 50 and offset 0 or more.'});
+    try{
+      const account=await access.identity({maxAgeMs:AVAILABILITY_MAX_AGE_MS});
+      if(!account)return res.status(409).json({error:'This WhatsApp number is not connected.'});
+      const copy=await board.get(account);
+      // The order needs each chat's last activity: as for the board, the chat list is
+      // started if it is not in memory and waited for 600 ms at most (activityPending).
+      if(!all && !chats.has(account))await Promise.race([chats.get({stale:true,account}).catch(()=>null),new Promise(done=>setTimeout(done,600).unref?.())]);
+      if(await access.identity()!==account){
+        board.reset();
+        return res.status(409).json({error:'This WhatsApp number changed. Try again.'});
+      }
+      const label=boardView(copy,req.campaign).labels.find(item=>item.id===id);
+      if(!label)return res.status(404).json({error:'This campaign is no longer available.'});
+      if(label.failed)return res.status(502).json({error:'The campaign’s chats could not be read from WhatsApp just now. Try again.'});
+      const keyOf=member=>member.phone||member.lid+'@lid';
+      if(all)return res.json({members:label.members.map(keyOf).sort(),total:label.total});
+      const chatOf=member=>member.phone?newestChatOf(member.phone):member.lid+'@lid';
+      const timed=label.members.map(member=>({member,at:(member.phone?lastActiveOf(member.phone):chats.lastActiveChat(member.lid+'@lid'))||0}));
+      // Newest first; with no time known (yet), customers with a known phone before linked IDs.
+      timed.sort((a,b)=>b.at-a.at || (!a.member.phone-!b.member.phone) || keyOf(a.member).localeCompare(keyOf(b.member)));
+      const page=timed.slice(offset,offset+limit).map(item=>item.member);
+      const ids=page.map(chatOf);
+      const rows=chats.rowsOf(ids.filter(Boolean),account);
+      // Which phone each linked-ID chat listed here is (the browser files the row under it).
+      page.forEach((member,index)=>{const lid=/^(\d+)@lid$/.exec(ids[index]??'')?.[1];if(lid && member.phone)rows.phones[lid]=member.phone;});
+      res.json({members:page.map(keyOf),...rows,total:label.total,count:timed.length,next:offset+limit<timed.length?offset+limit:null,
+        ...(chats.has(account)?{}:{activityPending:true})});
+    }catch{res.status(502).json({error:'The campaign’s chats could not be loaded.'});}
   });
   app.get('/api/contacts/name',async(req,res)=>{
     const {contactId}=req.query;

@@ -37,6 +37,7 @@ import { SESSION, markAttended, sendFile, sendImage, sendSeen, sendText, sendVid
 import { isGroupChat, conversationKey, groupConversations, stanzaOf } from "./conversations.js";
 import { mergeHistory, useWahaHistory } from "./waha-history.js";
 import { businessLabels, labelAudience, labelColor, labelRecipients } from "./business-labels.js";
+import { useLabelChats } from "./label-chats.js";
 import Dropdown from "./components/Dropdown.jsx";
 import AssignedList from "./components/AssignedList.jsx";
 import WaitingAlerts, {noticeSubject} from "./components/WaitingAlerts.jsx";
@@ -435,10 +436,12 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       const list = await businessLabels(signal);
       if (signal.aborted) return;
       setLabels(list);
-      if (!filterLabel) return;
-      if (!list.some(label => label.id === filterLabel)) throw new Error("This campaign is no longer available.");
-      const {members,total} = await labelAudience(filterLabel,signal);
-      if (!signal.aborted) setAudience({labelId:filterLabel,members,total});
+      // The list under a campaign filter pages itself (label-chats.js); every member is
+      // read only for the campaign composer, from the server's resolved copy.
+      if (!labelId) return;
+      if (!list.some(label => label.id === labelId)) throw new Error("This campaign is no longer available.");
+      const {members,total} = await labelAudience(labelId,signal);
+      if (!signal.aborted) setAudience({labelId,members,total});
     }
     let loading=false;
     async function refresh(){
@@ -451,7 +454,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     refresh();
     const timer=setInterval(()=>{if(document.visibilityState==="visible")refresh();},60000);
     return () => {clearInterval(timer);controller.abort();};
-  }, [filterLabel,revision]);
+  }, [labelId,revision]);
   const [contacts,setContacts] = useState(new Map());
   const [viewed,setViewed] = useState(new Set());
   const seen = useRef(new Map());
@@ -645,16 +648,26 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const [bulkWarning,setBulkWarning] = useState(null);
   const bulkApproved = useRef("");
   const composer = useRef(null);
-  const filterLoaded = !!filterLabel && audience?.labelId === filterLabel;
+  // The campaign composer's recipients (view "label:<id>"): every member, from the server (labelAudience).
+  const audienceLoaded = !!labelId && audience?.labelId === labelId;
   // Regular users only see chats whose every member is one of their assigned numbers (null until loaded).
   const [assignedNumbers,setAssignedNumbers] = useState(null);
   const restricted = role === "user";
   const visibleToUser = id => !restricted || (!!assignedNumbers && id.split(",").every(member => assignedNumbers.has(member)));
-  const labelMembers = new Set(filterLoaded ? conversationKey(audience.members,contacts).split(",").filter(Boolean) : []);
+  const selectedId = view && !labelId && !view.includes(",") ? (view.includes("@") ? view : view+"@c.us") : "";
+  // The dates shown in the open chat (date-range.js): this month until changed.
+  const dateRange = useDateRange();
+  const remote = useWahaHistory(selectedId,contacts,!restricted,rememberLidPhones,dateRange);
+  refreshChats.current = remote.refresh;
+  // The chat list under a campaign filter: the label's chats a page at a time, newest
+  // first (label-chats.js), their rows taken into the list like its own pages.
+  const labelList = useLabelChats(filterLabel, remote.take, revision);
+  const filterLoaded = !!filterLabel && labelList.loaded;
+  const labelMembers = new Set(filterLoaded ? conversationKey(labelList.members,contacts).split(",").filter(Boolean) : []);
   // A regular user's label lists only their own customers; the server says how
   // many chats carry the label in all, so an empty or short list is explained.
-  const labelShown = filterLoaded ? labelMembers.size : 0;
-  const labelTotal = filterLoaded ? audience.total : null;
+  const labelShown = filterLoaded ? (labelList.count ?? labelMembers.size) : 0;
+  const labelTotal = filterLoaded ? labelList.total : audienceLoaded ? audience.total : null;
   const chatsWord = n => n + (n === 1 ? " chat" : " chats");
   const labelReach = restricted && labelTotal != null && labelShown < labelTotal
     ? (labelShown ? labelShown + " of " + chatsWord(labelTotal) + " in this campaign are assigned to you"
@@ -663,11 +676,6 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const emptyLabelReason = restricted && labelTotal
     ? chatsWord(labelTotal) + (labelTotal === 1 ? " has" : " have") + " this campaign, but none are assigned to you. An admin can assign them on the Assign Contacts tab."
     : "No individual chats are in this campaign yet. Add contacts to it with Manage campaigns.";
-  const selectedId = view && !labelId && !view.includes(",") ? (view.includes("@") ? view : view+"@c.us") : "";
-  // The dates shown in the open chat (date-range.js): this month until changed.
-  const dateRange = useDateRange();
-  const remote = useWahaHistory(selectedId,contacts,!restricted,rememberLidPhones,dateRange);
-  refreshChats.current = remote.refresh;
   const chatTimes=useMemo(()=>chatDeletionTimes(historyChanges,contacts),[historyChanges,contacts]);
   useEffect(()=>{
     if(!loaded || !historyChanges || (!chatTimes.size && !Object.keys(historyChanges.labels).length))return;
@@ -806,6 +814,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     await labelBoard.change(/^\d+$/.test(id) ? {phone:id} : {lid:id.split("@")[0]},add,remove);
     // The names' label colours are read again; the list filtered to a campaign follows at once.
     refreshLabels(value => value + 1);
+    if (add.includes(filterLabel) || remove.includes(filterLabel)) labelList.adjust(id, add.includes(filterLabel));
     setAudience(previous => {
       if (!previous || !Array.isArray(previous.members) || (!add.includes(previous.labelId) && !remove.includes(previous.labelId))) return previous;
       const had = previous.members.includes(id), has = add.includes(previous.labelId);
@@ -819,12 +828,13 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const [rowLimit,setRowLimit] = useState(ROW_WINDOW);
   useEffect(() => setRowLimit(ROW_WINDOW), [filterLabel]);
   const moreRows = chatRows.length > rowLimit;
-  // Next page of chats from the server: only for the whole list (a campaign's
-  // members are all listed already).
-  const morePages = !filterLabel && (remote.more || remote.loadingMore || remote.moreError);
+  // Next page of chats from the server: the whole list's, or under a campaign
+  // filter the campaign's (label-chats.js), 20 at a time either way.
+  const pager = filterLabel ? {more:labelList.more,loadingMore:labelList.loadingMore,moreError:labelList.moreError} : remote;
+  const morePages = !!(pager.more || pager.loadingMore || pager.moreError);
   function showMoreChats() {
     if (moreRows) setRowLimit(limit => limit + ROW_STEP);
-    else if (!filterLabel) remote.more?.();
+    else pager.more?.();
   }
   const labelChats=useMemo(()=>Array.from(threads.keys())
     .filter(id=>/^\d+(?:@(lid|c\.us|s\.whatsapp\.net))?$/.test(id))
@@ -1283,7 +1293,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
           {labelError ? <small className="error" role="alert">{labelError}</small>
             : !labels ? <small role="status">Loading campaigns…</small>
             : !labels.length ? <small role="status">Create a campaign (a WhatsApp Business label), add your chats to it, then refresh here.</small>
-            : filterLabel && <small role="status">{!filterLoaded ? "Loading recipients…" : labelReach}</small>}
+            : filterLabel && (labelList.error ? <small className="error" role="alert">{labelList.error}</small>
+              : <small role="status">{!filterLoaded ? "Loading chats…" : labelReach}</small>)}
         </div>
         {restricted && <AssignedList onOpen={openChat} onLoaded={setAssignedNumbers} current={key} disabled={sending} fresh={newCustomers}/>}
         <nav className="chat-list" aria-label="Saved conversations">
@@ -1323,8 +1334,9 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             </div>;
           })}
           {remote.loading && !remote.directory.size && <ListLoader rows={threads.size ? 3 : 7} label="Loading chats…"/>}
+          {filterLabel && !filterLoaded && !labelList.error && <ListLoader rows={5} label="Loading the campaign’s chats…"/>}
           {!remote.loading && (moreRows || morePages) && <MoreChats onMore={showMoreChats}
-            busy={!moreRows && remote.loadingMore} error={moreRows ? "" : remote.moreError} progress={Math.min(rowLimit,chatRows.length)}/>}
+            busy={!moreRows && pager.loadingMore} error={moreRows ? "" : pager.moreError} progress={Math.min(rowLimit,chatRows.length)}/>}
         </nav>{remote.error &&<div className="error" role="status">{remote.error}<button type="button" onClick={remote.retry}>Retry history sync</button></div>}{storageError && <small className="error" role="alert">{storageError}</small>}
       </aside>
       <section className={"window"+(dropping ? " is-dropping" : "")} aria-label="Selected conversation" {...dropTarget}>
@@ -1354,7 +1366,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
           {activeKey && (dateRange.from || dateRange.to) && <div className="range-note" role="note">
             <span>Showing messages of {rangeLabel(dateRange)}{outsideRange>0 ? " · "+outsideRange+" other"+(outsideRange===1?"":"s")+" hidden" : ""}</span>
             <button type="button" onClick={()=>setDateRange("","")}>Show all dates</button></div>}
-          {!visible.length && (labelId && filterLoaded && !campaignMembers.length
+          {!visible.length && (labelId && audienceLoaded && !campaignMembers.length
             ? <div className="empty"><Icon name="contacts" /><h2>No one to message in this campaign</h2><p>{emptyLabelReason}</p></div>
             : <div className="empty"><Icon name="chat" /><h2>Start a conversation</h2><p>{key ? "Type a message or attach a file." : "Select a chat or enter recipients to begin."}</p></div>)}
           {attachmentGroups(visible).map(({items})=>items.length===1 ? renderMessage(items[0]) :
