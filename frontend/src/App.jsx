@@ -30,6 +30,7 @@ import BulkWarning from "./components/BulkWarning.jsx";
 import { BULK_MAX, QUEUED_FROM, checkRecipients } from "./bulk.js";
 import AccountMenu from "./components/AccountMenu.jsx";
 import { PENDING_CHAT, takePendingChat } from "./inbox.js";
+import { OPEN_NUMBER } from "./phone-links.js";
 import { linkify } from "./linkify.jsx";
 import { SESSION, markAttended, sendFile, sendImage, sendSeen, sendText, sendVideo, sendVoice, uploadSizeError } from "./sender.js";
 
@@ -938,6 +939,21 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     const asked = () => { if (SESSION === opened) takePending.current(); };
     window.addEventListener(PENDING_CHAT,asked);
     return () => window.removeEventListener(PENDING_CHAT,asked);
+  }, []);
+  // A phone number pressed in a message (linkify.jsx, phone-links.js): its chat opens in
+  // this inbox, as from New chat. A regular user only opens customers assigned to them.
+  const openPressed = useRef(null);
+  openPressed.current = phone => {
+    if (!/^[1-9]\d{7,14}$/.test(phone)) return;
+    if (restricted && !visibleToUser(phone)) { setNotice("+" + phone + " is not one of your assigned customers."); return; }
+    onShowChat?.();
+    setLabelFilter("");
+    openChat(conversationKey([phone], contacts));
+  };
+  useEffect(() => {
+    const pressed = event => openPressed.current(String(event.detail?.phone ?? ""));
+    window.addEventListener(OPEN_NUMBER,pressed);
+    return () => window.removeEventListener(OPEN_NUMBER,pressed);
   }, []);
   const longest = numbers.reduce((a,b) => a.length >= b.length ? a : b, "");
   const file = attachment?.file;

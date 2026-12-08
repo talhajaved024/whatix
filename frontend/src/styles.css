@@ -1224,6 +1224,12 @@ main:not(.auth-screen),.admin-panel{view-transition-name:workspace}
 .msg-link:hover{color:#084578}
 .msg-link:focus-visible{outline:2px solid #167456;outline-offset:2px;border-radius:3px}
 .tc-msg.is-mine .msg-link,.tc-msg.is-mine .msg-link:hover{color:#fff}
+/* A phone number in a message: opens a chat with it (phone-links.js). Looks like a link, inline. */
+.msg-phone{display:inline;padding:0;margin:0;font:inherit;line-height:inherit;color:#0b5fa8;text-align:inherit;text-decoration:underline dotted;text-underline-offset:2px;
+  border:0;background:none;cursor:pointer;overflow-wrap:anywhere;white-space:normal}
+.msg-phone:hover{color:#084578;text-decoration-style:solid}
+.msg-phone:focus-visible{outline:2px solid #167456;outline-offset:2px;border-radius:3px}
+.tc-msg.is-mine .msg-phone,.tc-msg.is-mine .msg-phone:hover{color:#fff}
 /* A chat this person marked as unread (chat-reads.js): a dot, no number. */
 .unread-count.marked{min-width:14px;width:14px;height:14px;padding:0;top:-3px;right:-3px}
 /* Register user: how many people an Outsider's realm has and may have (Register.jsx). */

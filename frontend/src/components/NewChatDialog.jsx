@@ -2,8 +2,17 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { parsePhoneNumberFromString, validatePhoneNumberLength } from "libphonenumber-js/max";
 import { BULK_MAX } from "../bulk.js";
 
+// A number as typed: with its country code (+92 321 4567895, 923214567895, 0092...),
+// or a Pakistani number as people write it at home (0321 4567895), which becomes +92.
 function parseNumber(text) {
-  const digits = text.trim().replace(/[ ()-]/g, "").replace(/^\+/, "");
+  let digits = text.trim().replace(/[ ()-]/g, "");
+  if (/^00[1-9]/.test(digits)) digits = digits.slice(2);
+  else if (/^0[1-9]/.test(digits)) {
+    if (!/^0\d{6,12}$/.test(digits)) return null;
+    const phone = parsePhoneNumberFromString(digits, "PK");
+    return phone?.isValid() ? phone : null;
+  }
+  digits = digits.replace(/^\+/, "");
   if (!/^[1-9]\d{6,14}$/.test(digits)) return null;
   const phone = parsePhoneNumberFromString("+" + digits);
   return phone?.isValid() && phone.number === "+" + digits ? phone : null;
@@ -99,7 +108,7 @@ export default function NewChatDialog({onDone,onClose}) {
     event.preventDefault();
     const last = parseNumber(draft);
     if ((draft.trim() && !last) || (!numbers.length && !last)) {
-      setError("Enter a valid phone number with its country code.");
+      setError("Enter a valid phone number: with its country code, or a Pakistani number starting with 0.");
       input.current.focus();
       return;
     }
@@ -116,7 +125,7 @@ export default function NewChatDialog({onDone,onClose}) {
     <form onSubmit={submit}>
       <header><h2 id="new-chat-title">New chat</h2><button type="button" aria-label="Close new chat" onClick={dismiss}>×</button></header>
       <label htmlFor="new-chat-numbers">Phone numbers</label>
-      <p id="new-chat-hint">Include the country code. Keep typing to add another number, or separate numbers with a comma. Up to {BULK_MAX} numbers{numbers.length ? " (" + numbers.length + " added)" : ""}.</p>
+      <p id="new-chat-hint">Include the country code; a Pakistani number can also be written as 0321 4567895 (it becomes +92). Keep typing to add another number, or separate numbers with a comma. Up to {BULK_MAX} numbers{numbers.length ? " (" + numbers.length + " added)" : ""}.</p>
       <div className="number-field" onClick={()=>input.current.focus()}>
         {numbers.map((number,index)=><span className="number-entry" key={number}>
           <span className="number-tag">{number}<button type="button" aria-label={"Remove "+number}
@@ -125,7 +134,7 @@ export default function NewChatDialog({onDone,onClose}) {
         </span>)}
         <textarea id="new-chat-numbers" ref={input} inputMode="tel" rows="1" autoComplete="off"
           aria-describedby={"new-chat-hint"+(error?" new-chat-error":"")} aria-invalid={Boolean(error)}
-          placeholder={numbers.length?"Next number":"+92 332 4479729"} value={draft}
+          placeholder={numbers.length?"Next number":"0332 4479729 or +92 332 4479729"} value={draft}
           onChange={event=>change(event.target.value)} onKeyDown={event=>{
             if (event.key==="Enter") { event.preventDefault();event.currentTarget.form.requestSubmit(); }
             if (event.key==="Backspace" && !draft && numbers.length) {
