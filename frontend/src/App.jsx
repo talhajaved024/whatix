@@ -49,6 +49,7 @@ import { lazyComponent } from "./lazy.js";
 import {DateRangeChip} from "./components/DateRange.jsx";
 import ChatCrm from "./components/ChatCrm.jsx";
 import ChatLabelPicker from "./components/ChatLabelPicker.jsx";
+import ChatIdle from "./components/ChatIdle.jsx";
 import { useChatReads } from "./chat-reads.js";
 import { useQuickReplyMenu } from "./components/QuickReplies.jsx";
 import { rangeLabel, setDateRange, showsTime, useDateRange } from "./date-range.js";
@@ -293,6 +294,15 @@ function Delivery({item, acknowledgments, active}) {
 
 // Notices that make a customer "New" until their chat is opened (the server's rule).
 const aboutCustomer = item => item.type === "contact.assigned" || item.type === "requirement.assigned";
+// Is something on screen that this Escape press should close instead of the open chat?
+// An open menu or popover (its button says aria-expanded="true") or a dialog. Team-chat and
+// pop-up chat windows mark their headers expanded while open; those are not menus. Elements
+// in hidden tabs (no layout boxes) do not count.
+function escapeTaken() {
+  return [...document.querySelectorAll('[aria-expanded="true"]:not(.tc-head-main),dialog[open],[aria-modal="true"]')]
+    .some(element => element.getClientRects().length > 0);
+}
+
 export default function App({onLogout,nav,panel,role,username,fullName,onShowChat,teamChat,onSendingChange,account}) {
   const [calls, dispatchCall] = useIncomingCalls();
   // Clients who got a holding reply and are still waiting (newest first).
@@ -997,6 +1007,37 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     return () => { document.removeEventListener("pointerdown",outside); document.removeEventListener("keydown",escape); };
   }, [menu]);
 
+  // Escape closes the open chat and shows the neutral pane (ChatIdle), as in WhatsApp Web.
+  // One thing per press: an open menu, popover or dialog, the quick-reply list or a reply
+  // being written closes first (they handle Escape themselves). A key meant for a field
+  // outside the conversation (the chat search) or for team chat and the pop-up chats is
+  // left alone. The draft is kept (openChat), and focus goes back to the chat's row.
+  const closeOnEscape = useRef(null);
+  closeOnEscape.current = event => {
+    if (!view || panel || lock.current) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest("dialog,[role=dialog],.tc-dock,.tc-window")) return;
+    if (target?.closest("input,textarea,select,[contenteditable=true]") && !target.closest(".window")) return;
+    const row = document.querySelector('.chat-list .chat-row[aria-current="true"]');
+    const refocus = !target || target === document.body || target.closest(".window");
+    openChat("");
+    if (refocus && row) requestAnimationFrame(() => { if (row.isConnected) row.focus({preventScroll:true}); });
+  };
+  useEffect(() => {
+    // Read before any handler runs: once a menu has closed itself, the press must not
+    // also close the chat.
+    let taken = false;
+    const before = event => { taken = event.key === "Escape" && escapeTaken(); };
+    const after = event => {
+      if (event.key !== "Escape" || taken || event.defaultPrevented || event.isComposing || event.repeat
+        || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      closeOnEscape.current(event);
+    };
+    window.addEventListener("keydown",before,true);
+    window.addEventListener("keydown",after);
+    return () => { window.removeEventListener("keydown",before,true); window.removeEventListener("keydown",after); };
+  }, []);
+
   function discard(a) {
     if (a.file && !history.some(item => item.src === a.src)) {
       URL.revokeObjectURL(a.src);
@@ -1347,7 +1388,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         </nav>{remote.error &&<div className="error" role="status">{remote.error}<button type="button" onClick={remote.retry}>Retry history sync</button></div>}{storageError && <small className="error" role="alert">{storageError}</small>}
       </aside>
       <section className={"window"+(dropping ? " is-dropping" : "")} aria-label="Selected conversation" {...dropTarget}>
-        {dropping && <div className="drop-hint" aria-hidden="true"><Icon name="image" size={34}/><strong>Drop to attach</strong><span>Photos, videos and files are added to your message. Nothing is sent until you press Send.</span></div>}
+        {!view ? <ChatIdle error={error} onNewChat={hasAdminAccess && !sending ? () => setNewChatOpen(true) : null}/> : <>
+        {dropping &&<div className="drop-hint" aria-hidden="true"><Icon name="image" size={34}/><strong>Drop to attach</strong><span>Photos, videos and files are added to your message. Nothing is sent until you press Send.</span></div>}
         <header className="chat-head"><button type="button" className="chat-back" aria-label="Back to chats" disabled={sending} onClick={()=>openChat("")}><Icon name="back"/></button>{groupId ? <button type="button" className="group-icon" aria-label={"View members of " + title}
           aria-haspopup="dialog" onClick={() => {setDetailsFor(groupId);refreshGroup(n => n+1);}}>
           <ContactAvatar broadcast/></button> : <ContactAvatar broadcast={isBroadcast} contactId={photoIds.get(activeKey)??activeKey}/>}
@@ -1428,7 +1470,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             const src=URL.createObjectURL(recording);blobUrls.current.add(src);
             replaceAttachment({kind:"voice",file:recording,src,recordedDuration,convert:!/^audio\/ogg.*opus/i.test(recording.type)});
           }}/> : <button className="send" aria-label={attachment?.kind==="voice"?"Send voice note":"Send message"} disabled={!ready || sending}><Icon name="send"/></button>}</div>
-        </form>
+        </form></>}
         {/* Outside the composer's form: React passes a portal's events up to its parents, so
             the dialog's own submit would otherwise also send the draft. */}
         {quick.dialog}

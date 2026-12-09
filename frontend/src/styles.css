@@ -1307,3 +1307,24 @@ main:not(.auth-screen),.admin-panel{view-transition-name:workspace}
   .chat-head .chat-tools .chat-crm-pick.labels{order:3}
 }
 /* ===== end Chat header Labels picker ===== */
+
+/* ===== Neutral chat pane (ChatIdle.jsx, 9 December 2026): no chat open, e.g. after Escape ===== */
+.chat-idle{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;text-align:center;color:#42604d;
+  background-color:#e9ece1b8;background-image:radial-gradient(#b5c2af77 .8px,transparent 1px);background-size:14px 14px}
+.chat-idle-card{display:flex;flex-direction:column;align-items:center;gap:8px;max-width:360px;padding:30px 34px;border-radius:22px;background:#ffffff8c;border:1px solid #ffffffb3;box-shadow:0 10px 30px #183a3414}
+.chat-idle-logo{width:64px;height:64px;margin-bottom:4px}
+.chat-idle h2{margin:0;font-size:22px;color:#123e36;justify-content:center}
+.chat-idle p{margin:0;font-size:14px;line-height:1.5}
+.chat-idle-new{display:inline-flex;align-items:center;gap:7px;margin-top:8px;padding:8px 16px;border:0;border-radius:999px;font:inherit;font-weight:600;font-size:14px;color:#fff;background:var(--a-accent);cursor:pointer}
+.chat-idle-new:hover{background:var(--a-accent-2)}
+.chat-idle-new:focus-visible{outline:3px solid var(--a-ring);outline-offset:2px}
+.chat-idle .error{margin-top:6px}
+.chat-idle-tip{font-size:12.5px;color:#5d7569}
+.chat-idle-tip kbd{display:inline-block;min-width:26px;padding:1px 6px;margin-right:4px;font:inherit;font-size:11.5px;font-weight:600;border:1px solid #cedbcf;border-bottom-width:2px;border-radius:5px;background:#fff}
+@media(prefers-reduced-motion:no-preference){.chat-idle-card{animation:chat-idle-in .22s ease-out both}}
+@keyframes chat-idle-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+:root[data-perf=lite] .chat-idle-card{animation:none;background:#fff}
+@media(hover:none){.chat-idle-tip{display:none}}
+@media(max-height:520px){.chat-idle-card{padding:18px 22px}.chat-idle-logo{width:44px;height:44px}}
+@media(forced-colors:active){.chat-idle-card{border:1px solid CanvasText}}
+/* ===== end Neutral chat pane ===== */
