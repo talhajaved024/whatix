@@ -20,8 +20,9 @@ import { connectDatabase } from './sqlite.js';
 import { labelDeletionRoutes } from './label-deletion.js';
 import { personalChats } from './personal-chats.js';
 import { pinnedChats } from './pinned-chats.js';
-import { quickReplies } from './quick-replies.js';
+import { quickReplies, quickMediaStore, mediaBody } from './quick-replies.js';
 import { chatReads } from './chat-reads.js';
+import { primeManagers } from './prime-managers.js';
 import { callEvents, createCalls } from './calls.js';
 import { broadcastQueue, broadcastSender, BULK_MAX, dailyLimitFromEnv } from './broadcasts.js';
 import { recipientHistory, recipientKey } from './recipient-history.js';
@@ -106,7 +107,9 @@ const impLog=impersonationLog(db);
 const campaignStoreDb=campaignStore(db);
 // Assignment lookups are cached until customers are assigned or accounts change.
 const crm=crmStore(db,{assignmentVersion:()=>campaignStoreDb.version()+'|'+accounts.version()});
-const realms=await realmStore(db,{onMoved:()=>campaignStoreDb.touch()});
+const realms=await realmStore(db,{onMoved:()=>{campaignStoreDb.touch();primes.touch();}});
+// Each realm's prime manager (prime-managers.js): new customer chats go to them.
+const primes=primeManagers(db,{superUser:USERNAME,version:()=>accounts.version(),onChanged:()=>realms.refresh()});
 // May this account open this WhatsApp number at all (realms.js)?
 // - Only inside its own realm. The Super Admin belongs to HOME here, so an
 //   Outsider's chats are the Outsider's alone.
@@ -939,6 +942,28 @@ app.get('/api/admin/user-limit',protectedRoute,adminAccess,async(req,res)=>{
   try{res.json(realm===HOME?{limit:null}:(await subscriptions.usage(realm))??{limit:null});}
   catch{res.status(503).json({error:'The user limit could not be loaded.'});}
 });
+// The prime manager of the caller's realm (prime-managers.js). The owner only (the
+// Super Admin at home, an Outsider in theirs): nobody else is told who it is.
+const primeOut=prime=>prime && {id:prime.id,username:prime.username,name:prime.name||prime.username,chosen:!!prime.chosen};
+app.get('/api/admin/prime-manager',protectedRoute,adminAccess,async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  if(!isOwner(req.auth.sub))return res.status(403).json({error:'Only the head of the account chooses the prime manager.'});
+  try{res.json({prime:primeOut(await primes.current(realmOf(req.auth.sub)))});}
+  catch{res.status(503).json({error:'The prime manager could not be loaded.'});}
+});
+// Body {userId}: that manager becomes prime. The previous prime manager's customers
+// and WhatsApp numbers go to them too (one transaction).
+app.put('/api/admin/prime-manager',protectedRoute,adminAccess,async(req,res)=>{
+  if(!isOwner(req.auth.sub))return res.status(403).json({error:'Only the head of the account chooses the prime manager.'});
+  const userId=Number(req.body?.userId);
+  if(!Number.isSafeInteger(userId) || userId<1)return res.status(400).json({error:'Choose a manager.'});
+  try{
+    const result=await primes.set(realmOf(req.auth.sub),userId,req.userId);
+    const connected=new Map((await directory().catch(()=>[])).map(row=>[row.name,row]));
+    res.json({prime:primeOut(result.prime),previous:result.previous?primeOut(result.previous):null,moved:result.moved,
+      numbers:result.numbers.map(session=>({session,phone:connected.has(session)?campaignPhone(connected.get(session)):null}))});
+  }catch(error){res.status(error.status||503).json({error:error.status?error.message:'The prime manager could not be changed.'});}
+});
 // The WhatsApp numbers the Super Admin can allot, and who holds each one now.
 app.get('/api/admin/outsider-numbers',protectedRoute,superUserOnly,async(_req,res)=>{
   try{
@@ -1039,10 +1064,10 @@ app.get('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
     if(roleOf(req.auth.sub)!=='super_user')users=users.filter(u=>!u.isSuperUser && !hiddenOwner(req.auth.sub,u));
     if(role==='user')users=users.filter(u=>!u.isAdmin && !u.isSuperUser);
     const summary={total:users.length,online:users.filter(u=>u.online).length,signedIn:users.filter(u=>u.sessionId!=null).length};
-    // The owner of a realm also sees which numbers each admin holds.
+    // The owner of a realm also sees which numbers each admin holds, and who the prime manager is.
     if(isOwner(req.auth.sub)){
-      const details=await realmDetails(all);
-      users=users.map(u=>({...u,...details(u)}));
+      const details=await realmDetails(all),prime=(await primes.current(realm))?.id;
+      users=users.map(u=>({...u,...details(u),...(u.id===prime?{prime:true}:{})}));
     }
     if(campaign!==undefined){
       const holders=new Set(await campaignStoreDb.userIdsFor(campaign,String(phone)));
@@ -1449,11 +1474,14 @@ const directory=mountNumberManagement(app,{protectedRoute,adminAccess,superUserO
   }});
 // Everything kept in app_records for one number; erased with it (number isolation).
 const sessionNamespaces=name=>{const key=crypto.createHash('sha256').update(name).digest('hex');return ['personal:'+key,'labels:'+key,'broadcasts:'+key,'pins:'+key,'quick:'+key];};
+// The quick replies' photos and videos live in their own table, under the same namespace.
+const quickNamespace=name=>'quick:'+crypto.createHash('sha256').update(name).digest('hex');
 numberState=await numberRetirement({store:records(db,'number-state'),campaigns:campaignStoreDb,
   async forget(name){
     await (await routers.get(name)?.catch(()=>null))?.forget();
     const spaces=sessionNamespaces(name);
     await db.use(s=>s.run('DELETE FROM app_records WHERE namespace IN ('+spaces.map(()=>'?').join(',')+')',spaces));
+    await db.use(s=>s.run('DELETE FROM quick_reply_media WHERE namespace=?',[quickNamespace(name)]));
     // Each person's unread state of the number (chat-reads.js), also when its router never opened.
     await db.use(s=>s.run('DELETE FROM chat_reads WHERE session=?',[name]));
     await crm.forgetNumber(name);
@@ -1578,11 +1606,14 @@ app.put('/api/contact-aliases/:phone',protectedRoute,async(req,res)=>{
 // people is, for an admin, the accounts of their realm they may see.
 async function recordViewer(req){
   const actor=req.auth.sub,admin=roleOf(actor)!=='user',realm=realmOf(actor);
-  const people=!admin?[]:(await accounts.list()).filter(account=>account.realm===realm && visibleAccount(actor,account))
-    .map(({id,name,username,isAdmin})=>({id,name,username,isAdmin}));
+  const all=!admin?[]:(await accounts.list()).filter(account=>account.realm===realm && visibleAccount(actor,account));
+  const people=all.map(({id,name,username,isAdmin})=>({id,name,username,isAdmin}));
+  const byId=new Map(all.map(account=>[account.id,account]));
   // owner: the head of the realm (the Super Admin at home, an Outsider in theirs), who
-  // can also look at each admin under them (crm.js user filter).
-  return {id:req.userId,admin,owner:admin && isOwner(accountName(actor)),realm,people,opens:session=>canOpen(actor,session)};
+  // can also look at each admin under them (crm.js user filter) and change anyone's
+  // reminder (opensAs: the numbers that person may open, for whom it is shared with).
+  return {id:req.userId,admin,owner:admin && isOwner(accountName(actor)),realm,people,opens:session=>canOpen(actor,session),
+    opensAs:(id,session)=>opens(byId.get(id),session)};
 }
 // An admin's reminder about a client is shared with the users that client is
 // assigned to (crm.js). Each of them is told who added, changed, completed or
@@ -1832,7 +1863,7 @@ async function createInboxRouter(SESSION){
   // Quick replies of this number (quick-replies.js): "/" + shortcut in the chat.
   // Everyone who may open the number reads them (regular users through the number
   // gate); admin roles who may open it add, change and delete them.
-  const quick=quickReplies(records(db,'quick:'+sessionKey));
+  const quick=quickReplies(records(db,'quick:'+sessionKey),{media:quickMediaStore(db,'quick:'+sessionKey)});
   const quickFailed=(res,error,what)=>res.status(error.status||503).json({error:error.status?error.message:'The quick replies could not be '+what+'.'});
   app.get('/api/quick-replies',async(_req,res)=>{
     res.set('Cache-Control','no-store');
@@ -1846,6 +1877,26 @@ async function createInboxRouter(SESSION){
   });
   app.delete('/api/quick-replies/:id',adminAccess,async(req,res)=>{
     try{await quick.remove(req.params.id);res.sendStatus(204);}catch(error){quickFailed(res,error,'deleted');}
+  });
+  // A reply's photo or video (9 December 2026). Admins attach it as the raw file
+  // (X-File-Name: its name, URI-encoded); the body is read only after the role check.
+  // Everyone who may open the number fetches it when they pick the reply: never
+  // cached, never readable by another site, always a download (never run inline).
+  app.put('/api/quick-replies/:id/media',adminAccess,mediaBody,async(req,res)=>{
+    try{res.json(await quick.attach(req.params.id,req.body,req.get('X-File-Name')));}catch(error){quickFailed(res,error,'saved');}
+  });
+  app.delete('/api/quick-replies/:id/media',adminAccess,async(req,res)=>{
+    try{res.json(await quick.detach(req.params.id));}catch(error){quickFailed(res,error,'saved');}
+  });
+  app.get('/api/quick-replies/:id/media',async(req,res)=>{
+    try{
+      const file=await quick.media(req.params.id);
+      if(!file)return res.status(404).json({error:'This quick reply has no photo or video.'});
+      res.set({'Content-Type':file.mime,'Content-Length':String(file.size),'Cache-Control':'private, no-store',
+        'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(file.filename),
+        'Cross-Origin-Resource-Policy':'same-origin','X-Content-Type-Options':'nosniff'});
+      res.end(file.data);
+    }catch(error){quickFailed(res,error,'loaded');}
   });
   // Each person's own unread counts in this number (chat-reads.js): one person opening a
   // chat clears it for them only. A regular user's are limited to their customers, by the
@@ -2014,7 +2065,8 @@ async function createInboxRouter(SESSION){
   // (message-store.js) and answered from there after a restart, without asking WAHA.
   const store=messageStore({db:storeDb,session:SESSION,enabled:STORE_MESSAGES,account:()=>access.identity({maxAgeMs:60000}).catch(()=>null)});
   // Messages that came while nobody was listening are read back when the socket opens.
-  const catchup=LISTEN_ALWAYS?messageCatchup({base:WAHA,session:SESSION,headers:wahaHeaders,store,account:()=>access.identity({maxAgeMs:60000}).catch(()=>null)}):null;
+  const catchup=LISTEN_ALWAYS?messageCatchup({base:WAHA,session:SESSION,headers:wahaHeaders,store,account:()=>access.identity({maxAgeMs:60000}).catch(()=>null),
+    onIncoming:chatId=>primeAssign(chatId)}):null;
   const lidPhoneOf=async id=>{
     const lid=/^(\d+)@lid$/.exec(id)?.[1];
     const kept=lid?await store.phoneOfLid(lid).catch(()=>null):null;
@@ -2024,6 +2076,27 @@ async function createInboxRouter(SESSION){
     return phone;
   };
   const chats=chatList({base:WAHA,session:SESSION,headers:wahaHeaders,lidPhone:lidPhoneOf});
+  // A customer who writes to this number while nobody on it holds them is given to
+  // the realm's prime manager (prime-managers.js), when this number is allotted to
+  // them. Live messages and those read back by the catch-up both come here. A chat
+  // already decided is not looked at again until an assignment or account changes.
+  const primeChecked=new Map();
+  async function primeAssign(chatId){
+    if(typeof chatId!=='string' || !/^[1-9]\d{5,19}@(c\.us|s\.whatsapp\.net|lid)$/.test(chatId))return;
+    const mark=campaignStoreDb.version()+'|'+accounts.version();
+    if(primeChecked.get(chatId)===mark)return;
+    primeChecked.delete(chatId);primeChecked.set(chatId,mark);
+    if(primeChecked.size>5000)primeChecked.delete(primeChecked.keys().next().value);
+    try{
+      const prime=await primes.current(realms.of(SESSION));
+      const account=prime && (await accounts.list()).find(row=>row.id===prime.id);
+      if(!account || barred(account) || !opens(account,SESSION))return;
+      const phone=chatId.endsWith('@lid')?await lidPhoneOf(chatId):Number(chatId.split('@')[0]);
+      const line=phone && await access.identity({maxAgeMs:60000}).catch(()=>null);
+      if(!line)return primeChecked.delete(chatId);
+      await campaignStoreDb.claimIfFree(SESSION,String(line),Number(phone),prime.id);
+    }catch{primeChecked.delete(chatId);}
+  }
   app.get('/api/chat-list',adminAccess,async(req,res)=>{
     res.set('Cache-Control','no-store');
     const paged=req.query.limit!==undefined;
@@ -2375,6 +2448,7 @@ async function createInboxRouter(SESSION){
         chats.observe(event);
         // Whatix's own copy (message-store.js): queued in memory, written in the background.
         store.observe(event);
+        if(event.event==='message' && event.payload && !event.payload.fromMe)primeAssign(event.payload.from);
       }
       // Call state is shared server-side (admins subscribe to it), so it is
       // recorded before any stream's own visibility filter.

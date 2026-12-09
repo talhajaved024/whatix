@@ -48,6 +48,7 @@ const ManageLabels = lazyComponent(() => import("./components/ManageLabels.jsx")
 import { lazyComponent } from "./lazy.js";
 import {DateRangeChip} from "./components/DateRange.jsx";
 import ChatCrm from "./components/ChatCrm.jsx";
+import ChatLabelPicker from "./components/ChatLabelPicker.jsx";
 import { useChatReads } from "./chat-reads.js";
 import { useQuickReplyMenu } from "./components/QuickReplies.jsx";
 import { rangeLabel, setDateRange, showsTime, useDateRange } from "./date-range.js";
@@ -695,8 +696,10 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const subscriptions=useSubscriptionAlerts(role==="super_user");
   // Quick replies: "/" in the composer lists this number's saved messages (QuickReplies.jsx).
   const messageField=useRef(null);
+  // A reply with a photo or video adds it as an attachment of the message being written (the text
+  // becomes its caption), through the same addFiles as the paperclip, a drop or a paste.
   const quick=useQuickReplyMenu({session:inboxSession,admin:hasAdminAccess,message,setMessage,textarea:messageField,
-    disabled:sending || attachment?.kind==="voice"});
+    disabled:sending || attachment?.kind==="voice",chatKey:key,attach:files=>addFiles(files)});
   const [deleteTarget,setDeleteTarget]=useState(null);
   const personalTimes=useMemo(()=>chatDeletionTimes({chats:personalChats},contacts),[personalChats,contacts]);
   const threads = useMemo(() => {
@@ -965,6 +968,10 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     window.addEventListener(OPEN_NUMBER,pressed);
     return () => window.removeEventListener(OPEN_NUMBER,pressed);
   }, []);
+  // The open chat's labels, for the Labels picker in its header: the same object the row menu gets
+  // for that chat (direct chats only, by phone or linked ID), so both change labels the same way.
+  const headLabels = !groupId && !isBroadcast && /^\d+(?:@lid)?$/.test(activeKey) ? {all:labelChoices,carried:carriedLabels.get(activeKey) || [],
+    loading:!labelBoard.data && !labelBoard.error,error:labelBoard.data ? "" : labelBoard.error,onChange:(add,remove)=>changeRowLabels(activeKey,add,remove)} : null;
   const longest = numbers.reduce((a,b) => a.length >= b.length ? a : b, "");
   const file = attachment?.file;
   const url = attachment?.url?.trim();
@@ -1353,10 +1360,13 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
           {activeKey && <label className="read-preference"><input type="checkbox" checked={allowRead}
             onChange={e=>changeReadPreference(e.target.checked)}/> Allow messages to be read</label>}
           {/* One compact row: the dates shown, then the customer's CRM campaign, project,
-              stage and reminder bulb (the same as on their Board card). */}
+              WhatsApp labels, stage and reminder bulb (the same as on their Board card).
+              A customer known only by a linked ID gets the Labels picker alone. */}
           {activeKey && <div className="chat-tools">
             <DateRangeChip about="messages"/>
-            {/^[1-9]\d{6,14}$/.test(activeKey) && !groupId && !isBroadcast && <ChatCrm session={inboxSession} phone={activeKey} admin={hasAdminAccess} alias={aliases?.get?.(activeKey)}/>}
+            {/^[1-9]\d{6,14}$/.test(activeKey) && !groupId && !isBroadcast ? <ChatCrm session={inboxSession} phone={activeKey} admin={hasAdminAccess} alias={aliases?.get?.(activeKey)}
+              labels={headLabels} labelsDisabled={sending}/>
+              : headLabels && <ChatLabelPicker customer={/^\d+$/.test(activeKey) ? "+"+activeKey : "this chat"} labels={headLabels} disabled={sending}/>}
           </div>}
         </header>
         {deletion.error&&<div className="error" role="alert">{deletion.error}<button type="button" onClick={deletion.refresh}>Retry message status</button></div>}

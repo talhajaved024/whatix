@@ -16,6 +16,10 @@ import {ACTIONS,actionLabel,announceReminders,clientFor,crmApi,fromDate,pickOpti
 //   follow-ups, logged here at once;
 // - opened from a board card (`draft.fromBoard`): that client is already chosen,
 //   and the user's other reminders about it are listed to open and edit instead.
+// A reminder can be changed at any time, done or past, by its writer and by the
+// head of the realm (`r.editable`, someone else's: `byOwner`). It stays the
+// writer's: the window names them, and the caller passes admin=false for a
+// regular user's reminder (its project and campaign come from its client).
 //
 // draft: {id?, phoneNumber, clientId?, ownerId?, clientDetails, action, note,
 //   dueDate, dueTime, projectId, campaignId, fromBoard?} (ids as strings, '' for none)
@@ -23,7 +27,8 @@ import {ACTIONS,actionLabel,announceReminders,clientFor,crmApi,fromDate,pickOpti
 export const blankReminder=(date,extra)=>({phoneNumber:'',clientDetails:'',action:'call',note:'',dueDate:date,dueTime:'',projectId:'',campaignId:'',...extra});
 export const reminderDraft=r=>({id:r.id,phoneNumber:r.phoneNumber?String(r.phoneNumber):'',ownerId:r.userId,clientDetails:r.clientDetails,action:r.action,
   note:r.note,dueDate:r.dueDate,dueTime:r.dueTime??'',projectId:r.projectId?String(r.projectId):'',campaignId:r.campaignId?String(r.campaignId):'',
-  projectName:r.projectName,campaignCode:r.campaignCode});
+  projectName:r.projectName,campaignCode:r.campaignCode,
+  ...(!r.mine&&r.editable?{byOwner:true,ownerName:r.name||r.username||''}:{})});
 const shortDate=text=>fromDate(text).toLocaleDateString([],{weekday:'short',day:'numeric',month:'short'});
 
 // The client choices: the numbers assigned to this user (for an admin, the
@@ -89,7 +94,7 @@ export default function ReminderDialog({draft,clients:given,aliases={},admin,lis
   const [others,setOthers]=useState(null);
   useEffect(()=>{
     if(!draft.fromBoard||!draft.phoneNumber)return;
-    crmApi('/reminders/client?phone='+draft.phoneNumber).then(body=>setOthers(body.reminders.filter(r=>r.mine))).catch(()=>setOthers([]));
+    crmApi('/reminders/client?phone='+draft.phoneNumber).then(body=>setOthers(body.reminders.filter(r=>r.mine||r.editable))).catch(()=>setOthers([]));
   },[draft.fromBoard,draft.phoneNumber]);
   const openOther=r=>{setForm({...reminderDraft(r),fromBoard:true,clientId:draft.clientId});setError('');setNoteFromFollowUp('');};
   const startNew=()=>{setForm({...draft,id:undefined});setError('');setNoteFromFollowUp('');};
@@ -110,7 +115,8 @@ export default function ReminderDialog({draft,clients:given,aliases={},admin,lis
       <header className="crm-dialog-head">
         <span className="crm-dialog-icon" aria-hidden="true"><Icon name="bulb" size={20}/></span>
         <div><h2 id="crm-reminder-title">{form.id?'Edit reminder':'New reminder'}</h2>
-          {draft.fromBoard&&form.phoneNumber&&<p>For {name||'+'+form.phoneNumber}{name?' · +'+form.phoneNumber:''}</p>}</div>
+          {draft.fromBoard&&form.phoneNumber&&<p>For {name||'+'+form.phoneNumber}{name?' · +'+form.phoneNumber:''}</p>}
+          {form.byOwner&&<p className="crm-dialog-owner"><Icon name="person" size={12}/>By {form.ownerName||'another user'} · it stays theirs</p>}</div>
         <button type="button" className="crm-dialog-close" aria-label="Close" disabled={saving} onClick={()=>dialog.current?.close()}><Icon name="close" size={16}/></button>
       </header>
       {draft.fromBoard&&others?.length>0&&<div className="crm-others" role="group" aria-label="Your reminders for this client">
@@ -142,7 +148,7 @@ export default function ReminderDialog({draft,clients:given,aliases={},admin,lis
           {[['Project','folder',client?.projectName,'No project','projects'],['Campaign','tag',client?.campaignCode,'No campaign','campaigns']].map(([label,icon,value,none,kind])=>
             <div key={label} className="crm-field"><span><Icon name={icon} size={13}/>{label}</span>
               <span className={'crm-fixed-tag '+kind+(value?' set':'')}>{value||none}</span></div>)}
-          <small>{client?'Taken from the client. Only an admin can change them.':'A reminder with a client takes that client’s project and campaign.'}</small>
+          <small>{client?(form.byOwner?'Taken from the client of '+(form.ownerName||'this user')+'.':'Taken from the client. Only an admin can change them.'):'A reminder with a client takes that client’s project and campaign.'}</small>
         </div>
         :<div className="crm-tags-pick">
           <div className="crm-field"><span><Icon name="folder" size={13}/>Project</span>

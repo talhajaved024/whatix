@@ -26,6 +26,21 @@ function PayStatus({pay}){
   :['paid','Paid · until '+until];
  return <span className={'um-pay '+tone} title={pay.endsAt?(pay.status==='expired'?'Ended ':'Ends ')+new Date(pay.endsAt).toLocaleString():undefined}>{text}</span>;
 }
+// The prime manager's mark (a crown): Icon.jsx has no such shape.
+function Crown({size=13}){
+ return <svg aria-hidden="true" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 10H5L3 8Z M5 21h14"/></svg>;
+}
+// A manager's name as the server sent it, checked before it is shown.
+const primeName=p=>p&&typeof p==='object'?String((typeof p.name==='string'&&p.name)||(typeof p.username==='string'&&p.username)||'').slice(0,80):'';
+const plural=(n,word)=>n+' '+word+(n===1?'':'s');
+// What a change of prime manager did, in one sentence (PUT /api/admin/prime-manager).
+function primeResult(body,fallback){
+ const name=primeName(body?.prime)||fallback,before=primeName(body?.previous);
+ const moved=Number.isSafeInteger(body?.moved)&&body.moved>0?body.moved:0,numbers=Array.isArray(body?.numbers)?body.numbers.length:0;
+ if(!before)return name+' is now the prime manager. New customer chats on their WhatsApp numbers are assigned to them.';
+ const parts=[moved&&plural(moved,'customer'),numbers&&plural(numbers,'WhatsApp number')].filter(Boolean);
+ return name+' is now the prime manager. '+(parts.length?parts.join(' and ')+' moved from '+before+'.':'Nothing needed to move from '+before+'.');
+}
 export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,signedInUsername}){
  // The owner of a realm (the Super Admin, an Outsider) manages its admins too; other admins only regular users.
  const owner=superUser||realmOwner;
@@ -35,10 +50,16 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
  const [target,setTarget]=useState(null);const[ban,setBan]=useState(false);const[ending,setEnding]=useState(false);const[endError,setEndError]=useState('');
  const [removing,setRemoving]=useState(null);const[deleting,setDeleting]=useState(false);const[deleteError,setDeleteError]=useState('');
  const deleteDialog=useRef(null);
+ // Prime manager (the owner of the realm only): new customer chats on their numbers go to them.
+ // crowning: the manager being made prime; current: who holds it now (loaded when the dialog opens).
+ const [crowning,setCrowning]=useState(null);const[current,setCurrent]=useState(undefined);const[promoting,setPromoting]=useState(false);const[primeError,setPrimeError]=useState('');
+ const primeDialog=useRef(null);
  const [page,setPage]=useState(1);const[search,setSearch]=useState('');const query=useDebounced(search.trim().toLowerCase());
  // Super Admin only: "outsiders" lists the Outsiders, one row each, with the people they created nested
  // beneath them (u.members). The server pages that list by Outsider, so a realm is never split.
  const [scope,setScope]=useState('users');const outsiders=superUser&&scope==='outsiders';const showingLog=superUser&&scope==='log';
+ // The prime manager badge and action: the owner's own realm only, never the Outsiders view.
+ const primeView=!!owner&&scope==='users';
  // Realms start collapsed: only the Outsiders' rows show until one is opened (a search still shows its matches).
  const [unfolded,setUnfolded]=useState(()=>new Set());
  const fold=realm=>setUnfolded(s=>{const n=new Set(s);if(!n.delete(realm))n.add(realm);return n;});
@@ -133,6 +154,29 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
    setNote(tab?`Opened ${u.username}'s account in a new tab.`:`Allow pop-ups to open ${u.username}'s account.`);
   }catch(err){setError(offline(err));}
  }
+ function openPrime(u){setCrowning(u);setCurrent(undefined);setPrimeError('');setPromoting(false);}
+ useEffect(()=>{const d=primeDialog.current;if(!d)return;if(crowning&&!d.open)d.showModal();else if(!crowning&&d.open)d.close();},[crowning]);
+ // Who is prime now: the list may be on another page, so ask the server.
+ useEffect(()=>{
+  if(!crowning)return;
+  const controller=new AbortController();
+  authorizedFetch('/api/admin/prime-manager',{cache:'no-store',signal:controller.signal})
+   .then(async response=>{if(controller.signal.aborted)return;const body=response.ok?await response.json().catch(()=>null):null;if(!controller.signal.aborted)setCurrent(body?.prime&&typeof body.prime==='object'?body.prime:null);})
+   .catch(()=>{if(!controller.signal.aborted)setCurrent(null);});
+  return ()=>controller.abort();
+ },[crowning]);
+ async function confirmPrime(){
+  if(!crowning||promoting)return;const u=crowning;
+  setPromoting(true);setPrimeError('');
+  try{
+   const response=await authorizedFetch('/api/admin/prime-manager',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId:u.id})});
+   if(response.status===401){checkSession().catch(()=>{});setCrowning(null);return;}
+   if(!response.ok)throw await failure(response,'Could not make '+u.username+' the prime manager');
+   const body=await response.json().catch(()=>null);
+   setCrowning(null);setError('');setNote(primeResult(body,u.name||u.username));await load();
+  }catch(err){setPrimeError(offline(err));}
+  finally{setPromoting(false);}
+ }
  function openEnd(u){setTarget(u);setBan(false);setEndError('');setEnding(false);}
  useEffect(()=>{const d=dialog.current;if(!d)return;if(target&&!d.open)d.showModal();else if(!target&&d.open)d.close();},[target]);
  async function confirmEnd(){
@@ -183,6 +227,8 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
     // Names only: rights still follow isAdmin / isOutsider / realm as before.
     const subAdmin=u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&u.realm>0,agent=!u.isAdmin&&!u.isSuperUser&&u.realm>0,chief=theirs?'their Outsider':u.realm>0?'their admin':'the Super Admin';
     const pay=group?u.subscription:null;
+    // A manager: an admin under the owner (the Super Admin's admins at home, an Outsider's Sub-Admins).
+    const manager=primeView&&u.isAdmin&&!u.isSuperUser&&!u.isOutsider,prime=manager&&u.prime===true;
     return <tr key={u.id} className={[(u.banLogin||u.realmBanned)&&'um-banned',group&&'um-realm-head',group&&people&&!query&&'um-foldable',pay?.due&&'um-pay-due',pay?.status==='expired'&&'um-pay-over',child&&'um-child'].filter(Boolean).join(' ')||undefined}
      onClick={group?e=>foldRow(e,u):undefined}>
     <th scope="row"><div className="admin-user">
@@ -192,6 +238,7 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
      <span className="um-who"><strong>{show(u.name)}</strong><small>@{show(u.username)}</small>
       {(u.isSuperUser||u.isAdmin||agent)&&<span className="um-badges">{u.isSuperUser&&<span className="um-badge super">Super Admin</span>}
        {u.isAdmin&&!u.isSuperUser&&(u.isOutsider&&superUser?<span className="um-badge outsider">Outsider</span>:<span className="um-badge">{u.isOutsider?'Main Admin':subAdmin?'Manager':'Admin'}</span>)}
+       {prime&&<span className="um-badge prime" title="New customer chats on their WhatsApp numbers are assigned to them"><Crown size={11}/>Prime Manager</span>}
        {agent&&<span className="um-badge agent">Agent</span>}</span>}
       {/* The owner of the realm sees which numbers each admin was allotted. */}
       {owner&&u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&Array.isArray(u.numbers)&&<small className="um-realm">{u.numbers.length?u.numbers.map(n=>n.phone?'+'+n.phone:n.session).join(', '):'No WhatsApp number allotted'}</small>}
@@ -212,6 +259,7 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
       :<button type="button" className="row-icon" title="View profile" aria-label={`View profile for ${u.username}`} onClick={()=>setSelected(u.id)}><Icon name="eye" size={17}/></button>}
      {/* Super Admin only: open this account as that user in a new tab. Recorded in the Impersonation log. */}
      {superUser&&!u.isSuperUser&&<button type="button" className="row-icon" title={`Impersonate ${u.username}`} aria-label={`Impersonate ${u.username} — open their account in a new tab`} onClick={()=>impersonate(u)}><Icon name="person" size={17}/></button>}
+     {manager&&!prime&&!u.banLogin&&!u.realmBanned&&<button type="button" className="row-icon um-crown" title="Make prime manager" aria-label={`Make ${u.username} the prime manager`} onClick={()=>openPrime(u)}><Crown size={17}/></button>}
      {showControls&&on&&<button type="button" className="row-icon danger" disabled={!managed} title={managed?'End session':'Only '+chief+' can end '+(theirs?'this user':'an admin')+'’s session.'} onClick={()=>openEnd(u)} aria-label={`End ${u.username}'s session`}><Icon name="logout" size={17}/></button>}
      {showControls&&managed&&<button type="button" className="row-icon danger" title="Delete user" aria-label={`Delete ${u.username}`} onClick={()=>openDelete(u)}><Icon name="trash" size={17}/></button>}
     </span></td>
@@ -229,6 +277,26 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
      <button type="button" className="um-danger" disabled={deleting} onClick={confirmDelete}>{deleting?'Deleting…':'Delete user'}</button>
     </div>
    </>}
+  </dialog>
+  <dialog ref={primeDialog} className="idle-dialog um-dialog um-prime-dialog" aria-labelledby="um-prime-title" aria-describedby="um-prime-desc" onCancel={e=>{if(promoting)e.preventDefault();else setCrowning(null);}} onClose={()=>setCrowning(null)}>
+   {crowning&&(()=>{
+    const name=crowning.name||crowning.username,before=current&&current.id!==crowning.id?primeName(current):'';
+    return <>
+     <span className="um-prime-mark" aria-hidden="true"><Crown size={22}/></span>
+     <h2 id="um-prime-title">Make {name} the prime manager?</h2>
+     <ul id="um-prime-desc" className="um-prime-list">
+      <li>New customer chats on the WhatsApp numbers allotted to {name} are assigned to them automatically.</li>
+      {current===undefined?<li className="um-prime-wait">Checking who is prime manager now…</li>
+       :before?<><li>The customers {before} holds now move to {name}, with their CRM progress. How many is shown once it is done.</li>
+        <li>{name} also gets {before}’s WhatsApp numbers.</li></>
+       :<li>There is no prime manager now, so nothing moves from anyone else.</li>}
+     </ul>
+     {primeError&&<p className="idle-error" role="alert">{primeError}</p>}
+     <div className="idle-actions">
+      <button type="button" className="idle-leave" autoFocus disabled={promoting} onClick={()=>setCrowning(null)}>Cancel</button>
+      <button type="button" className="idle-keep" disabled={promoting||current===undefined} onClick={confirmPrime}>{promoting?'Moving…':'Make prime manager'}</button>
+     </div>
+    </>;})()}
   </dialog>
   <dialog ref={dialog} className="idle-dialog um-dialog" aria-labelledby="um-end-title" aria-describedby="um-end-desc" onCancel={e=>{if(ending)e.preventDefault();else setTarget(null);}} onClose={()=>setTarget(null)}>
    {target&&<>

@@ -28,7 +28,9 @@ const CHAT=/^\d{1,30}(?:-\d{1,20})?@(c\.us|s\.whatsapp\.net|lid|g\.us)$/;
 const idOf=chat=>typeof chat?.id==='string'?chat.id:typeof chat?.id?._serialized==='string'?chat.id._serialized:null;
 const activity=chat=>Math.max(Number(chat?._chat?.t)||0,Number(chat?.lastMessage?.timestamp)||0);
 
-export function messageCatchup({base,session,headers,store,account,request=(...args)=>fetch(...args),now=Date.now,
+// onIncoming(chatId): told of each chat that had messages from the customer (the prime
+// manager's new customers, server.js).
+export function messageCatchup({base,session,headers,store,account,onIncoming,request=(...args)=>fetch(...args),now=Date.now,
   pageSize=50,maxPages=10,maxChats=200,perChat=100,workers=3,windowDays=14,overlapSec=120,retryMs=60000,
   later=(fn,ms)=>{const timer=setTimeout(fn,ms);timer.unref?.();return ()=>clearTimeout(timer);}}){
   const root=base+'/api/'+encodeURIComponent(session);
@@ -77,6 +79,7 @@ export function messageCatchup({base,session,headers,store,account,request=(...a
           stats.messages+=store.backfill(id,messages,phone);
           stats.chats++;
           await store.flush();   // a chat at a time, so the store's queue never fills with catch-up
+          if(onIncoming && messages.some(message=>message && !message.fromMe))try{await onIncoming(id);}catch{ /* never stops the catch-up */ }
         }catch(error){
           if(error?.abort){queue.length=0;throw error;}
           stats.failedChats++;

@@ -92,12 +92,7 @@ export default function ChatRowMenu({number,customer,pin,read,assign,labels,disa
   }
   function keys(event){
     if(event.key==='Escape'){event.preventDefault();close();return;}
-    if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
-    event.preventDefault();
-    const items=[...list.current.querySelectorAll('button[role^=menuitem]:not(:disabled)')];
-    const at=items.indexOf(document.activeElement);
-    const next=event.key==='Home'?0:event.key==='End'?items.length-1:(at+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;
-    items[next]?.focus();
+    moveFocus(event,list.current);
   }
 
   const labelNames=carried.map(label=>label.name).join(', ');
@@ -149,20 +144,38 @@ export default function ChatRowMenu({number,customer,pin,read,assign,labels,disa
           {labels && <>
             <div className="assignee-section"><strong>Labels</strong>
               <small>{labels.all.length?'Tick to add a label, untick to remove it. To change the label, tick the new one and untick the old.':''}</small></div>
-            <div className="assignee-options">
-              {labels.all.map(label=>{
-                const on=labels.carried.includes(label.id);
-                return <button key={label.id} type="button" role="menuitemcheckbox" aria-checked={on}
-                  className={'assignee-option assignee-label'+(on?' on':'')} disabled={!!busy} onClick={()=>toggleLabel(label,on)}>
-                  <i className="assignee-swatch" style={{background:label.color}} aria-hidden="true"/>
-                  <span className="assignee-who"><strong>{label.name}</strong></span>
-                  {busy==='label:'+label.id ? <span className="assignee-state">{on?'Removing…':'Adding…'}</span> : on ? <Icon name="check" size={16}/> : null}
-                </button>;
-              })}
-              {!labels.all.length && <p className="assignee-empty">{labels.loading?'Loading labels…':labels.error||'This WhatsApp number has no labels yet. Create one with Manage campaigns.'}</p>}
-            </div></>}
+            <LabelTicks labels={labels} busy={busy} onToggle={toggleLabel}/></>}
         </div>
         {error && <p className="assignee-error" role="alert">{error}</p>}
       </div>,document.body)}
   </>;
+}
+
+// Up/Down/Home/End move between the enabled choices of an open menu (`box`).
+export function moveFocus(event,box){
+  if(!box || !['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
+  event.preventDefault();
+  const items=[...box.querySelectorAll('button[role^=menuitem]:not(:disabled)')];
+  const at=items.indexOf(document.activeElement);
+  const next=event.key==='Home'?0:event.key==='End'?items.length-1:(at+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;
+  items[next]?.focus();
+}
+
+// The label tick list of one customer: every label of the number (a regular user: only those given to
+// them, as the server's label board answers), ticked when carried. Shared by this menu and the open
+// chat's Labels picker (ChatLabelPicker.jsx), so both change labels the same way.
+// labels: {all:[{id,name,color}], carried:[id], loading, error}. busy: 'label:<id>' while one saves.
+export function LabelTicks({labels,busy,onToggle}){
+  return <div className="assignee-options">
+    {labels.all.map(label=>{
+      const on=labels.carried.includes(label.id);
+      return <button key={label.id} type="button" role="menuitemcheckbox" aria-checked={on}
+        className={'assignee-option assignee-label'+(on?' on':'')} disabled={!!busy} onClick={()=>onToggle(label,on)}>
+        <i className="assignee-swatch" style={{background:label.color}} aria-hidden="true"/>
+        <span className="assignee-who"><strong>{label.name}</strong></span>
+        {busy==='label:'+label.id ? <span className="assignee-state">{on?'Removing…':'Adding…'}</span> : on ? <Icon name="check" size={16}/> : null}
+      </button>;
+    })}
+    {!labels.all.length && <p className="assignee-empty">{labels.loading?'Loading labels…':labels.error||'This WhatsApp number has no labels yet. Create one with Manage campaigns.'}</p>}
+  </div>;
 }

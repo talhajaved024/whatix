@@ -415,7 +415,19 @@ CREATE TABLE subscription_receipts(ID INTEGER PRIMARY KEY AUTOINCREMENT,realm IN
 CREATE INDEX subscription_receipts_realm ON subscription_receipts(realm);
 CREATE UNIQUE INDEX subscription_receipts_pending ON subscription_receipts(realm) WHERE event_id IS NULL;
 `;
-export const SCHEMA_VERSION=24;
+// Schema version 25 (9 December 2026):
+// - prime_managers: the prime manager of each realm (prime-managers.js), a row only once
+//   the owner has chosen one; until then it is the realm's oldest admin under the owner.
+//   realm 0 is home (no account row), so only the chosen account is a foreign key.
+// - quick_reply_media: one photo or video per quick reply (quick-replies.js). namespace
+//   is the number's quick-reply namespace, so it is erased with the number (server.js).
+export const primeQuickMediaSchema=`
+CREATE TABLE prime_managers(realm INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,
+ set_by INTEGER REFERENCES users(ID) ON DELETE SET NULL,set_at TEXT NOT NULL);
+CREATE TABLE quick_reply_media(namespace TEXT NOT NULL,reply_id TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('image','video')),
+ mime TEXT NOT NULL,size INTEGER NOT NULL,filename TEXT NOT NULL,data BLOB NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(namespace,reply_id));
+`;
+export const SCHEMA_VERSION=25;
 
 export function records(db,namespace){
   return {

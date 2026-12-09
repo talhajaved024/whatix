@@ -595,3 +595,14 @@
 .crm-column .crm-cards::-webkit-scrollbar-thumb,.crm-column .crm-labels-list::-webkit-scrollbar-thumb{background:var(--stage) padding-box}
 .crm-column .crm-cards::-webkit-scrollbar-thumb:hover,.crm-column .crm-labels-list::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--stage) 80%,#000) padding-box}
 .crm-column .crm-cards::-webkit-scrollbar-thumb:active,.crm-column .crm-labels-list::-webkit-scrollbar-thumb:active{background:color-mix(in srgb,var(--stage) 65%,#000) padding-box}
+
+/* Editing a campaign or project (Campaigns.jsx EditDialog), and reminders the head of
+   the realm may change for someone else (Calendar.jsx, ReminderDialog.jsx). */
+.crm-edit-dialog{width:min(calc(100% - 32px),440px)}
+.crm-dialog-icon.edit{color:#174d3d;background:linear-gradient(135deg,#dff5e8,#b9e8cc);box-shadow:0 4px 12px #16745629}
+.crm-dialog-icon.edit.projects{color:#33307a;background:linear-gradient(135deg,#ecebfd,#d4d0f7);box-shadow:0 4px 12px #33307a29}
+.crm-edit-dialog .crm-dialog-head p{white-space:normal}
+.crm-edit-dialog input[aria-invalid=true]{border-color:#d9776b}
+.crm-edit-rule{font-size:12px;font-weight:400;color:#a13026!important}
+.crm-dialog-head p.crm-dialog-owner{display:flex;align-items:center;gap:4px;font-weight:600;color:#33307a}
+.crm-note-owner.editable{font-weight:600;opacity:1;color:#33307a}

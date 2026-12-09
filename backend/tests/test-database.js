@@ -1,9 +1,9 @@
-import {connectDatabase,schema,campaignSchema,auditSchema,indexSchema,labelScopeSchema,receivedBySchema,passwordChangeSchema,realmSchema,adminNumberSchema,crmSchema,crmCampaignSchema,crmProgressSchema,taskSchema,impersonationSchema,crmProjectSchema,reminderSharingSchema,crmAssignmentSchema,subscriptionSchema,ownRealmSchema,messageStoreSchema,chatReadSchema,userLimitSchema,renewalRequestSchema,receiptSchema} from '../src/sqlite.js';
+import {connectDatabase,schema,campaignSchema,auditSchema,indexSchema,labelScopeSchema,receivedBySchema,passwordChangeSchema,realmSchema,adminNumberSchema,crmSchema,crmCampaignSchema,crmProgressSchema,taskSchema,impersonationSchema,crmProjectSchema,reminderSharingSchema,crmAssignmentSchema,subscriptionSchema,ownRealmSchema,messageStoreSchema,chatReadSchema,userLimitSchema,renewalRequestSchema,receiptSchema,primeQuickMediaSchema} from '../src/sqlite.js';
 
 export async function testDatabase(t){
   const db=await connectDatabase(':memory:');
   t.after(()=>db.close());
-  await db.use(s=>s.exec(schema+campaignSchema+auditSchema+indexSchema+labelScopeSchema+receivedBySchema+passwordChangeSchema+realmSchema+adminNumberSchema+crmSchema+crmCampaignSchema+crmProgressSchema+taskSchema+impersonationSchema+crmProjectSchema+reminderSharingSchema+crmAssignmentSchema+subscriptionSchema+ownRealmSchema+messageStoreSchema+chatReadSchema+userLimitSchema+renewalRequestSchema+receiptSchema));
+  await db.use(s=>s.exec(schema+campaignSchema+auditSchema+indexSchema+labelScopeSchema+receivedBySchema+passwordChangeSchema+realmSchema+adminNumberSchema+crmSchema+crmCampaignSchema+crmProgressSchema+taskSchema+impersonationSchema+crmProjectSchema+reminderSharingSchema+crmAssignmentSchema+subscriptionSchema+ownRealmSchema+messageStoreSchema+chatReadSchema+userLimitSchema+renewalRequestSchema+receiptSchema+primeQuickMediaSchema));
   return db;
 }
 

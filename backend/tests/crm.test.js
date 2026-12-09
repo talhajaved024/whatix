@@ -138,6 +138,19 @@ test('client stages and reminders stay with their user and realm', {timeout:6000
   assert.equal((await call(boss,'POST','/crm/campaigns',{code:'eid-26'})).status,409);                // same code, whatever the case
   const winter=(await call(boss,'POST','/crm/campaigns',{code:'WINTER'})).body;
   const theirCode=(await call(outsider,'POST','/crm/campaigns',{code:'EID-26'})).body;                 // each realm has its own codes
+  // Renaming (9 December 2026): admins of the realm only, same rules as adding, unique per realm.
+  const renamed=await call(boss,'PATCH','/crm/campaigns/'+winter.id,{code:' WINTER-26 ',description:' Cold season '});
+  assert.deepEqual([renamed.status,renamed.body.code,renamed.body.description,renamed.body.users],[200,'WINTER-26','Cold season',[]]);
+  assert.equal((await call(boss,'PATCH','/crm/campaigns/'+winter.id,{code:'eid-26'})).status,409);
+  assert.equal((await call(boss,'PATCH','/crm/campaigns/'+winter.id,{code:'<b>'})).status,400);
+  assert.equal((await call(boss,'PATCH','/crm/campaigns/'+winter.id,{})).status,400);
+  assert.equal((await call(aliS,'PATCH','/crm/campaigns/'+winter.id,{code:'X'})).status,403);
+  assert.equal((await call(outsider,'PATCH','/crm/campaigns/'+winter.id,{code:'X'})).status,404);   // another realm's code
+  assert.equal((await call(boss,'PATCH','/crm/campaigns/'+winter.id,{code:'WINTER'})).body.description,'Cold season');   // description kept
+  const project=(await call(boss,'POST','/crm/projects',{name:'Tower A'})).body;
+  assert.equal((await call(adminS,'PATCH','/crm/projects/'+project.id,{name:'Tower A & B'})).body.name,'Tower A & B');
+  assert.equal((await call(boss,'DELETE','/crm/projects/'+project.id)).status,204);
+  assert.equal((await call(boss,'PATCH','/crm/projects/'+project.id,{name:'Gone'})).status,404);
   // Admins see every code of their realm with who it is assigned to; a regular user sees only theirs.
   assert.deepEqual((await call(boss,'GET','/crm/campaigns')).body.campaigns.map(c=>[c.code,c.users]),[['EID-26',[]],['WINTER',[]]]);
   assert.deepEqual((await call(aliS,'GET','/crm/campaigns')).body.campaigns,[]);
@@ -190,7 +203,17 @@ test('client stages and reminders stay with their user and realm', {timeout:6000
   assert.deepEqual((await month(boss)).body.reminders.map(r=>[r.id,r.username,r.mine]),[[call1.id,'ali',false],[later.id,'ali',false]]);
   assert.deepEqual((await month(outsider)).body.reminders.map(r=>r.id),[theirsNote.id]);
   assert.deepEqual((await month(adminS,'&user='+bea.id)).body.reminders,[]);
-  assert.equal((await call(boss,'PATCH','/crm/reminders/'+call1.id,{note:'Changed'})).status,404);  // only its owner edits it
+  // Its writer edits it; so does the head of the realm (9 December 2026), any time,
+  // and it stays the writer's. Another admin, another realm's head and other users cannot.
+  assert.deepEqual((await month(boss)).body.reminders.map(r=>r.editable),[true,true]);
+  assert.equal((await month(adminS)).body.reminders.some(r=>r.editable),false);
+  assert.equal((await call(adminS,'PATCH','/crm/reminders/'+call1.id,{note:'Changed'})).status,404);
+  assert.equal((await call(outsider,'PATCH','/crm/reminders/'+call1.id,{note:'Changed'})).status,404);
+  assert.equal((await call(boss,'PATCH','/crm/reminders/'+call1.id,{projectId:null})).status,200);  // ignored for a user's reminder
+  const byHead=(await call(boss,'PATCH','/crm/reminders/'+call1.id,{note:'Changed',done:true})).body;
+  assert.deepEqual([byHead.username,byHead.mine,byHead.editable,byHead.note,byHead.done,byHead.session],['ali',false,true,'Changed',true,'realm-main']);
+  assert.equal((await call(boss,'PATCH','/crm/reminders/'+call1.id,{note:'Call back',done:false,dueDate:day(-2)})).status,200);
+  assert.equal((await call(aliS,'PATCH','/crm/reminders/'+call1.id,{dueDate:today})).body.mine,true);   // done or past, still its writer's to edit
   assert.equal((await call(beaS,'DELETE','/crm/reminders/'+call1.id)).status,404);
   // The bell: due today and not yet looked at.
   const due=who=>call(who,'GET','/crm/reminders/due?at='+today+'T'+clock);

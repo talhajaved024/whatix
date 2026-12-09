@@ -79,8 +79,9 @@ For a VPS cutover, stop the old Whatix backend before taking the final copy of `
 | 22 | Users per realm (`userLimitSchema`): `user_limit`, `users_requested_at`, `users_request_tries` on `subscriptions`; `subscription_events` rebuilt for kind `users_limit`. |
 | 23 | Renewal requests (`renewalRequestSchema`): `renewal_requested_at`, `renewal_request_tries`, `renewal_note` on `subscriptions`. |
 | 24 | Payment receipts (`receiptSchema`): `subscriptions.renewal_kind` and the `subscription_receipts` table. |
+| 25 | Prime managers and quick-reply media (`primeQuickMediaSchema`): the `prime_managers` and `quick_reply_media` tables. See [Prime manager, CRM renaming, reminders, quick-reply media](#prime-manager-crm-renaming-reminders-quick-reply-media-9-december-2026). |
 
-`SCHEMA_VERSION` in `src/sqlite.js` is currently **24**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
+`SCHEMA_VERSION` in `src/sqlite.js` is currently **25**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
 
 **Other per-user and per-number state in `app_records`** (key-value rows, `namespace` + `record_key`; no schema change):
 
@@ -1047,11 +1048,12 @@ Update the affected sections alongside changes to backend behavior, permissions,
 | `PATCH /api/crm/clients/:id` | Body: any of `{stage}`, `{campaignId}`, `{projectId}` (an item of the caller's realm, or null for none). The client's own user, or an admin who may see it. A regular user may send a campaign or project only within the items assigned to them (or null), and only when the client's current one is also theirs or none; otherwise 403. Returns `{id,stage,stageAt,campaignId,campaignCode,projectId,projectName}`; 400 for an unknown stage or a malformed ID, 422 for an item that does not exist in this realm, 404 when the client is not theirs. |
 | `GET /api/crm/campaigns`, `GET /api/crm/projects` | `{campaigns:[{id,code,description,createdAt,createdBy,clients,reminders,users?}]}` or `{projects:[{id,name,…same}]}`. Admins get every item of their realm, each with `users:[{id,username,name}]` (who it is assigned to). A regular user gets only the items assigned to them, without `users`. `clients` and `reminders` count what is filed under each. |
 | `PUT /api/crm/campaigns/:id/users`, `PUT /api/crm/projects/:id/users` | Admins only (403). Body `{userIds:[…]}`, the full list (duplicates ignored, at most 500): regular users of the caller's realm that they may see (400 otherwise). Returns the item with its `users`. 404 for another realm's item. |
+| `PATCH /api/crm/campaigns/:id`, `PATCH /api/crm/projects/:id` | Admins only (403 otherwise). Body: any of `{code}` (or `{name}`) and `{description}`, with the same rules as adding (400, 409 when taken). Renames the item, or changes its description. Clients and reminders stay filed under it, because they point at its ID. Returns the item with its `users`. 404 for another realm's item. (9 December 2026) |
 | `POST /api/crm/campaigns`, `POST /api/crm/projects` | Admins only (403 otherwise). Body `{code,description?}` or `{name,description?}` (rules above; 400 when broken, 409 when taken). Returns the new item (201). |
 | `DELETE /api/crm/campaigns/:id`, `DELETE /api/crm/projects/:id` | Admins only. Removes the item; its clients and reminders stay, under none. 404 for another realm's item. |
 | `GET /api/crm/reminders?from=&to=[&user=ID][&project=ID\|none][&campaign=ID\|none][&session=NAME]` | Reminders due in the range (at most 100 days), each with `mine`, `projectId`, `projectName`, `campaignId` and `campaignCode`; `project` and `campaign` filter by the reminder's own tags. `users` for admins (everyone they may see, admins included). Someone else's reminder tied to a WhatsApp number the admin may not open is left out (their own, and notes tied to no number, always show). |
 | `GET /api/crm/reminders/client?phone=digits` | The caller's own reminders about one client, whatever their date: open ones first, soonest first, at most 20 (the reminder window opened from a board card). |
-| `POST /api/crm/reminders`, `PATCH /api/crm/reminders/:id`, `DELETE /api/crm/reminders/:id` | The owner only (an admin reads other people's but cannot change them; 404). A reminder needs a `dueDate` and at least one of client number, client details or note. **Project and campaign:** an admin may send `projectId` and `campaignId` (an item of the caller's realm, or null; 422 when gone). A regular user may not (403). Their reminder always reads its client's project and campaign, worked out on every read (`reminderTag` in `crm.js`), so it follows when an admin changes the client. With no client of theirs it has none. The Add Project and Add Campaign counts and the calendar filters use the same rule. Changing the date or time, or reopening a done reminder, clears `seen` so it is announced again. |
+| `POST /api/crm/reminders`, `PATCH /api/crm/reminders/:id`, `DELETE /api/crm/reminders/:id` | **Who may change one:** its writer, at any time, done or past. Since 9 December 2026 the head of the realm may also change anyone's reminder in it (the Super Admin at home, an Outsider in theirs), and their list marks those rows `editable:true` (`mine` stays false). Any other admin reads other people's reminders but cannot change them (404). An edit by the head keeps the reminder the writer's: its client is looked up among the writer's clients, a regular user's reminder still takes its client's project and campaign (a `projectId`/`campaignId` the head sends is ignored), and an admin's is shared only with the client's users on numbers that admin may open (`opensAs` in `recordViewer`). A reminder needs a `dueDate` and at least one of client number, client details or note. **Project and campaign:** an admin may send `projectId` and `campaignId` (an item of the caller's realm, or null; 422 when gone). A regular user may not (403). Their reminder always reads its client's project and campaign, worked out on every read (`reminderTag` in `crm.js`), so it follows when an admin changes the client. With no client of theirs it has none. The Add Project and Add Campaign counts and the calendar filters use the same rule. Changing the date or time, or reopening a done reminder, clears `seen` so it is announced again. |
 | `GET /api/crm/reminders/due?at=YYYY-MM-DDTHH:MM` | The caller's own reminders, and those shared with them, that have come due on their own clock (`at` must be within 36 hours of the server's) and are neither done nor seen by them: what the notification bell shows. |
 | `POST /api/crm/reminders/:id/seen` | Marks it looked at (opened or dismissed in the bell) for the caller: their own reminder, or one shared with them (404 otherwise). It stays on the calendar. |
 | `GET /api/crm/followups?session=&phone=` | The follow-ups with one client the caller can see: `{count, followUps:[{id,action,note,at,mine,by:{id,username,name}\|null}]}`, newest first, at most 200 (`count` is the full number). 404 when the caller cannot see that client. |
@@ -1272,3 +1274,46 @@ An Outsider's realm can be tagged as the provider's own (`subscriptions.own`): a
 
 Tests: `tests/message-catchup.test.js` (5: messages from the gap counted as unread and the phone's away message not counted; a gap read from when the socket closed and only once; retry after a failed run, with a failing chat not stopping the others; a re-pair during the read files nothing under the new phone; the chat and page bounds). `tests/always-listen.test.js` runs the real server against a mock WAHA, with `WAHA_ALWAYS_LISTEN=on` and nobody signed in. The socket opens with no browser. A live message, and two more plus another customer's message written while the server was down, all show as unread for the Super Admin after the restart. 169 tests pass. Not run against the real WAHA. In particular, `filter.timestamp.gte` on WEBJS message reads is assumed from WAHA's API.
 
+## Prime manager, CRM renaming, reminders, quick-reply media (9 December 2026)
+
+**Prime manager** (`src/prime-managers.js`, schema 25 `prime_managers`).
+- **Who.** A realm's managers are its admins under the owner: the Super Admin's admins at home, an Outsider's Sub-Admins ("Managers") in theirs. Until the owner chooses, the prime manager is the oldest manager who is not banned, so the first one ever created is prime from the start. When the chosen one is banned, deleted or loses admin status, the oldest manager left is prime. `prime_managers` has a row only once the owner has chosen (`realm` 0 is home; `user_id` cascades with the account).
+- **New chats.** `primeAssign` in the inbox router runs for every message from a customer: live (the hub's `onEvent`, so it depends on always listening, `WAHA_ALWAYS_LISTEN`) and read back after a gap (`messageCatchup`'s `onIncoming`).
+  - **Which messages:** direct chats only (`@c.us`, `@s.whatsapp.net`, or `@lid` resolved to a phone; never groups, broadcasts or our own messages).
+  - **When it assigns:** when nobody on that number holds the customer, they are given to the prime manager. This happens only if the number is allotted to them (`opens`) and they are not barred.
+  - **How:** `campaigns.claimIfFree` checks and assigns in one transaction, so an assignment made meanwhile is never undone. It uses the prime manager's own grant (`adminGrant`, as "take it myself" does), with `assigned_by` NULL (automatic). No bell notice is written.
+  - **Unassigned customers:** a customer an admin unassigns is given to the prime manager again at their next message.
+  - **Cost:** a chat already decided is not looked at again until an assignment or account changes (in memory, at most 5,000 chats per number). The prime manager is cached per realm until accounts change, and at most a minute.
+- **Routes** (owner only, `isOwner`; anyone else gets 403 and is never told who it is):
+
+| Endpoint | Contract |
+| --- | --- |
+| `GET /api/admin/prime-manager` | `{prime:{id,username,name,chosen}\|null}` for the caller's realm (`no-store`). |
+| `PUT /api/admin/prime-manager` | Body `{userId}`: that manager becomes prime. In one transaction, the previous prime manager's customers (every number; the rows themselves move, with stage, campaign and project) go to the new one, and so do their WhatsApp numbers (`admin_numbers`), so every moved customer can be opened. A customer the new one already held stays theirs. Returns `{prime, previous\|null, moved, numbers:[{session,phone}]}` (the numbers newly allotted). 422 for anyone who is not a non-banned manager of the realm (the owner, a regular user, another realm's admin), 400 for a bad ID. |
+| `GET /api/admin/users` | For the owner only, the prime manager's row carries `prime:true`. Not in the Super Admin's Outsiders view. |
+
+**CRM renaming and reminders.** See the `PATCH /api/crm/campaigns/:id` and reminder rows in [Client progress and reminders](#client-progress-and-reminders-dashboard-kanban-calendar). The server never refused editing a done or past reminder; the frontends now offer it everywhere too.
+
+**Quick replies with a photo or video** (`src/quick-replies.js`, schema 25 `quick_reply_media`).
+- **What a reply carries:** one file per reply, keyed by the number's quick-reply namespace and the reply ID. Lists add `media:{kind,mime,size,filename}|null`; the bytes are read only when someone picks the reply.
+- **Text optional:** `message` may now be empty when the reply has media. To create one, POST `{shortcut,message:'',withMedia:true}`, then upload the file. Removing the media from a reply with no text is refused (409).
+- **Accepted files:** recognised by their first bytes, never by the claimed type.
+  - Photos: JPEG, PNG and WebP (`receipts.imageInfo`) and GIF, at most 5 MB and 6,000 px each way.
+  - Videos: MP4 (an `ftyp` box of any brand but QuickTime's), at most 16 MB.
+  - At most 200 MB per number.
+- **Routes** (each inbox router):
+  - `PUT /api/quick-replies/:id/media` (admins): raw bytes, any `Content-Type`, `X-File-Name` URI-encoded. The name is cleaned and cut to 120 characters. `mediaBody` refuses a body over 16 MB before reading it in full (413), and only after the role check.
+  - `DELETE /api/quick-replies/:id/media` (admins).
+  - `GET /api/quick-replies/:id/media`: anyone who may open the number; `campaign-access.js` lets a regular user holding it through. Served `private, no-store`, `attachment`, nosniff, same-origin.
+- **Erasure:** deleting a reply deletes its file. The number's files go with it (`quickNamespace` in the number-retirement `forget`), like the replies.
+- **Writes:** serialised per number with the replies' other changes.
+
+**Tests:** `tests/prime-manager.test.js` (2).
+- **Rules:** the oldest manager by default, `claimIfFree`, who may be chosen, the title moving customers with their stage and the numbers, and the fallback when banned or deleted. Deleting an Outsider takes the row.
+- **End to end:** a real server and mock WAHA with always listening. A new customer goes to the prime manager, while a held one, a group and our own message change nothing. Only the owner sees and moves the title (a manager gets 403, and `prime` is absent from their user list). After the move, the customers and the number go to the new prime manager, and the next new customer does too.
+
+**Other tests:**
+- `tests/crm.test.js`: renaming, and the head of the realm editing a user's reminder that is done and past.
+- `tests/quick-replies.test.js`: media checks, the cap, detach rules, removal with the reply, HTTP routes and roles, headers, the 413 limit, and erasure with the number.
+
+172 tests pass. Not checked against the real WAHA: `@lid` senders depend on the linked-ID lookup already used by the chat list.

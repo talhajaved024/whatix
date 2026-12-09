@@ -1,4 +1,5 @@
 import {Suspense,useCallback,useEffect,useRef,useState} from 'react';
+import ChatLabelPicker from './ChatLabelPicker.jsx';
 import Dropdown from './Dropdown.jsx';
 import Icon from './Icon.jsx';
 import {lazyComponent} from '../lazy.js';
@@ -25,9 +26,12 @@ const ReminderDialog=lazyComponent(()=>import('./ReminderDialog.jsx'));
 //   one user's client). When they differ, the picker says "Several" and no stage dot is lit.
 // - A customer nobody holds is not a CRM client yet: the controls stay disabled and say why.
 // The Board, the Dashboard and this row tell each other at once (CLIENTS_CHANGED).
+// - Labels: the customer's WhatsApp labels (ChatLabelPicker.jsx), the chat-list row menu's tick list.
+//   `labels` comes from App.jsx (null: none). Labels are not CRM rows, so they stay usable when
+//   nobody holds the customer; the server decides who may change them.
 const KINDS=['campaigns','projects'];
 const MIXED='__several';
-export default function ChatCrm({session,phone,admin,alias}){
+export default function ChatCrm({session,phone,admin,alias,labels=null,labelsDisabled=false}){
   const lists=useCrmLists();
   const path=crmPath('/clients',{session,phone});
   const [rows,setRows]=useState(()=>lastAnswer(path)?.clients??null);
@@ -94,6 +98,7 @@ export default function ChatCrm({session,phone,admin,alias}){
         options={pickOptions(kind,lists[kind],current)} disabled={!client || !!saving}
         onChange={value=>file(kind,value)}/>;
     })}
+    {labels && <ChatLabelPicker customer={'+'+phone} labels={labels} disabled={labelsDisabled}/>}
     {client && <div className="chat-crm-stage" title={stage?'Stage: '+stageOf(stage).label:'Different stages for different users'}>
       <div className="crm-steps" role="group" aria-label={'Stage of +'+phone}>
         {STAGES.map(s=><button key={s.key} type="button" aria-pressed={stage===s.key} disabled={saving==='stage'} title={stage===s.key?s.label+' (current stage)':'Mark as '+s.label}

@@ -168,6 +168,17 @@ export function crmStore(db,{assignmentVersion=null,now=()=>Date.now()}={}){
         catch(error){if(/UNIQUE constraint failed/.test(error?.message))throw fail(409,taken);throw error;}
       });
     },
+    // Rename an item, or change its description (undefined: unchanged). Resolves to
+    // the number of rows changed: 0 when it is not this realm's.
+    renameItem:(kind,realm,id,name,description)=>{
+      const {table,column,taken}=list(kind);
+      const sets=[...(name!==undefined?[column+'=?']:[]),...(description!==undefined?['description=?']:[])];
+      const values=[...(name!==undefined?[name]:[]),...(description!==undefined?[description]:[])];
+      return db.use(async s=>{
+        try{return (await s.run(`UPDATE ${table} SET ${sets.join(',')} WHERE realm=? AND ID=?`,[...values,realm,id])).changes;}
+        catch(error){if(/UNIQUE constraint failed/.test(error?.message))throw fail(409,taken);throw error;}
+      });
+    },
     removeItem:(kind,realm,id)=>db.use(async s=>(await s.run(`DELETE FROM ${list(kind).table} WHERE realm=? AND ID=?`,[realm,id])).changes),
     // File a client under a campaign code or project (null for none).
     fileClient:(kind,id,itemId)=>db.use(s=>s.run(`UPDATE campaign_contacts SET ${list(kind).contact}=? WHERE ID=?`,[itemId,id])),
@@ -401,6 +412,21 @@ export function crmRoutes({store,viewer,onReminder}){
       const id=await store.addItem(kind,me.realm,name,description,me.id);
       res.status(201).json((await store.items(kind,me.realm)).find(item=>item.id===id));
     }));
+    // Admins: rename it, or change its description. Body {code|name?, description?}.
+    // Clients and reminders filed under it stay filed: they point at the item, not its name.
+    router.patch('/'+kind+'/:id',run(async(req,res,me)=>{
+      adminOnly(me);
+      const id=rowId(req.params.id),body=req.body;
+      if(!body || typeof body!=='object' || Array.isArray(body))throw fail(400,'Send the '+LISTS[kind].noun+' as an object.');
+      const name=Object.hasOwn(body,column)?cleanText(body[column]):undefined;
+      const description=Object.hasOwn(body,'description')?cleanText(body.description??''):undefined;
+      if(name===undefined && description===undefined)throw fail(400,'Send a new '+(kind==='campaigns'?'code':'name')+' or description.');
+      if(name!==undefined && (!name || name.length>max || !pattern.test(name)))throw fail(400,'Enter '+rule+'.');
+      if(description!==undefined && (description===null || description.length>200))throw fail(400,'The description can be up to 200 characters.');
+      if(!id || !await store.renameItem(kind,me.realm,id,name,description))throw fail(404,'That '+LISTS[kind].noun+' no longer exists.');
+      const members=await store.members(kind,me.realm);
+      res.json({...(await store.items(kind,me.realm)).find(item=>item.id===id),users:members[id]??[]});
+    }));
     // The clients and reminders filed under it stay; they are simply under none again.
     router.delete('/'+kind+'/:id',run(async(req,res,me)=>{
       adminOnly(me);
@@ -410,7 +436,8 @@ export function crmRoutes({store,viewer,onReminder}){
     }));
   }
 
-  const shaped=(row,me)=>({...row,mine:row.userId===me.id});
+  // editable: someone else's reminder the head of the realm may change (theirs to edit, any time).
+  const shaped=(row,me)=>({...row,mine:row.userId===me.id,...(row.userId!==me.id && me.owner && me.people.some(person=>person.id===row.userId)?{editable:true}:{})});
   const sharedRow=row=>({...row,mine:false,shared:true});
   // A regular user's clients' numbers: what admins' reminders are shared with them by.
   const myPhones=async me=>me.admin?[]:[...new Set((await store.assignments(me.realm,me.id)).map(c=>c.phoneNumber))];
@@ -468,21 +495,31 @@ export function crmRoutes({store,viewer,onReminder}){
     // A regular user's reminder takes its client's project and campaign (see
     // reminderTag); only admins choose them.
     if(!me.admin){
-      if(has('projectId') || has('campaignId'))throw fail(403,'A reminder takes its client’s project and campaign; only an admin chooses them.');
+      if((has('projectId') || has('campaignId')) && !me.byOwner)throw fail(403,'A reminder takes its client’s project and campaign; only an admin chooses them.');
       next.projectId=null;next.campaignId=null;
+    }else{
+      if(has('projectId'))next.projectId=(await pick('projects',body.projectId,me))?.id??null;
+      if(has('campaignId'))next.campaignId=(await pick('campaigns',body.campaignId,me))?.id??null;
     }
-    if(has('projectId'))next.projectId=(await pick('projects',body.projectId,me))?.id??null;
-    if(has('campaignId'))next.campaignId=(await pick('campaigns',body.campaignId,me))?.id??null;
     if(!next.dueDate)throw fail(400,'Choose the date of the reminder.');
     if(next.phoneNumber===null && !next.clientDetails && !next.note)throw fail(400,'Add a client number, client details or a note.');
     // Moved to another day or time: it is announced again when that comes.
     if(previous && (next.dueDate!==previous.dueDate || next.dueTime!==previous.dueTime || (previous.done && !next.done))){next.seen=false;next.reannounce=true;}
     return next;
   }
+  // The reminder the caller may change, and its writer as the rules see them. The
+  // writer changes it at any time, done or past; so does the head of the realm (the
+  // Super Admin at home, an Outsider in theirs) for anyone in it. The reminder stays
+  // the writer's: its client is looked up among the writer's clients, a regular
+  // user's still takes its client's project and campaign, and an admin's is shared
+  // only with the client's users on numbers that admin may open.
   async function own(req,me){
     const id=rowId(req.params.id),row=id && await store.reminder(id);
-    if(!row || row.userId!==me.id)throw fail(404,'This reminder no longer exists.');
-    return row;
+    if(row && row.userId===me.id)return {row,writer:me};
+    const person=row && me.owner && me.people.find(person=>person.id===row.userId);
+    if(!person)throw fail(404,'This reminder no longer exists.');
+    return {row,writer:{id:person.id,realm:me.realm,admin:!!person.isAdmin,owner:false,people:me.people,
+      opens:session=>me.opensAs(person.id,session),byOwner:true}};
   }
   // The regular users a client is assigned to, when an admin writes about it:
   // one entry per user (their first client row with that number).
@@ -507,12 +544,12 @@ export function crmRoutes({store,viewer,onReminder}){
     res.status(201).json(shaped(saved,me));
   }));
   router.patch('/reminders/:id',run(async(req,res,me)=>{
-    const row=await own(req,me);
-    const next=await fields(req.body,me,row);
+    const {row,writer}=await own(req,me);
+    const next=await fields(req.body,writer,row);
     await store.updateReminder(row.id,next);
     if(next.reannounce)await store.forgetSeen(row.id);
     const saved=await store.reminder(row.id);
-    const before=await holders(me,row.phoneNumber),after=await holders(me,saved.phoneNumber);
+    const before=await holders(writer,row.phoneNumber),after=await holders(writer,saved.phoneNumber);
     // About another client now: the previous client's users are told it is gone.
     await tell(req,'removed',saved,before.filter(user=>!after.some(other=>other.userId===user.userId)));
     await tell(req,row.done!==saved.done?(saved.done?'done':'reopened'):'updated',saved,after);
@@ -529,8 +566,8 @@ export function crmRoutes({store,viewer,onReminder}){
     res.sendStatus(204);
   }));
   router.delete('/reminders/:id',run(async(req,res,me)=>{
-    const row=await own(req,me);
-    const users=await holders(me,row.phoneNumber);
+    const {row,writer}=await own(req,me);
+    const users=await holders(writer,row.phoneNumber);
     await store.removeReminder(row.id);
     await tell(req,'removed',row,users);
     res.sendStatus(204);

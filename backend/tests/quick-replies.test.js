@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { testDatabase } from './test-database.js';
 import { connectDatabase, records } from '../src/sqlite.js';
-import { quickReplies } from '../src/quick-replies.js';
+import { quickReplies, quickMediaStore, mediaName } from '../src/quick-replies.js';
 
 const status=promise=>promise.then(()=>200,error=>error.status);
 
@@ -19,7 +19,7 @@ test('quick replies: one list per number, unique shortcuts, capped',async t=>{
   const quick=quickReplies(records(db,'quick:one'),{max:3,clock:()=>Date.parse('2026-12-08T10:00:00Z')});
   assert.deepEqual(await quick.list(),[]);
   const thanks=await quick.add({shortcut:'/thanks',message:'  Thank you for contacting us!  '},'boss');
-  assert.deepEqual(thanks,{id:thanks.id,shortcut:'thanks',message:'Thank you for contacting us!',by:'boss',updatedAt:'2026-12-08T10:00:00.000Z'});
+  assert.deepEqual(thanks,{id:thanks.id,shortcut:'thanks',message:'Thank you for contacting us!',by:'boss',updatedAt:'2026-12-08T10:00:00.000Z',media:null});
   await quick.add({shortcut:'Address',message:'Office 4, Main Boulevard'},'boss');
   await quick.add({shortcut:'شکریہ',message:'آپ کا شکریہ'},'boss');           // any script
   assert.deepEqual((await quick.list()).map(row=>row.shortcut),['Address','thanks','شکریہ']);
@@ -40,6 +40,43 @@ test('quick replies: one list per number, unique shortcuts, capped',async t=>{
   const both=await Promise.allSettled([other.add({shortcut:'hi',message:'Hello'},'a'),other.add({shortcut:'HI',message:'Hey'},'b')]);
   assert.deepEqual(both.map(r=>r.status).sort(),['fulfilled','rejected']);
   assert.equal((await other.list()).length,1);
+});
+
+// A 1x1 PNG, and the start of an MP4 / a QuickTime file (enough to be recognised).
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64');
+const mp4=Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypisom'),Buffer.alloc(40)]);
+const mov=Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypqt  '),Buffer.alloc(40)]);
+
+test('quick replies carry one photo or video, checked, capped and removed with the reply',async t=>{
+  const db=await testDatabase(t);
+  const media=quickMediaStore(db,'quick:one');
+  const quick=quickReplies(records(db,'quick:one'),{media,mediaTotal:100});
+  assert.equal(await status(quick.add({shortcut:'empty',message:''},'boss')),400);           // text or a photo/video
+  const promo=await quick.add({shortcut:'promo',message:'',withMedia:true},'boss');
+  assert.equal(promo.media,null);
+  const withPhoto=await quick.attach(promo.id,png,'..%2Fsale%20poster.png');
+  assert.deepEqual(withPhoto.media,{kind:'image',mime:'image/png',size:png.length,filename:'.. sale poster.png'});
+  assert.equal((await quick.media(promo.id)).data.equals(png),true);
+  // Only real photos and MP4 videos, whatever is claimed; QuickTime and others are refused.
+  for(const bad of [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'.padEnd(64)),mov,Buffer.alloc(10)])
+    assert.equal(await status(quick.attach(promo.id,bad,'x')),400);
+  assert.equal(await status(quick.attach('0000000000000000',png,'x')),404);
+  // Replaced by a video; the number's total is capped.
+  assert.equal((await quick.attach(promo.id,mp4,'')).media.kind,'video');
+  assert.equal((await quick.attach(promo.id,mp4,'')).media.filename,'quick-reply.mp4');
+  const other=await quick.add({shortcut:'other',message:'Hi'},'boss');
+  assert.equal(await status(quick.attach(other.id,mp4,'a.mp4')),409);     // 64 + 64 > 100
+  // A reply with no text keeps its media; with text it can drop it; editing keeps the media.
+  assert.equal(await status(quick.detach(promo.id)),409);
+  assert.equal((await quick.update(promo.id,{shortcut:'promo',message:''},'amy')).media.kind,'video');
+  await quick.update(promo.id,{shortcut:'promo',message:'Our sale'},'amy');
+  assert.equal((await quick.detach(promo.id)).media,null);
+  await quick.attach(promo.id,png,'p.png');
+  await quick.remove(promo.id);
+  assert.equal(await quick.media(promo.id),null);
+  assert.equal((await db.use(s=>s.get('SELECT COUNT(*) AS n FROM quick_reply_media'))).n,0);
+  assert.equal(mediaName('',  'image'),'quick-reply.jpg');
+  assert.equal(mediaName('%E0%A4','video'),'quick-reply.mp4');     // malformed encoding
 });
 
 test('quick replies follow the number gate and go with the number',{timeout:60000},async t=>{
@@ -105,8 +142,28 @@ test('quick replies follow the number gate and go with the number',{timeout:6000
   assert.deepEqual((await list(admin,'qr-two')).body.replies,[]);
   assert.equal((await call(admin,'POST','/inboxes/qr-two/api/quick-replies',{shortcut:'hello',message:'Hello from two'})).status,201);
   assert.deepEqual((await list(admin)).body.replies.map(r=>r.shortcut),['thanks']);
+  // A photo: attached as raw bytes by an admin, fetched by whoever holds the number.
+  const upload=(Cookie,path,bytes,type='image/png')=>fetch(base+path,{method:'PUT',headers:{Cookie,'Content-Type':type,'X-File-Name':encodeURIComponent('Sale poster.png')},body:bytes});
+  assert.equal((await upload(alice,'/quick-replies/'+made.body.id+'/media',png)).status,403);
+  const attached=await upload(admin,'/quick-replies/'+made.body.id+'/media',png);
+  assert.equal(attached.status,200);
+  assert.deepEqual((await attached.json()).media,{kind:'image',mime:'image/png',size:png.length,filename:'Sale poster.png'});
+  assert.equal((await upload(admin,'/quick-replies/'+made.body.id+'/media',Buffer.from('<html><script>x</script></html>'.padEnd(64)),'image/png')).status,400);
+  assert.equal((await upload(admin,'/quick-replies/'+made.body.id+'/media',Buffer.alloc(17*1024*1024),'video/mp4')).status,413);
+  const fetched=await fetch(base+'/quick-replies/'+made.body.id+'/media',{headers:{Cookie:alice}});
+  assert.equal(fetched.status,200);
+  assert.deepEqual([fetched.headers.get('content-type'),fetched.headers.get('cache-control'),fetched.headers.get('x-content-type-options')],['image/png','private, no-store','nosniff']);
+  assert.match(fetched.headers.get('content-disposition'),/^attachment;/);
+  assert.equal(Buffer.from(await fetched.arrayBuffer()).equals(png),true);
+  assert.equal((await fetch(base+'/quick-replies/'+made.body.id+'/media',{headers:{Cookie:bob}})).status,403);
+  assert.equal((await list(alice)).body.replies[0].media.kind,'image');
+  assert.equal((await call(alice,'DELETE','/quick-replies/'+made.body.id+'/media')).status,403);
+  assert.equal((await call(admin,'DELETE','/quick-replies/'+made.body.id+'/media')).body.media,null);
+  await upload(admin,'/quick-replies/'+made.body.id+'/media',png);
   assert.equal((await call(admin,'DELETE','/quick-replies/'+made.body.id)).status,204);
   assert.deepEqual((await list(admin)).body.replies,[]);
+  // The reply's photo goes with it; a number's photos go with the number (below).
+  assert.equal((await upload(admin,'/inboxes/qr-two/api/quick-replies/'+(await list(admin,'qr-two')).body.replies[0].id+'/media',png)).status,200);
 
   // A number deleted on the Add Number tab takes its quick replies with it.
   const quickRows=async()=>{const db=await connectDatabase(dbPath);try{return (await db.use(s=>s.get("SELECT COUNT(*) AS n FROM app_records WHERE namespace LIKE 'quick:%'"))).n;}finally{await db.close();}};
@@ -115,4 +172,6 @@ test('quick replies follow the number gate and go with the number',{timeout:6000
   let left=1;
   for(let i=0;i<40 && left;i++){left=await quickRows();if(left)await new Promise(done=>setTimeout(done,100));}
   assert.equal(left,0);
+  const mediaRows=async()=>{const db=await connectDatabase(dbPath);try{return (await db.use(s=>s.get('SELECT COUNT(*) AS n FROM quick_reply_media'))).n;}finally{await db.close();}};
+  assert.equal(await mediaRows(),0);
 });

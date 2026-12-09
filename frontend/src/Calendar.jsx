@@ -15,7 +15,10 @@ import './crm.css';
 // do (call, message) and a note; when its date comes it appears in the user's
 // notification bell, which opens this tab on that note (`focus`).
 // A regular user sees their own notes. An admin sees everyone's in their realm
-// (read-only for other people's) and can narrow the month to one user.
+// (read-only for other people's) and can narrow the month to one user. The head
+// of the realm (Super Admin at home, an Outsider in theirs) can change anyone's
+// there (`editable`). A reminder stays changeable at any time, done or past:
+// edit, delete, tick or untick Done, and drag to another day (server: crm.js own).
 // Everyone can narrow it to one project or campaign (the reminder's own tags).
 // A note about a client also shows that client's board stage, which can be
 // switched right there, and how many follow-ups were made with it.
@@ -45,6 +48,8 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   const [data,setData]=useState(()=>{const grid=gridDays(monthStart(new Date()));return lastAnswer(crmPath('/reminders',{from:localDate(grid[0]),to:localDate(grid[41]),session}));});const[error,setError]=useState('');
   const [draft,setDraft]=useState(null);
   const [clients,setClients]=useState([]);const[aliases,setAliases]=useState({});
+  // The people of /clients: tells whether another person's reminder is an admin's.
+  const [people,setPeople]=useState([]);
   const [flash,setFlash]=useState(null);
   const [dragging,setDragging]=useState(null);const[over,setOver]=useState(null);
   // Reminder types switched off in the legend (call, message, other).
@@ -76,7 +81,7 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   // notes for their board stage and follow-ups. Reread every minute, whenever the
   // form opens, and after a stage changes; the user's own names come with them.
   const formOpen=!!draft;
-  const loadClients=useCallback(()=>crmApi('/clients').then(body=>setClients(body.clients)).catch(()=>{}),[]);
+  const loadClients=useCallback(()=>crmApi('/clients').then(body=>{setClients(body.clients);if(Array.isArray(body.users))setPeople(body.users);}).catch(()=>{}),[]);
   useEffect(()=>{
     loadClients();
     authorizedFetch('/api/contact-aliases',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(body=>{if(body?.aliases)setAliases(body.aliases);}).catch(()=>{});
@@ -141,6 +146,12 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
   const notes=byDay.get(selected)??[];
   // The reminder form offers the clients on the chosen number (and keeps the one a saved reminder is about).
   const pickable=useMemo(()=>!session?clients:clients.filter(c=>c.session===session||(draft?.phoneNumber&&String(c.phoneNumber)===String(draft.phoneNumber))),[clients,session,draft]);
+  // Reminders the signed-in user can change: their own, and for the head of the
+  // realm anyone's in it. Done or past makes no difference.
+  const canEdit=r=>!!(r.mine||r.editable);
+  // The project and campaign of a regular user's reminder come from its client:
+  // the head of the realm edits such a reminder without choosing them.
+  const writerAdmin=d=>!d?.byOwner||!!people.find(p=>p.id===d.ownerId)?.isAdmin;
   // Reminders the signed-in user can pick up and drop on another day.
   function dropOn(key){
     const moved=dragging;
@@ -151,7 +162,7 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
     setSelected(key);setFlash(moved.id);
     patch(moved,{dueDate:key});
   }
-  const dragProps=r=>r.mine?{draggable:true,
+  const dragProps=r=>canEdit(r)?{draggable:true,
     onDragStart:e=>{e.stopPropagation();e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',actionLabel(r.action));setDragging(r);},
     onDragEnd:()=>{setDragging(null);setOver(null);}}:{};
   const open=reminders.filter(r=>!r.done);
@@ -166,7 +177,7 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
     {/* One compact bar on top, like the Board, so the month and the notes get the screen. */}
     <header className="crm-topbar">
       {subtabs}
-      <div className="crm-topbar-title" title={admin?'Reminders of everyone you manage. Yours can be edited here.':'Your reminders. On its date, a reminder shows in the notification bell.'}>
+      <div className="crm-topbar-title" title={admin?'Reminders of everyone you manage. Yours can be edited here, done or past.':'Your reminders. On its date, a reminder shows in the notification bell.'}>
         <h1>Calendar</h1><span>{!data?'Loading…':shownCount+' reminder'+(shownCount===1?'':'s')+' in view'}
           {(project||campaign)&&<span className="crm-narrowed"> · {[project&&filterLabel('projects',lists.projects,project),campaign&&filterLabel('campaigns',lists.campaigns,campaign)].filter(Boolean).join(' · ')}</span>}</span></div>
       <div className="crm-filters">
@@ -242,13 +253,13 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
             {r.note&&<p>{r.note}</p>}
             {client&&<div className="crm-note-stage"><small>Board{client.stage==='new'?' · New':''}</small>
               <StageSwitch compact stage={client.stage} busy={staging===client.id} onChange={next=>moveStage(client,next)} label={'Board stage of +'+r.phoneNumber}/></div>}
-            {!r.mine&&<small className="crm-note-owner"><Icon name="person" size={12}/>{r.shared?'From ':''}{r.name||r.username}{r.shared?' · shared with you':''}</small>}
+            {!r.mine&&<small className={'crm-note-owner'+(r.editable?' editable':'')} title={r.editable?'You can change this reminder as the head of the account':undefined}><Icon name="person" size={12}/>{r.shared?'From ':''}{r.name||r.username}{r.shared?' · shared with you':''}</small>}
             <footer>
-              {r.mine?<label className="crm-done"><input type="checkbox" checked={r.done} onChange={e=>patch(r,{done:e.target.checked})}/><span className="crm-check" aria-hidden="true"><Icon name="check" size={13}/></span>Done</label>:<span className="crm-done">{r.done?'Done':'Open'}</span>}
+              {canEdit(r)?<label className="crm-done"><input type="checkbox" checked={r.done} onChange={e=>patch(r,{done:e.target.checked})}/><span className="crm-check" aria-hidden="true"><Icon name="check" size={13}/></span>Done</label>:<span className="crm-done">{r.done?'Done':'Open'}</span>}
               <span className="row-actions">
                 {r.phoneNumber&&r.session&&onOpenChat&&<button type="button" className="row-icon" title="Open chat" aria-label={'Open chat with +'+r.phoneNumber} onClick={()=>onOpenChat(r)}><Icon name="chat" size={15}/></button>}
-                {r.mine&&<button type="button" className="row-icon" title="Edit" aria-label="Edit reminder" onClick={()=>setDraft(reminderDraft(r))}><Icon name="edit" size={15}/></button>}
-                {r.mine&&<button type="button" className="row-icon danger" title="Delete" aria-label="Delete reminder" onClick={()=>remove(r)}><Icon name="trash" size={15}/></button>}
+                {canEdit(r)&&<button type="button" className="row-icon" title="Edit" aria-label="Edit reminder" onClick={()=>setDraft(reminderDraft(r))}><Icon name="edit" size={15}/></button>}
+                {canEdit(r)&&<button type="button" className="row-icon danger" title="Delete" aria-label="Delete reminder" onClick={()=>remove(r)}><Icon name="trash" size={15}/></button>}
               </span>
             </footer>
           </article>;})}
@@ -260,7 +271,7 @@ export default function Calendar({id,labelledBy,admin,subtabs,focus,onOpenChat})
         </div>
       </aside>
     </div>
-    {draft&&<ReminderDialog key={draft.id??'new'} draft={draft} clients={pickable} aliases={aliases} admin={admin} lists={lists} onClose={()=>setDraft(null)} onClientChanged={loadClients}
+    {draft&&<ReminderDialog key={draft.id??'new'} draft={draft} clients={pickable} aliases={aliases} admin={admin&&writerAdmin(draft)} lists={lists} onClose={()=>setDraft(null)} onClientChanged={loadClients}
       onSaved={saved=>{setDraft(null);setSelected(saved.dueDate);setMonth(monthStart(fromDate(saved.dueDate)));changed();}}/>}
   </section>;
 }

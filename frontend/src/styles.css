@@ -1280,3 +1280,30 @@ main:not(.auth-screen),.admin-panel{view-transition-name:workspace}
 .reply-bar button:hover{background:#d9ece2}
 @keyframes reply-in{from{opacity:0;transform:translateY(4px)}}
 @media(prefers-reduced-motion:reduce){.quoted-flash,.reply-bar{animation:none}}
+
+/* ===== Prime manager (Users.jsx, owner of the realm only) — begin ===== */
+.um-badge.prime{display:inline-flex;align-items:center;gap:4px;color:#5c3d00;background:linear-gradient(135deg,#fff0bf,#f5c542);box-shadow:inset 0 0 0 1px #d9a51f66}
+.um-badge.prime svg{flex:none}
+.row-icon.um-crown{color:#8a5a00}
+.row-icon.um-crown:not(:disabled):hover{color:#3b2300;border-color:#e0b13a;background:#fff3cc}
+.um-prime-dialog{width:min(calc(100% - 32px),480px)}
+.um-prime-mark{display:grid;place-items:center;width:44px;height:44px;margin-bottom:6px;border-radius:14px;color:#8a5a00;background:linear-gradient(135deg,#fff3cc,#ffe08a);box-shadow:0 4px 12px #b07a0029}
+.um-prime-list{display:grid;gap:6px;margin:8px 0 4px;padding-left:20px;font-size:14px;line-height:1.45;color:#2f4a40}
+.um-prime-wait{color:#6a7f75;font-style:italic}
+@media(forced-colors:active){.um-badge.prime{border:1px solid CanvasText}}
+/* ===== Prime manager — end ===== */
+
+/* ===== Chat header Labels picker (ChatLabelPicker.jsx, 9 December 2026) ===== */
+.chat-head .chat-crm-pick.labels{width:auto;flex:0 0 auto}
+.chat-head .chat-crm-pick.labels .dd-trigger.dd-trigger{gap:6px;padding-right:5px}
+.chat-head .chat-crm-pick.labels .dd-value{min-width:34px}
+.chat-label-dots{display:inline-flex;align-items:center;gap:4px;min-height:18px}
+.chat-label-dots i{width:12px;height:12px;margin-left:-6px;border-radius:50%;box-shadow:0 0 0 2px #fff,0 0 0 3px #183a341a}
+.chat-label-dots i:first-child{margin-left:0}
+.chat-label-dots b{margin-left:2px;font-size:11.5px;font-weight:700;color:#145c48}
+.chat-label-help{border-top:0;padding-top:8px}
+@media(max-width:680px){
+  .chat-head .chat-tools .chat-crm-pick:not(.labels){flex:1 1 30%}
+  .chat-head .chat-tools .chat-crm-pick.labels{order:3}
+}
+/* ===== end Chat header Labels picker ===== */

@@ -1,6 +1,6 @@
 import {Suspense,lazy,useEffect,useId,useMemo,useRef,useState} from 'react';
 import Icon from './Icon.jsx';
-import {matchReplies,useQuickReplies} from '../quick-replies.js';
+import {matchReplies,quickMediaFile,useQuickReplies} from '../quick-replies.js';
 import './quick-replies.css';
 
 // The "/" menu of the chat composer, as in the WhatsApp Business app: typing "/" at
@@ -8,14 +8,24 @@ import './quick-replies.css';
 // narrowed by what follows ("/tha" → /thanks). Up and Down choose, Enter or Tab
 // inserts the message in place of "/tha", Esc closes it until the text changes.
 // A click inserts too. Admins also get "Manage quick replies" (QuickRepliesDialog).
+// A reply with a photo or video also fetches it (quickMediaFile, through the open number's
+// route) and hands it to attach([file]), App.jsx's addFiles, so it joins the message being
+// written with the text as its caption. While it loads a small note shows above the composer;
+// if it fails the note says why and the inserted text stays. A file arriving after another
+// chat or number was opened is not attached.
 const ManageDialog=lazy(()=>import('./QuickRepliesDialog.jsx'));
 const TOKEN=/(^|\s)\/([\p{L}\p{N}_-]{0,25})$/u;
-export function useQuickReplyMenu({session,admin,message,setMessage,textarea,disabled}){
+export function useQuickReplyMenu({session,admin,message,setMessage,textarea,disabled,chatKey='',attach}){
   const store=useQuickReplies(session);
   const [caret,setCaret]=useState(0);
   const [closedAt,setClosedAt]=useState(null);   // the text when Esc was pressed
   const [active,setActive]=useState(0);
   const [managing,setManaging]=useState(false);
+  // The photo or video of a picked reply: {busy, text} while loading, {error, text} on failure.
+  const [mediaNote,setMediaNote]=useState(null);
+  const attachRef=useRef(attach);attachRef.current=attach;
+  const chatRef=useRef(chatKey);chatRef.current=chatKey;
+  const fetching=useRef({run:0,controller:null});
   const listId=useId();
   const token=useMemo(()=>{
     const before=message.slice(0,Math.min(caret,message.length)),found=TOKEN.exec(before);
@@ -28,11 +38,39 @@ export function useQuickReplyMenu({session,admin,message,setMessage,textarea,dis
   useEffect(()=>setActive(0),[token?.query,open]);
   const scroller=useRef(null);
   useEffect(()=>{scroller.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:'nearest'});},[active]);
+  // Another number (or leaving the chat view): a file still loading is no longer wanted.
+  useEffect(()=>{
+    const state=fetching.current;
+    setMediaNote(null);
+    return ()=>{state.run++;state.controller?.abort();};
+  },[session]);
+  useEffect(()=>{
+    if(!mediaNote?.error)return;
+    const timer=setTimeout(()=>setMediaNote(null),9000);
+    return ()=>clearTimeout(timer);
+  },[mediaNote]);
+  async function addMedia(reply){
+    const state=fetching.current,run=++state.run,chat=chatRef.current;
+    state.controller?.abort();
+    const controller=state.controller=new AbortController();
+    const noun=reply.media.kind==='video'?'video':'photo';
+    setMediaNote({busy:true,text:'Adding the '+noun+' of /'+reply.shortcut+'…'});
+    try{
+      const file=await quickMediaFile(session,reply,{signal:controller.signal});
+      if(run!==state.run)return;
+      if(chatRef.current!==chat){setMediaNote({error:true,text:'The '+noun+' of /'+reply.shortcut+' was not added: another chat is open now.'});return;}
+      attachRef.current?.([file]);
+      setMediaNote(null);
+    }catch(err){
+      if(run===state.run && !controller.signal.aborted)setMediaNote({error:true,text:'The '+noun+' of /'+reply.shortcut+' could not be added. '+(err.message||'')+' The text was kept.'});
+    }
+  }
   function insert(reply){
     const end=token.start+1+token.query.length;
     const next=message.slice(0,token.start)+reply.message+message.slice(end),at=token.start+reply.message.length;
     setMessage(next);setCaret(at);
     requestAnimationFrame(()=>{const field=textarea.current;if(field){field.focus();field.setSelectionRange(at,at);}});
+    if(reply.media && attach)addMedia(reply);
   }
   // Called first by the textarea's onKeyDown: true when the menu used the key.
   function onKeyDown(event){
@@ -59,10 +97,17 @@ export function useQuickReplyMenu({session,admin,message,setMessage,textarea,dis
       :<ul id={listId} role="listbox" aria-label="Quick replies" ref={scroller}>
         {matches.map((reply,index)=><li key={reply.id} id={listId+'-'+index} role="option" aria-selected={index===Math.min(active,matches.length-1)}
           onMouseDown={event=>event.preventDefault()} onMouseEnter={()=>setActive(index)} onClick={()=>insert(reply)}>
-          <strong>/{reply.shortcut}</strong><span>{reply.message}</span></li>)}
+          <strong>/{reply.shortcut}</strong><span>{reply.media && <i className="quick-media-mark" role="img" aria-label={reply.media.kind==='video'?'With a video':'With a photo'}
+            title={reply.media.kind==='video'?'Adds a video':'Adds a photo'}><Icon name={reply.media.kind==='video'?'video':'image'} size={13}/></i>}
+            {reply.message || <em>{reply.media?.kind==='video'?'Video only':'Photo only'}</em>}</span></li>)}
       </ul>}
       <div className="quick-foot"><small><kbd>↑</kbd><kbd>↓</kbd> choose · <kbd>Enter</kbd> insert · <kbd>Esc</kbd> close</small>
         {admin && <button type="button" onMouseDown={event=>event.preventDefault()} onClick={()=>{setClosedAt(message);setManaging(true);}}><Icon name="edit" size={14}/>Manage</button>}</div>
+    </div>}
+    {!open && mediaNote && <div className={'quick-status'+(mediaNote.error?' error':'')} role={mediaNote.error?'alert':'status'}>
+      {mediaNote.busy ? <span className="quick-spinner" aria-hidden="true"/> : <Icon name="alert" size={14}/>}
+      <span>{mediaNote.text}</span>
+      {mediaNote.error && <button type="button" aria-label="Dismiss" onMouseDown={event=>event.preventDefault()} onClick={()=>setMediaNote(null)}><Icon name="close" size={13}/></button>}
     </div>}
   </>;
   // Rendered by the chat view OUTSIDE the composer's <form>: React passes events up through
