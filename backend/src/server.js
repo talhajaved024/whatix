@@ -15,6 +15,7 @@ import { sentMessages, validMessageId } from './sent-messages.js';
 import { businessLabelRoutes } from './business-labels.js';
 import { labelBoard, boardView } from './label-board.js';
 import { messageStore } from './message-store.js';
+import { messageCatchup } from './message-catchup.js';
 import { connectDatabase } from './sqlite.js';
 import { labelDeletionRoutes } from './label-deletion.js';
 import { personalChats } from './personal-chats.js';
@@ -86,6 +87,11 @@ const {db,cipher}=await openWhatix({
 const storePath=resolve(process.env.WHATIX_DB_PATH || join(dataDir,'whatix.db'));
 const storeDb=process.env.WHATIX_DB_PATH===':memory:'?db:await connectDatabase(storePath);
 const STORE_MESSAGES=process.env.MESSAGE_STORE!=='off';
+// Every connected number keeps its WAHA event socket open, with or without anyone
+// signed in, and reads back what it missed after a gap (message-catchup.js), so the
+// message copy and the unread counts built on it are complete. WAHA_ALWAYS_LISTEN=off
+// switches it off; off in tests (NODE_ENV=test), whose mock WAHAs count requests.
+const LISTEN_ALWAYS=STORE_MESSAGES && (process.env.WAHA_ALWAYS_LISTEN ?? (process.env.NODE_ENV==='test'?'off':'on'))!=='off';
 const accounts=accountStore(db,USERNAME,cipher);
 // What each Outsider's realm runs on: a demo, then a monthly subscription (subscriptions.js).
 const subscriptions=subscriptionStore(db);
@@ -2007,6 +2013,8 @@ async function createInboxRouter(SESSION){
   // Looked up once: a phone learnt for a linked ID is kept in the database
   // (message-store.js) and answered from there after a restart, without asking WAHA.
   const store=messageStore({db:storeDb,session:SESSION,enabled:STORE_MESSAGES,account:()=>access.identity({maxAgeMs:60000}).catch(()=>null)});
+  // Messages that came while nobody was listening are read back when the socket opens.
+  const catchup=LISTEN_ALWAYS?messageCatchup({base:WAHA,session:SESSION,headers:wahaHeaders,store,account:()=>access.identity({maxAgeMs:60000}).catch(()=>null)}):null;
   const lidPhoneOf=async id=>{
     const lid=/^(\d+)@lid$/.exec(id)?.[1];
     const kept=lid?await store.phoneOfLid(lid).catch(()=>null):null;
@@ -2086,7 +2094,7 @@ async function createInboxRouter(SESSION){
   });
   // How Whatix's own copy of this number's messages and contacts is doing (message-store.js).
   app.get('/api/message-store',adminAccess,async(_req,res)=>{
-    try{res.set('Cache-Control','no-store').json(await store.status());}
+    try{res.set('Cache-Control','no-store').json({...await store.status(),catchup:catchup?.status()??null});}
     catch{res.status(503).json({error:'The message store is unavailable.'});}
   });
   // The CRM board's Labels view (label-board.js): this number's WhatsApp Business
@@ -2373,8 +2381,11 @@ async function createInboxRouter(SESSION){
       calls.observe(event);
     },
     // While the socket is closed, messages are not seen: the chat list knows to check.
-    onState:open=>chats.watch(open)
+    onState:open=>{chats.watch(open);catchup?.state(open);}
   });
+  // Always listening: a subscriber of the server's own keeps the socket open (and
+  // reconnecting) when no browser has this number open, e.g. overnight.
+  if(LISTEN_ALWAYS)upstream.subscribe({event(){},ready(){},lost(){}});
   app.get('/api/incoming-text',(req,res)=>{
     res.setHeader('Content-Type','text/event-stream');res.setHeader('Cache-Control','no-cache, no-transform');res.setHeader('Connection','keep-alive');res.setHeader('X-Accel-Buffering','no');res.flushHeaders();res.write('retry: 3000\n\n');
     // Waiting-client notifications, limited to chats this user can see: admins
@@ -2487,9 +2498,9 @@ async function createInboxRouter(SESSION){
     }catch{ /* read on first use instead */ }
   },5000+Math.random()*20000).unref();
   // The number left this session (number-retirement.js): drop what is held for it in memory.
-  app.forget=async()=>{await broadcasts.clear();await store.erase().catch(()=>console.error('Stored messages of a removed number could not be erased'));reads.forgetAll();chats.reset();recipientsSeen.reset();photos.reset();board.reset();phones.invalidate(SESSION);identityAnswer=null;};
+  app.forget=async()=>{await broadcasts.clear();await store.erase().catch(()=>console.error('Stored messages of a removed number could not be erased'));catchup?.reset();reads.forgetAll();chats.reset();recipientsSeen.reset();photos.reset();board.reset();phones.invalidate(SESSION);identityAnswer=null;};
   // The number was removed: its WAHA socket closes at once (it otherwise lingers after the last stream).
-  app.shutdown=()=>{store.close().catch(()=>{});broadcasts.close();upstream.close();if(!primary)auto?.stop();};
+  app.shutdown=()=>{catchup?.stop();store.close().catch(()=>{});broadcasts.close();upstream.close();if(!primary)auto?.stop();};
   return app;
 }
 const defaultSession=SESSION;
@@ -2509,9 +2520,10 @@ await seedAdminNumbers().catch(()=>{});
 app.use(await inboxRouter(SESSION));
 // Restart durable broadcast workers even if no admin has reopened the inbox yet.
 for(const name of await inboxRegistry.keys())if(validInboxName(name) && name!==SESSION)await inboxRouter(name);
-// With automatic replies on, every connected number must be listening, also one
-// nobody has opened yet (a number paired a moment ago): its inbox is started here.
-if(awayOn || busyOn){
+// With automatic replies on, or always listening (LISTEN_ALWAYS), every connected
+// number must be listening, also one nobody has opened yet (a number paired a moment
+// ago): its inbox is started here.
+if(awayOn || busyOn || LISTEN_ALWAYS){
   const startInboxes=async()=>{
     try{
       for(const row of await directory()){

@@ -76,6 +76,8 @@ export function messageStore({db,session,account,enabled=true,flushMs=400,batch=
   async function write(items,phone){
     await db.transaction(async s=>{
       for(const item of items){
+        // Read from WAHA for a phone (catch-up): never filed under another one.
+        if(item.expect && item.expect!==phone){stats.dropped++;continue;}
         if(item.receipt){
           const {changes}=await s.run('UPDATE wa_messages SET ack=? WHERE session=? AND account=? AND message_id=? AND (ack IS NULL OR ack<?)',[item.ack,session,phone,item.id,item.ack]);
           stats.receipts+=changes;
@@ -137,6 +139,25 @@ export function messageStore({db,session,account,enabled=true,flushMs=400,batch=
       const row=messageRow({...msg,fromMe:msg.fromMe??true,timestamp:msg.timestamp??Math.floor(now()/1000)},typeof chatId==='string'?chatId.replace(/@s\.whatsapp\.net$/,'@c.us'):undefined);
       if(row)push({row});
     },
+    // Messages read back from WAHA after a gap in listening (message-catchup.js),
+    // for the phone they were read for: if the session is paired to another phone
+    // by the time they are written, they are dropped.
+    backfill(chatId,messages,phone){
+      if(!enabled || closed || !Array.isArray(messages) || !phone)return 0;
+      const chat=typeof chatId==='string'?chatId.replace(/@s\.whatsapp\.net$/,'@c.us'):null;
+      let queued=0;
+      for(const msg of messages){const row=messageRow(msg,chat);if(row){push({row,expect:String(phone)});queued++;}}
+      return queued;
+    },
+    // The time (seconds) of the newest customer message kept for this phone before
+    // `before` (seconds), or null: where listening last left off. One step of the
+    // partial index wa_messages_incoming.
+    async latest(phone,before=Number.MAX_SAFE_INTEGER){
+      if(!enabled || !phone)return null;
+      const row=await db.use(s=>s.get('SELECT MAX(ts) AS ts FROM wa_messages WHERE session=? AND account=? AND from_me=0 AND ts<?',[session,String(phone),before]));
+      return Number.isSafeInteger(row?.ts)?row.ts:null;
+    },
+    get queued(){return queue.length;},
     flush,
     // Newest first, older than `before` ({ts,id} of the last row of the page before).
     async page(chatId,{before=null,limit=30}={}){
