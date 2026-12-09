@@ -80,8 +80,9 @@ For a VPS cutover, stop the old Whatix backend before taking the final copy of `
 | 23 | Renewal requests (`renewalRequestSchema`): `renewal_requested_at`, `renewal_request_tries`, `renewal_note` on `subscriptions`. |
 | 24 | Payment receipts (`receiptSchema`): `subscriptions.renewal_kind` and the `subscription_receipts` table. |
 | 25 | Prime managers and quick-reply media (`primeQuickMediaSchema`): the `prime_managers` and `quick_reply_media` tables. See [Prime manager, CRM renaming, reminders, quick-reply media](#prime-manager-crm-renaming-reminders-quick-reply-media-9-december-2026). |
+| 26 | Several photos and videos per quick reply (`quickMediaFilesSchema`): `quick_reply_media` is rebuilt with `file_id` and `position`, key `(namespace, reply_id, file_id)`. Each existing file keeps `file_id = reply_id` at position 0. See [Several photos and videos per quick reply](#several-photos-and-videos-per-quick-reply-9-december-2026). |
 
-`SCHEMA_VERSION` in `src/sqlite.js` is currently **25**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
+`SCHEMA_VERSION` in `src/sqlite.js` is currently **26**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
 
 **Other per-user and per-number state in `app_records`** (key-value rows, `namespace` + `record_key`; no schema change):
 
@@ -1317,3 +1318,22 @@ Tests: `tests/message-catchup.test.js` (5: messages from the gap counted as unre
 - `tests/quick-replies.test.js`: media checks, the cap, detach rules, removal with the reply, HTTP routes and roles, headers, the 413 limit, and erasure with the number.
 
 172 tests pass. Not checked against the real WAHA: `@lid` senders depend on the linked-ID lookup already used by the chat list.
+
+## Several photos and videos per quick reply (9 December 2026)
+
+`src/quick-replies.js`, schema 26 (`quickMediaFilesSchema`). This replaces the earlier rule of one file per reply.
+- **What a reply carries:** up to `MEDIA_PER_REPLY` (10) photos and videos, kept in the order they were added (`position`). Each file has its own random `file_id` (16 hex characters). The per-file checks are unchanged: JPEG, PNG, WebP or GIF up to 5 MB and 6,000 px a side, MP4 up to 16 MB, recognised by their first bytes. So is the cap of 200 MB per number across all replies.
+- **Lists:** each reply carries `files:[{id,kind,mime,size,filename}]`. It also keeps `media`, the first file without its ID, or null, so clients written for one file keep working (the mobile app until it is updated).
+- **Routes** (each inbox router):
+
+| Route | Who | Contract |
+| --- | --- | --- |
+| `POST /api/quick-replies/:id/media` | admins | Raw bytes plus `X-File-Name`. Adds one file after the others and answers the reply (201). 409 at 10 files, or when the number's 200 MB would be passed. |
+| `PUT /api/quick-replies/:id/media` | admins | Unchanged route, but now **replaces all** of the reply's files with this one (what single-file clients mean). |
+| `DELETE /api/quick-replies/:id/media/:fileId` | admins | Removes one file. 404 if it is not on the reply. A reply with no text keeps its last file (409). |
+| `DELETE /api/quick-replies/:id/media` | admins | Removes all files (409 when the reply has no text). |
+| `GET /api/quick-replies/:id/media/:fileId` | anyone who may open the number | One file, with the same headers as before. Without `:fileId`, the first. `campaign-access.js` lets a regular user who holds the number reach both forms. |
+
+- **Storage and cost:** one row per file. Every query is a range of the primary key. Listing never selects `data`, which is the last column, so a list reads no file bytes. Writes stay serialised per number.
+- **Erasure:** unchanged. Deleting a reply deletes all its files, and a number leaving deletes its namespace.
+- **Tests:** `tests/quick-replies.test.js` covers order, IDs, fetching by ID, removing one, the cap of 10, the last file of a reply with no text, PUT replacing all, the per-number total, deletion with the reply, the schema 26 upgrade keeping an old file as the first, and the HTTP routes and roles (POST, GET by ID, DELETE by ID, 403 for a regular user writing and for someone without the number). 174 tests pass.

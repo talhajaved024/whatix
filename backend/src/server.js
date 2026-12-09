@@ -1878,19 +1878,28 @@ async function createInboxRouter(SESSION){
   app.delete('/api/quick-replies/:id',adminAccess,async(req,res)=>{
     try{await quick.remove(req.params.id);res.sendStatus(204);}catch(error){quickFailed(res,error,'deleted');}
   });
-  // A reply's photo or video (9 December 2026). Admins attach it as the raw file
-  // (X-File-Name: its name, URI-encoded); the body is read only after the role check.
-  // Everyone who may open the number fetches it when they pick the reply: never
-  // cached, never readable by another site, always a download (never run inline).
+  // A reply's photos and videos (9 December 2026; several per reply since schema 26).
+  // Admins send each as the raw file (X-File-Name: its name, URI-encoded); the body is
+  // read only after the role check. POST adds one after the others; PUT replaces them
+  // all with one (the single-file route older clients use). DELETE …/media/:fileId
+  // removes one, DELETE …/media all. Everyone who may open the number fetches them when
+  // they pick the reply: never cached, never readable by another site, always a
+  // download (never run inline). …/media without a file ID is the first.
+  app.post('/api/quick-replies/:id/media',adminAccess,mediaBody,async(req,res)=>{
+    try{res.status(201).json(await quick.addFile(req.params.id,req.body,req.get('X-File-Name')));}catch(error){quickFailed(res,error,'saved');}
+  });
   app.put('/api/quick-replies/:id/media',adminAccess,mediaBody,async(req,res)=>{
     try{res.json(await quick.attach(req.params.id,req.body,req.get('X-File-Name')));}catch(error){quickFailed(res,error,'saved');}
   });
   app.delete('/api/quick-replies/:id/media',adminAccess,async(req,res)=>{
     try{res.json(await quick.detach(req.params.id));}catch(error){quickFailed(res,error,'saved');}
   });
-  app.get('/api/quick-replies/:id/media',async(req,res)=>{
+  app.delete('/api/quick-replies/:id/media/:fileId',adminAccess,async(req,res)=>{
+    try{res.json(await quick.removeFile(req.params.id,req.params.fileId));}catch(error){quickFailed(res,error,'saved');}
+  });
+  app.get(['/api/quick-replies/:id/media','/api/quick-replies/:id/media/:fileId'],async(req,res)=>{
     try{
-      const file=await quick.media(req.params.id);
+      const file=await quick.media(req.params.id,req.params.fileId);
       if(!file)return res.status(404).json({error:'This quick reply has no photo or video.'});
       res.set({'Content-Type':file.mime,'Content-Length':String(file.size),'Cache-Control':'private, no-store',
         'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(file.filename),

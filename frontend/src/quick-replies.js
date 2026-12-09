@@ -9,9 +9,11 @@ import {SESSION,onInboxChange} from './inbox.js';
 // (wiped at sign-out). A change made here rereads it at once (QUICK_CHANGED).
 // /api/quick-replies is a per-number route: authorizedFetch sends it to the open inbox.
 //
-// A reply may carry one photo or video (9 December 2026): `media` {kind, mime, size, filename}
-// in the list, the bytes at /api/quick-replies/:id/media. Picking such a reply fetches the
-// file (quickMediaFile) and adds it to the message being written; the text becomes its caption.
+// A reply may carry photos and videos (9 December 2026; several since schema 26, at most
+// QUICK_MEDIA_MAX, in order): `files` [{id, kind, mime, size, filename}] in the list, each
+// one's bytes at /api/quick-replies/:id/media/:fileId. Picking such a reply fetches them
+// (quickMediaFile) and adds them to the message being written; the text is the first one's caption.
+// A server from before schema 26 sends only `media` (one file, no ID): read as one file.
 const FRESH=60000;
 const cache=new Map();   // session -> {at, replies}
 export const QUICK_CHANGED='whatix:quick-replies-changed';
@@ -22,6 +24,7 @@ export const QUICK_MEDIA={
   image:{types:['image/jpeg','image/png','image/webp','image/gif'],max:5*1024*1024,noun:'photo'},
   video:{types:['video/mp4'],max:16*1024*1024,noun:'video'}
 };
+export const QUICK_MEDIA_MAX=10;   // per reply, as the server allows
 export const QUICK_MEDIA_ACCEPT=[...QUICK_MEDIA.image.types,...QUICK_MEDIA.video.types].join(',');
 const MAX_SIDE=6000;
 const kindOf=type=>QUICK_MEDIA.image.types.includes(type)?'image':QUICK_MEDIA.video.types.includes(type)?'video':null;
@@ -36,10 +39,23 @@ function tidyMedia(media){
   if(!kind || !QUICK_MEDIA[kind].types.includes(media.mime))return null;
   const size=Number(media.size);
   if(!Number.isSafeInteger(size) || size<=0 || size>QUICK_MEDIA[kind].max)return null;
-  return {kind,mime:media.mime,size,filename:cleanName(media.filename,kind)};
+  const id=typeof media.id==='string' && /^[a-f0-9]{16}$/.test(media.id)?media.id:null;
+  return {id,kind,mime:media.mime,size,filename:cleanName(media.filename,kind)};
+}
+function tidyFiles(row){
+  const files=Array.isArray(row.files)?row.files.map(tidyMedia).filter(file=>file?.id).slice(0,QUICK_MEDIA_MAX):null;
+  if(files)return files;
+  const one=tidyMedia(row.media);
+  return one?[one]:[];
 }
 const tidyReply=row=>row && typeof row.id==='string' && /^[A-Za-z0-9_-]{1,64}$/.test(row.id) && typeof row.shortcut==='string' && typeof row.message==='string'
-  ?{...row,media:tidyMedia(row.media)}:null;
+  ?(({media,...rest})=>({...rest,files:tidyFiles(row)}))(row):null;
+// "2 photos and a video", for lists, notes and screen readers.
+export function filesText(files){
+  const count=kind=>files.filter(file=>file.kind===kind).length,photos=count('image'),videos=count('video');
+  const part=(n,noun)=>n?(n===1?'a '+noun:n+' '+noun+'s'):'';
+  return [part(photos,'photo'),part(videos,'video')].filter(Boolean).join(' and ');
+}
 
 // The fetched photos and videos of picked replies, kept a few minutes in this tab so picking
 // the same reply again costs nothing: number|id|size|name -> {at, file}. At most MEDIA_BUDGET
@@ -81,9 +97,11 @@ export const quickApi={
   add:async(session,body)=>{const saved=await call('',{method:'POST',body});changed(session);return tidyReply(saved);},
   update:async(session,id,body)=>{const saved=await call(replyPath(id),{method:'PUT',body});changed(session);return tidyReply(saved);},
   remove:async(session,id)=>{await call(replyPath(id),{method:'DELETE'});changed(session);},
-  // The photo or video of a reply, as the raw file (replaces the one it had).
-  attach:async(session,id,file)=>{const saved=await call(replyPath(id)+'/media',{method:'PUT',raw:file});changed(session);return tidyReply(saved);},
-  detach:async(session,id)=>{const saved=await call(replyPath(id)+'/media',{method:'DELETE'});changed(session);return tidyReply(saved);}
+  // One more photo or video, as the raw file, after the reply's others. `quiet` leaves the
+  // reread to the caller (several uploads in a row announce once, with changed()).
+  addFile:async(session,id,file,{quiet=false}={})=>{const saved=await call(replyPath(id)+'/media',{method:'POST',raw:file});if(!quiet)changed(session);return tidyReply(saved);},
+  removeFile:async(session,id,fileId,{quiet=false}={})=>{const saved=await call(replyPath(id)+'/media/'+encodeURIComponent(fileId),{method:'DELETE'});if(!quiet)changed(session);return tidyReply(saved);},
+  changed
 };
 
 // Checks a file chosen for a reply before it is sent: '' when fine, otherwise what is wrong.
@@ -105,20 +123,19 @@ export async function quickFileProblem(file){
   return '';
 }
 
-// The photo or video of a reply as a File (its name and type), for the message being written.
-// Read through the open number's route, exactly as the list is. session: the number the reply
-// belongs to; an answer arriving after the number changed is dropped.
-export async function quickMediaFile(session,reply,{signal}={}){
-  const about=reply?.media;
+// One photo or video of a reply (`about`, one of its files) as a File (its name and type), for
+// the message being written. Read through the open number's route, exactly as the list is.
+// session: the number the reply belongs to; an answer arriving after the number changed is dropped.
+export async function quickMediaFile(session,replyId,about,{signal}={}){
   if(!about)throw new Error('This quick reply has no photo or video.');
-  const key=session+'|'+reply.id+'|'+about.size+'|'+about.filename;
+  const key=session+'|'+replyId+'|'+(about.id||'')+'|'+about.size+'|'+about.filename;
   const known=media.get(key);
   if(known && Date.now()-known.at<MEDIA_FRESH)return known.file;
   if(known)media.delete(key);
   if(session!==SESSION)throw new Error('Another WhatsApp number is open now.');
   const generation=mediaGeneration;
   let response;
-  try{response=await authorizedFetch('/api/quick-replies'+replyPath(reply.id)+'/media',{cache:'no-store',signal});}
+  try{response=await authorizedFetch('/api/quick-replies'+replyPath(replyId)+'/media'+(about.id?'/'+about.id:''),{cache:'no-store',signal});}
   catch(err){if(signal?.aborted)throw err;throw new Error(OFFLINE);}
   if(!response.ok){
     const data=await response.json().catch(()=>null);

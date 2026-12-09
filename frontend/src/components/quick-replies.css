@@ -43,7 +43,7 @@
 .quick-confirm button.danger{color:#fff;background:#b2392d;border-color:#b2392d}
 
 /* Quick replies with a photo or video (9 December 2026). */
-.quick-media-mark{display:inline-grid;place-items:center;vertical-align:-2px;margin-right:5px;color:#167456;font-style:normal}
+.quick-media-mark{display:inline-flex;align-items:center;gap:2px;vertical-align:-2px;margin-right:5px;color:#167456;font-style:normal}
 .quick-menu li span em{font-style:italic;color:#6a7f75}
 /* The note above the composer while a picked reply's file loads, or why it failed. */
 .quick-status{position:absolute;z-index:4;left:0;bottom:calc(100% + 8px);display:flex;align-items:center;gap:8px;max-width:min(100%,520px);padding:7px 10px 7px 12px;
@@ -66,21 +66,27 @@
   background:#f3faf6;border:1px dashed #9fd2b9;border-radius:10px;cursor:pointer}
 .quick-media-add:hover:not(:disabled){background:#e3f4e9;border-style:solid}
 .quick-media-add:disabled{opacity:.6;cursor:default}
-.quick-media-card{display:flex;align-items:stretch;gap:12px;padding:8px;border:1px solid #d6e4da;border-radius:12px;background:#f8fbf9}
-.quick-media-preview{position:relative;flex:none;display:grid;place-items:center;width:112px;height:84px;overflow:hidden;border-radius:9px;background:#e6efe9}
+/* Several per reply (schema 26): tiles in send order, wrapping. */
+.quick-media-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;margin:0;padding:0;list-style:none}
+.quick-media-tile{display:grid;gap:2px;min-width:0;padding:6px;border:1px solid #d6e4da;border-radius:12px;background:#f8fbf9}
+.quick-media-tile.dropped .quick-media-preview{opacity:.4;filter:grayscale(1)}
+.quick-media-tile.dropped{border-style:dashed}
+.quick-media-preview{position:relative;display:grid;place-items:center;width:100%;aspect-ratio:4/3;overflow:hidden;border-radius:9px;background:#e6efe9}
 .quick-media-preview img,.quick-media-preview video{width:100%;height:100%;object-fit:cover;display:block;background:#0b1d18}
 .quick-media-placeholder{display:grid;justify-items:center;gap:3px;color:#52675e}
 .quick-media-placeholder small{font-size:11px}
+.quick-media-placeholder .quick-link{font-size:12px}
 .quick-media-busy{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;font-weight:700;color:#fff;background:#0b1d18a6}
 .quick-media-busy .quick-spinner{border-color:#ffffff55;border-top-color:#fff}
-.quick-media-info{display:grid;align-content:center;gap:3px;min-width:0;flex:1}
-.quick-media-info strong{overflow:hidden;font-size:13.5px;text-overflow:ellipsis;white-space:nowrap;color:#183a34}
-.quick-media-info small{font-size:12px;color:#6a7f75}
-.quick-media-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:3px}
-.quick-media-actions button{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;font:inherit;font-size:12.5px;font-weight:700;color:#167456;background:#fff;border:1px solid #cdd8cf;border-radius:8px;cursor:pointer}
-.quick-media-actions button.danger{color:#b2392d}
-.quick-media-actions button:disabled{opacity:.6;cursor:default}
+.quick-media-remove{position:absolute;top:5px;right:5px;display:grid;place-items:center;width:24px;height:24px;padding:0;color:#fff;background:#0b1d18b3;border:0;border-radius:50%;cursor:pointer}
+.quick-media-remove:hover:not(:disabled){background:#b2392d}
+.quick-media-keep{position:absolute;inset:auto 6px 6px auto;padding:3px 10px;font:inherit;font-size:12px;font-weight:700;color:#167456;background:#fff;border:1px solid #9fd2b9;border-radius:8px;cursor:pointer;opacity:1;filter:none}
+.quick-media-remove:disabled,.quick-media-keep:disabled{opacity:.5;cursor:default}
+.quick-media-remove:focus-visible,.quick-media-keep:focus-visible{outline:2px solid #167456;outline-offset:2px}
+.quick-media-name{overflow:hidden;font-size:12.5px;font-weight:700;text-overflow:ellipsis;white-space:nowrap;color:#183a34}
+.quick-media-tile small{font-size:11.5px;color:#6a7f75}
 .quick-link{padding:0;font:inherit;font-weight:700;color:#167456;background:none;border:0;text-decoration:underline;cursor:pointer}
 .quick-media-badge{display:inline-flex;align-items:center;gap:4px;margin-left:8px;padding:1px 7px;font-size:11.5px;font-weight:700;color:#145c48;background:#e3f4e9;border-radius:999px;vertical-align:1px}
 .quick-list p.quick-no-text{font-style:italic;color:#6a7f75}
-@media(max-width:480px){.quick-media-card{flex-direction:column}.quick-media-preview{width:100%;height:150px}}
+@media(max-width:480px){.quick-media-tiles{grid-template-columns:repeat(auto-fill,minmax(96px,1fr))}}
+.quick-media-mark b{font-size:11px;font-weight:700}

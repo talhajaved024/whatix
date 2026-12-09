@@ -427,7 +427,21 @@ CREATE TABLE prime_managers(realm INTEGER PRIMARY KEY,user_id INTEGER NOT NULL R
 CREATE TABLE quick_reply_media(namespace TEXT NOT NULL,reply_id TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('image','video')),
  mime TEXT NOT NULL,size INTEGER NOT NULL,filename TEXT NOT NULL,data BLOB NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(namespace,reply_id));
 `;
-export const SCHEMA_VERSION=25;
+// Schema version 26 (9 December 2026): several photos and videos per quick reply.
+// quick_reply_media gains file_id (16 hex characters, random) and position (the order they
+// are sent in); the key becomes (namespace, reply_id, file_id). Existing rows keep their
+// file under file_id = reply_id at position 0. The data column stays last, so listing the
+// files (every column but data) never reads the file bytes.
+export const quickMediaFilesSchema=`
+CREATE TABLE quick_reply_media_files(namespace TEXT NOT NULL,reply_id TEXT NOT NULL,file_id TEXT NOT NULL,position INTEGER NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('image','video')),mime TEXT NOT NULL,size INTEGER NOT NULL,filename TEXT NOT NULL,created_at TEXT NOT NULL,
+ data BLOB NOT NULL,PRIMARY KEY(namespace,reply_id,file_id));
+INSERT INTO quick_reply_media_files(namespace,reply_id,file_id,position,kind,mime,size,filename,created_at,data)
+ SELECT namespace,reply_id,reply_id,0,kind,mime,size,filename,created_at,data FROM quick_reply_media;
+DROP TABLE quick_reply_media;
+ALTER TABLE quick_reply_media_files RENAME TO quick_reply_media;
+`;
+export const SCHEMA_VERSION=26;
 
 export function records(db,namespace){
   return {

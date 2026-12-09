@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { testDatabase } from './test-database.js';
-import { connectDatabase, records } from '../src/sqlite.js';
+import { connectDatabase, records, primeQuickMediaSchema, quickMediaFilesSchema } from '../src/sqlite.js';
 import { quickReplies, quickMediaStore, mediaName } from '../src/quick-replies.js';
 
 const status=promise=>promise.then(()=>200,error=>error.status);
@@ -19,7 +19,7 @@ test('quick replies: one list per number, unique shortcuts, capped',async t=>{
   const quick=quickReplies(records(db,'quick:one'),{max:3,clock:()=>Date.parse('2026-12-08T10:00:00Z')});
   assert.deepEqual(await quick.list(),[]);
   const thanks=await quick.add({shortcut:'/thanks',message:'  Thank you for contacting us!  '},'boss');
-  assert.deepEqual(thanks,{id:thanks.id,shortcut:'thanks',message:'Thank you for contacting us!',by:'boss',updatedAt:'2026-12-08T10:00:00.000Z',media:null});
+  assert.deepEqual(thanks,{id:thanks.id,shortcut:'thanks',message:'Thank you for contacting us!',by:'boss',updatedAt:'2026-12-08T10:00:00.000Z',media:null,files:[]});
   await quick.add({shortcut:'Address',message:'Office 4, Main Boulevard'},'boss');
   await quick.add({shortcut:'شکریہ',message:'آپ کا شکریہ'},'boss');           // any script
   assert.deepEqual((await quick.list()).map(row=>row.shortcut),['Address','thanks','شکریہ']);
@@ -77,6 +77,67 @@ test('quick replies carry one photo or video, checked, capped and removed with t
   assert.equal((await db.use(s=>s.get('SELECT COUNT(*) AS n FROM quick_reply_media'))).n,0);
   assert.equal(mediaName('',  'image'),'quick-reply.jpg');
   assert.equal(mediaName('%E0%A4','video'),'quick-reply.mp4');     // malformed encoding
+});
+
+test('quick replies carry several photos and videos, in order, up to ten',async t=>{
+  const db=await testDatabase(t);
+  const media=quickMediaStore(db,'quick:many');
+  const quick=quickReplies(records(db,'quick:many'),{media,mediaTotal:1000});
+  const promo=await quick.add({shortcut:'promo',message:'',withMedia:true},'boss');
+  const one=await quick.addFile(promo.id,png,'one.png');
+  const two=await quick.addFile(promo.id,mp4,'two.mp4');
+  const three=await quick.addFile(promo.id,png,'three.png');
+  assert.deepEqual(three.files.map(f=>[f.kind,f.filename]),[['image','one.png'],['video','two.mp4'],['image','three.png']]);
+  assert.ok(three.files.every(f=>/^[a-f0-9]{16}$/.test(f.id)));
+  assert.equal(new Set(three.files.map(f=>f.id)).size,3);
+  // `media` stays the first file, for clients that know only one.
+  assert.deepEqual(three.media,{kind:'image',mime:'image/png',size:png.length,filename:'one.png'});
+  assert.deepEqual((await quick.list())[0].files,three.files);
+  // Each one fetched by its own ID; without an ID, the first.
+  const [a,b]=three.files;
+  assert.equal((await quick.media(promo.id,b.id)).data.equals(mp4),true);
+  assert.equal((await quick.media(promo.id)).id,a.id);
+  assert.equal(await quick.media(promo.id,'0000000000000000'),null);
+  assert.equal(await quick.media(promo.id,'../x'),null);
+  // One taken away keeps the order of the rest; a new one goes last.
+  assert.deepEqual((await quick.removeFile(promo.id,b.id)).files.map(f=>f.filename),['one.png','three.png']);
+  assert.deepEqual((await quick.addFile(promo.id,mp4,'four.mp4')).files.map(f=>f.filename),['one.png','three.png','four.mp4']);
+  assert.equal(await status(quick.removeFile(promo.id,b.id)),404);
+  assert.equal(await status(quick.removeFile(promo.id,'nonsense')),404);
+  // At most ten on a reply.
+  for(let i=0;i<7;i++)await quick.addFile(promo.id,png,'p'+i+'.png');
+  assert.equal((await quick.list())[0].files.length,10);
+  assert.equal(await status(quick.addFile(promo.id,png,'eleven.png')),409);
+  // With no text the last one stays; with text it may go.
+  const left=(await quick.list())[0].files;
+  for(const file of left.slice(1))await quick.removeFile(promo.id,file.id);
+  assert.equal(await status(quick.removeFile(promo.id,left[0].id)),409);
+  await quick.update(promo.id,{shortcut:'promo',message:'Our sale'},'amy');
+  assert.deepEqual((await quick.removeFile(promo.id,left[0].id)).files,[]);
+  // The single-file route replaces them all with one.
+  await quick.addFile(promo.id,png,'x.png');await quick.addFile(promo.id,png,'y.png');
+  assert.deepEqual((await quick.attach(promo.id,mp4,'only.mp4')).files.map(f=>f.filename),['only.mp4']);
+  // The number's total counts every file.
+  const small=quickReplies(records(db,'quick:small'),{media:quickMediaStore(db,'quick:small'),mediaTotal:150});
+  const s1=await small.add({shortcut:'a',message:'a'},'boss');
+  await small.addFile(s1.id,mp4,'1.mp4');await small.addFile(s1.id,mp4,'2.mp4');
+  assert.equal(await status(small.addFile(s1.id,mp4,'3.mp4')),409);     // 64 * 3 > 150
+  // Deleting the reply takes all its files.
+  await quick.remove(promo.id);
+  assert.equal((await db.use(s=>s.get("SELECT COUNT(*) AS n FROM quick_reply_media WHERE namespace='quick:many'"))).n,0);
+});
+
+test('schema 26 keeps each reply\'s one photo or video as its first file',async t=>{
+  const db=await connectDatabase(':memory:');
+  t.after(()=>db.close());
+  await db.use(s=>s.exec('CREATE TABLE users(ID INTEGER PRIMARY KEY);'+primeQuickMediaSchema));
+  await db.use(s=>s.run("INSERT INTO quick_reply_media(namespace,reply_id,kind,mime,size,filename,data,created_at) VALUES('quick:x','0123456789abcdef','image','image/png',?,'old.png',?,'2026-12-09T00:00:00Z')",[png.length,png]));
+  await db.use(s=>s.exec(quickMediaFilesSchema));
+  const store=quickMediaStore(db,'quick:x');
+  assert.deepEqual(await store.files('0123456789abcdef'),[{replyId:'0123456789abcdef',id:'0123456789abcdef',position:0,kind:'image',mime:'image/png',size:png.length,filename:'old.png'}]);
+  assert.equal((await store.get('0123456789abcdef')).data.equals(png),true);
+  await store.add('0123456789abcdef',{id:'fedcba9876543210',kind:'video',mime:'video/mp4',filename:'new.mp4',data:mp4});
+  assert.deepEqual((await store.files('0123456789abcdef')).map(f=>[f.position,f.filename]),[[0,'old.png'],[1,'new.mp4']]);
 });
 
 test('quick replies follow the number gate and go with the number',{timeout:60000},async t=>{
@@ -159,6 +220,23 @@ test('quick replies follow the number gate and go with the number',{timeout:6000
   assert.equal((await list(alice)).body.replies[0].media.kind,'image');
   assert.equal((await call(alice,'DELETE','/quick-replies/'+made.body.id+'/media')).status,403);
   assert.equal((await call(admin,'DELETE','/quick-replies/'+made.body.id+'/media')).body.media,null);
+  // Several: POST adds one after the others; each is fetched and removed by its own ID.
+  const add=(Cookie,bytes,type,name)=>fetch(base+'/quick-replies/'+made.body.id+'/media',{method:'POST',headers:{Cookie,'Content-Type':type,'X-File-Name':encodeURIComponent(name)},body:bytes});
+  assert.equal((await add(alice,png,'image/png','a.png')).status,403);
+  assert.equal((await add(admin,png,'image/png','a.png')).status,201);
+  const second=await add(admin,mp4,'video/mp4','b.mp4');
+  assert.equal(second.status,201);
+  const files=(await second.json()).files;
+  assert.deepEqual(files.map(f=>f.filename),['a.png','b.mp4']);
+  assert.deepEqual((await list(alice)).body.replies[0].files.map(f=>f.filename),['a.png','b.mp4']);
+  const video=await fetch(base+'/quick-replies/'+made.body.id+'/media/'+files[1].id,{headers:{Cookie:alice}});
+  assert.equal(video.status,200);
+  assert.equal(video.headers.get('content-type'),'video/mp4');
+  assert.equal(Buffer.from(await video.arrayBuffer()).equals(mp4),true);
+  assert.equal((await fetch(base+'/quick-replies/'+made.body.id+'/media/'+files[1].id,{headers:{Cookie:bob}})).status,403);
+  assert.equal((await fetch(base+'/quick-replies/'+made.body.id+'/media/0000000000000000',{headers:{Cookie:alice}})).status,404);
+  assert.equal((await call(alice,'DELETE','/quick-replies/'+made.body.id+'/media/'+files[0].id)).status,403);
+  assert.deepEqual((await call(admin,'DELETE','/quick-replies/'+made.body.id+'/media/'+files[0].id)).body.files.map(f=>f.filename),['b.mp4']);
   await upload(admin,'/quick-replies/'+made.body.id+'/media',png);
   assert.equal((await call(admin,'DELETE','/quick-replies/'+made.body.id)).status,204);
   assert.deepEqual((await list(admin)).body.replies,[]);

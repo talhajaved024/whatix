@@ -1,6 +1,6 @@
 import {Suspense,lazy,useEffect,useId,useMemo,useRef,useState} from 'react';
 import Icon from './Icon.jsx';
-import {matchReplies,quickMediaFile,useQuickReplies} from '../quick-replies.js';
+import {filesText,matchReplies,quickMediaFile,useQuickReplies} from '../quick-replies.js';
 import './quick-replies.css';
 
 // The "/" menu of the chat composer, as in the WhatsApp Business app: typing "/" at
@@ -8,11 +8,12 @@ import './quick-replies.css';
 // narrowed by what follows ("/tha" → /thanks). Up and Down choose, Enter or Tab
 // inserts the message in place of "/tha", Esc closes it until the text changes.
 // A click inserts too. Admins also get "Manage quick replies" (QuickRepliesDialog).
-// A reply with a photo or video also fetches it (quickMediaFile, through the open number's
-// route) and hands it to attach([file]), App.jsx's addFiles, so it joins the message being
-// written with the text as its caption. While it loads a small note shows above the composer;
-// if it fails the note says why and the inserted text stays. A file arriving after another
-// chat or number was opened is not attached.
+// A reply with photos or videos also fetches them all (quickMediaFile, through the open
+// number's route, at most 3 at a time) and hands them, in order, to attach(files), App.jsx's
+// addFiles, so they join the message being written with the text as the first one's caption.
+// While they load a small note shows above the composer; if any fails none is added, the note
+// says why and the inserted text stays. Files arriving after another chat or number was opened
+// are not attached.
 const ManageDialog=lazy(()=>import('./QuickRepliesDialog.jsx'));
 const TOKEN=/(^|\s)\/([\p{L}\p{N}_-]{0,25})$/u;
 export function useQuickReplyMenu({session,admin,message,setMessage,textarea,disabled,chatKey='',attach}){
@@ -53,16 +54,21 @@ export function useQuickReplyMenu({session,admin,message,setMessage,textarea,dis
     const state=fetching.current,run=++state.run,chat=chatRef.current;
     state.controller?.abort();
     const controller=state.controller=new AbortController();
-    const noun=reply.media.kind==='video'?'video':'photo';
-    setMediaNote({busy:true,text:'Adding the '+noun+' of /'+reply.shortcut+'…'});
+    const noun=filesText(reply.files);
+    setMediaNote({busy:true,text:'Adding '+noun+' of /'+reply.shortcut+'…'});
     try{
-      const file=await quickMediaFile(session,reply,{signal:controller.signal});
+      const files=new Array(reply.files.length);
+      let next=0;
+      const worker=async()=>{while(next<reply.files.length){const at=next++;files[at]=await quickMediaFile(session,reply.id,reply.files[at],{signal:controller.signal});}};
+      await Promise.all(Array.from({length:Math.min(3,reply.files.length)},worker));
       if(run!==state.run)return;
-      if(chatRef.current!==chat){setMediaNote({error:true,text:'The '+noun+' of /'+reply.shortcut+' was not added: another chat is open now.'});return;}
-      attachRef.current?.([file]);
+      if(chatRef.current!==chat){setMediaNote({error:true,text:'The '+noun.replace(/^an? /,'')+' of /'+reply.shortcut+(reply.files.length>1?' were':' was')+' not added: another chat is open now.'});return;}
+      attachRef.current?.(files);
       setMediaNote(null);
     }catch(err){
-      if(run===state.run && !controller.signal.aborted)setMediaNote({error:true,text:'The '+noun+' of /'+reply.shortcut+' could not be added. '+(err.message||'')+' The text was kept.'});
+      if(run!==state.run || controller.signal.aborted)return;
+      controller.abort();   // the others still loading are not wanted either
+      setMediaNote({error:true,text:'The '+(reply.files.length>1?'photos and videos':noun.replace(/^an? /,''))+' of /'+reply.shortcut+' could not be added. '+(err.message||'')+' The text was kept.'});
     }
   }
   function insert(reply){
@@ -70,7 +76,7 @@ export function useQuickReplyMenu({session,admin,message,setMessage,textarea,dis
     const next=message.slice(0,token.start)+reply.message+message.slice(end),at=token.start+reply.message.length;
     setMessage(next);setCaret(at);
     requestAnimationFrame(()=>{const field=textarea.current;if(field){field.focus();field.setSelectionRange(at,at);}});
-    if(reply.media && attach)addMedia(reply);
+    if(reply.files.length && attach)addMedia(reply);
   }
   // Called first by the textarea's onKeyDown: true when the menu used the key.
   function onKeyDown(event){
@@ -97,9 +103,9 @@ export function useQuickReplyMenu({session,admin,message,setMessage,textarea,dis
       :<ul id={listId} role="listbox" aria-label="Quick replies" ref={scroller}>
         {matches.map((reply,index)=><li key={reply.id} id={listId+'-'+index} role="option" aria-selected={index===Math.min(active,matches.length-1)}
           onMouseDown={event=>event.preventDefault()} onMouseEnter={()=>setActive(index)} onClick={()=>insert(reply)}>
-          <strong>/{reply.shortcut}</strong><span>{reply.media && <i className="quick-media-mark" role="img" aria-label={reply.media.kind==='video'?'With a video':'With a photo'}
-            title={reply.media.kind==='video'?'Adds a video':'Adds a photo'}><Icon name={reply.media.kind==='video'?'video':'image'} size={13}/></i>}
-            {reply.message || <em>{reply.media?.kind==='video'?'Video only':'Photo only'}</em>}</span></li>)}
+          <strong>/{reply.shortcut}</strong><span>{reply.files.length>0 && <i className="quick-media-mark" role="img" aria-label={'With '+filesText(reply.files)}
+            title={'Adds '+filesText(reply.files)}><Icon name={reply.files.every(file=>file.kind==='video')?'video':'image'} size={13}/>{reply.files.length>1 && <b>{reply.files.length}</b>}</i>}
+            {reply.message || <em>{(f=>f.charAt(0).toUpperCase()+f.slice(1))(filesText(reply.files))} only</em>}</span></li>)}
       </ul>}
       <div className="quick-foot"><small><kbd>↑</kbd><kbd>↓</kbd> choose · <kbd>Enter</kbd> insert · <kbd>Esc</kbd> close</small>
         {admin && <button type="button" onMouseDown={event=>event.preventDefault()} onClick={()=>{setClosedAt(message);setManaging(true);}}><Icon name="edit" size={14}/>Manage</button>}</div>
