@@ -151,8 +151,8 @@ form{border-top:1px solid #d7e0d6;padding:12px 15px;background:#f7f9f5}
 .label-review li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;padding:4px 0;overflow-wrap:anywhere}
 .label-review small{width:100%}
 .receipt{color:#53615b}.receipt.read{color:#176cbc}.receipt svg{vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.history-picker{margin-bottom:12px;display:grid;gap:6px}.history-picker>small{font-size:12px;line-height:1.4}.history-picker label{font-weight:600}.history-picker select{width:100%;min-width:0}.archive-footer{padding:12px}.archive-footer button{padding:8px 12px;background:#def0e4}
-.chat-list-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.history-picker{margin-bottom:8px;display:grid;gap:4px}.history-picker>small{font-size:12px;line-height:1.4}.history-picker label{font-weight:600}.history-picker select{width:100%;min-width:0}.archive-footer{padding:12px}.archive-footer button{padding:8px 12px;background:#def0e4}
+.chat-list-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
 .chat-list-heading button{background:#ddf1e4;padding:6px 10px;font-size:13px;font-weight:600}
 /* Admins: "Unassigned contacts" (an icon button) beside New chat. */
 .chat-list-actions{display:flex;align-items:center;gap:6px}
@@ -1001,6 +1001,11 @@ body{overflow-x:clip}
 .app-notice button{flex:none;display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:8px;color:#145c48;background:transparent;cursor:pointer}
 .app-notice button:hover{background:#d6f1e1}
 :root[data-perf=lite] .app-alert.app-notice{background:#eefaf2}
+/* A newer frontend was deployed (NewerBuild.jsx): above everything, at the bottom, so it never covers the header or composer's top controls. */
+.app-alert.newer-build{top:auto;bottom:24px;z-index:60;align-items:center}
+.app-notice .newer-build-reload{width:auto;height:30px;padding:0 14px;font-weight:600;color:#fff;background:#167456}
+.app-notice .newer-build-reload:hover{background:#0f5a43}
+@media(max-width:700px){.app-alert.newer-build{bottom:calc(76px + env(safe-area-inset-bottom));flex-wrap:wrap}}
 /* Chat list (admins): who handles this customer in the open number. */
 .chat-list-entry>.row-assignee{position:absolute;right:6px;top:50%;margin-top:-15px;display:flex}
 .chat-list-entry:has(>.message-menu)>.row-assignee{right:40px}
@@ -1241,6 +1246,21 @@ main:not(.auth-screen),.admin-panel{view-transition-name:workspace}
 .msg-phone:focus-visible{outline:2px solid #167456;outline-offset:2px;border-radius:3px}
 .tc-msg.is-mine .msg-phone,.tc-msg.is-mine .msg-phone:hover{color:#fff}
 /* A chat this person marked as unread (chat-reads.js): a dot, no number. */
+.chat-tabs{flex:1;min-width:0;display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px;border-radius:13px;background:#dcebe2b3;border:1px solid #16745624;box-shadow:0 1px 0 #ffffff99 inset}
+.chat-tabs button{display:flex;align-items:center;justify-content:center;gap:6px;min-width:0;height:32px;padding:0 8px;border:0;border-radius:10px;font-size:13px;font-weight:600;color:#3d6356;background:transparent;box-shadow:none;cursor:pointer;transition:background-color .2s,color .2s,box-shadow .2s}
+.chat-tabs button:not([aria-selected=true]):hover{color:#0f4f3c;background:#ffffff73}
+.chat-tabs button[aria-selected=true]{color:#0c4a37;background:#fff;box-shadow:0 1px 0 #fff inset,0 2px 10px #1674562b}
+.chat-tabs button:disabled{cursor:not-allowed;opacity:.7}
+.chat-tabs button>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-tab-count{flex:none;display:grid;place-items:center;min-width:20px;height:20px;padding:0 6px;border-radius:999px;font-size:11px;font-weight:700;line-height:1;color:#fff;background:#086545;font-variant-numeric:tabular-nums;animation:app-pop .35s cubic-bezier(.2,.9,.3,1.5) both}
+.chat-tabs button:not([aria-selected=true]) .chat-tab-count{background:#0b7a55}
+.chat-list-heading.has-tabs{gap:6px}
+.chat-list-heading .new-chat-icon{display:grid;place-items:center;width:32px;height:32px;padding:0;border-radius:50%;color:#fff;background:#167456}
+.chat-list-heading .new-chat-icon:hover:not(:disabled){background:#0f5a43}
+@media(max-width:360px){.chat-tabs button{padding:0 4px;font-size:12px;gap:4px}.chat-list-heading.has-tabs .chat-list-actions{gap:4px}}
+.chat-tab-empty{margin:18px 6px;font-size:13px;text-align:center;color:#5d7268}
+@media(prefers-reduced-motion:reduce){.chat-tabs button{transition:none}.chat-tab-count{animation:none}}
+@media(forced-colors:active){.chat-tabs button[aria-selected=true]{outline:2px solid Highlight}}
 .unread-count.marked{min-width:14px;width:14px;height:14px;padding:0;top:-3px;right:-3px}
 /* Register user: how many people an Outsider's realm has and may have (Register.jsx). */
 .um-usage{display:flex;align-items:center;gap:8px;margin:0 0 14px;padding:9px 13px;font-size:13.5px;color:#2f5546;border:1px solid #d6e6dc;border-radius:12px;background:#f2f8f4}

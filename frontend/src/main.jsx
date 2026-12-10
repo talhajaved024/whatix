@@ -1,6 +1,7 @@
 import './perf.js';
 import React, {Component,Suspense,useCallback,useEffect,useMemo,useState} from 'react';
 import {createRoot} from 'react-dom/client';
+import NewerBuild from './NewerBuild.jsx';
 import {useInboxAvailability} from './inbox-availability.js';
 import {useTeamChat} from './team-chat.js';
 import AccountBell from './components/AccountBell.jsx';
@@ -297,4 +298,5 @@ function AuthGate(){
     onLogout={signOut} onShowChat={toChat} onOpenFullChat={openFullChat} nav={<Tabs tabs={tabs} tab={tab} onChange={changeTab}/>} panel={panel}/></Boundary>
   <Boundary name="phone navigation" quiet><MobileTabs tabs={tabs} primary={admin?PHONE_TABS:USER_TAB_IDS} tab={tab} onChange={changeTab}/></Boundary></>;
 }
-createRoot(document.getElementById('root')).render(<AuthGate/>);
+// The newer-version notice sits outside the sign-in gate: it applies to the sign-in page too.
+createRoot(document.getElementById('root')).render(<><AuthGate/><Boundary name="newer version" quiet><NewerBuild/></Boundary></>);

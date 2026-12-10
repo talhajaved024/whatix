@@ -186,6 +186,9 @@ const defaultAlerts=waitingAlerts();
 const PORT = Number(process.env.PORT || 8080);
 const COOKIE_SECURE = production;
 const sessions = new Map(); // One active session per username on this backend process.
+// When this process started. Sign-ins live in memory, so a restart (a deploy) signs
+// everyone out; a refresh token issued before this moment is told why (staleRefresh).
+const STARTED_AT=Date.now();
 const idleWarningMs = 5 * 60_000;
 const idleGraceMs = 2 * 60_000;
 const allowedOrigin = process.env.FRONTEND_ORIGIN || 'http://localhost:5173';
@@ -409,7 +412,12 @@ function staleRefresh(req){
     const session=currentSession(claims.sub);
     if(session && claims.sid===session.id)return {replayed:session};
     const takeover=takeovers.get(claims.sid);
-    return takeover ? {replaced:takeover} : null;
+    if(takeover)return {replaced:takeover};
+    // Genuine (signature and expiry checked above) and issued before this process
+    // started: its sign-in was lost when the server restarted for a new version.
+    // A token issued since then and refused is ended for its own reason: no reason given.
+    // Token times are whole seconds: only one from a second before the start counts.
+    return Number.isInteger(claims.iat) && claims.iat<Math.floor(STARTED_AT/1000) ? {restarted:true} : null;
   }catch{return null;}
 }
 function refreshClaims(req){return sessionClaims(req.cookies?.wa_refresh,REFRESH_KEY,'refresh');}
@@ -420,8 +428,11 @@ function accessClaims(req){
 function protectedRoute(req,res,next){
   const claims=accessClaims(req);
   if(!claims) {
-    const refreshable=req.originalUrl.split('?')[0]==='/api/auth/me' && Boolean(refreshClaims(req));
-    return res.status(401).json({error:'Authentication required',refreshable});
+    const me=req.originalUrl.split('?')[0]==='/api/auth/me',refreshable=me && Boolean(refreshClaims(req));
+    // A page opened after a deploy: its sign-in from before the restart is gone; say why
+    // (the same check as a refused refresh, staleRefresh), on /api/auth/me only.
+    const updated=me && !refreshable && staleRefresh(req)?.restarted===true;
+    return res.status(401).json({error:'Authentication required',refreshable,...(updated?{reason:'server_updated'}:{})});
   }
   req.auth=claims;
   const session=sessions.get(claims.sub);
@@ -555,7 +566,7 @@ app.post('/api/auth/refresh',(req,res)=>{
     }
     // Tell a browser whose session was taken over why it is signed out.
     // `takenOverBy` says when and from where, so the owner can tell whether it was them.
-    return res.status(401).json({error:'Session expired',...(stale?.replaced?{reason:'signed_in_elsewhere',takenOverBy:stale.replaced}:{})});
+    return res.status(401).json({error:'Session expired',...(stale?.replaced?{reason:'signed_in_elsewhere',takenOverBy:stale.replaced}:stale?.restarted?{reason:'server_updated'}:{})});
   }
   res.json(issue(res,claims.sub,sessions.get(claims.sub)));
 });

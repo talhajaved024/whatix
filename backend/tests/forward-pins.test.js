@@ -45,7 +45,7 @@ test('pinned chats are kept per person, newest first, and capped',async t=>{
 // Real server, mock WAHA: forwarding and pinning for an admin and for regular users.
 test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
   const forwarded=[];
-  let failNext=0;
+  let failNext=0,wahaAnswer=null;
   const row={name:'fwd-test',status:'WORKING',me:{id:'15550003333@c.us'}};
   const waha=createServer(async(req,res)=>{
     const path=req.url.split('?')[0];
@@ -56,6 +56,8 @@ test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
       if(failNext){res.writeHead(failNext);failNext=0;return res.end('{}');}
       forwarded.push(JSON.parse(data));
       res.setHeader('Content-Type','application/json');
+      // WAHA's WEBJS engine answers a forward with {sent:...}, not the new message.
+      if(wahaAnswer){const answer=wahaAnswer;wahaAnswer=null;return res.end(JSON.stringify(answer));}
       return res.end(JSON.stringify({id:'true_'+JSON.parse(data).chatId+'_FWD'+forwarded.length,fromMe:true,timestamp:1765000000+forwarded.length,body:'copy'}));
     }
     // One group and one customer: the Forward dialog's groups come from this list.
@@ -140,6 +142,32 @@ test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
   assert.equal((await call(alice,'GET','/chat-groups')).status,403);
   assert.equal((await forward(bob,B1+'@c.us',from(A1))).status,403);
   assert.equal(forwarded.length,5);
+
+  // Photos, videos, files and voice notes forward exactly like text: the server sends WhatsApp
+  // only the message's ID. Messages inside a group carry their author at the end of the ID
+  // (a phone or a linked ID; "true_" for this number's own); they go to contacts and groups.
+  const team='120363000000000001@g.us',before=forwarded.length;
+  for(const [target,messageId] of [
+    [B1+'@c.us','false_'+team+'_3EB0IMAGE01_'+A1+'@c.us'],
+    ['120363000000000002@g.us','false_'+team+'_3EB0VIDEO01_77777@lid'],
+    [team,'true_'+team+'_3EB0DOC0001_15550003333@c.us'],
+    [team,'false_'+A1+'@c.us_3EB0VOICE01'],
+    ['77777@lid','true_'+B1+'@c.us_3EB0IMAGE02']]){
+    const answer=await forward(admin,target,messageId);
+    assert.equal(answer.status,200,JSON.stringify([target,messageId,answer.body]));
+    assert.deepEqual(forwarded.at(-1),{session:'fwd-test',chatId:target,messageId});
+  }
+  assert.equal(forwarded.length,before+5);
+  // WAHA's WEBJS answer carries no message ID: still a success; the chat list looks for the copy.
+  for(const answer of [{sent:false},{sent:true},{}]){
+    wahaAnswer=answer;
+    const reply=await forward(admin,team,'false_'+A1+'@c.us_3EB0IMAGE03');
+    assert.equal(reply.status,200,JSON.stringify(answer));
+    assert.deepEqual(reply.body,{id:null,chatId:team});
+  }
+  // Only the ID is sent on: no media, captions or other fields from the browser reach WhatsApp.
+  assert.equal((await call(admin,'POST','/forwardMessage',{session:'fwd-test',chatId:team,messageId:from(A1),file:{url:'http://x'},caption:'x'})).status,200);
+  assert.deepEqual(forwarded.at(-1),{session:'fwd-test',chatId:team,messageId:from(A1)});
 
   // Pins: each person's own, in this number; a regular user only their customers.
   const pin=(Cookie,id,pinned=true)=>call(Cookie,'PUT','/pinned-chats/'+encodeURIComponent(id),{pinned});

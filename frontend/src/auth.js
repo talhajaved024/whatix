@@ -80,7 +80,8 @@ function subscriptionNotice(value){
   return {plan:value.plan==='monthly'?'monthly':'demo',endsAt:value.endsAt,daysLeft:Number.isInteger(value.daysLeft)?value.daysLeft:null};
 }
 // Why the session ended, for the sign-in page: {text, kind}. kind 'success' (a password change) is good news
-// shown as a notice; 'error' (expired, revoked, signed in elsewhere) is shown as an error.
+// and 'info' (a newer version was deployed) is neutral, both shown as a notice; 'error' (expired, revoked,
+// signed in elsewhere) is shown as an error.
 let endReason=null;
 export const takeEndReason=()=>{const r=endReason;endReason=null;return r;};
 // The server revoked this session (admin). Cookies are already invalid server-side; drop local state and tell sibling tabs.
@@ -88,6 +89,8 @@ export const sessionRevoked=()=>end(true,REVOKED);
 // This account signed in on another browser or device, which takes over the session.
 // The server says when, from which browser and address, so the owner can tell whether it was them.
 const ELSEWHERE='You were signed out because this account signed in on another browser or device.';
+// The server restarted for a newer version (a deploy), which signs everyone out (10 December 2026).
+const UPDATED='Whatix was updated to a newer version, so everyone was signed out. Please sign in again.';
 function elsewhereText(by){
   if(!by || !Number.isFinite(by.at))return ELSEWHERE;
   const when=new Date(by.at).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
@@ -101,7 +104,7 @@ export const signedInElsewhere=()=>refreshSession().catch(()=>{if(alive)end(true
 const end=(share=true,reason='',kind='error')=>{const was=alive;alive=false;expiration=0;user=null;clearTimeout(expiryTimer);setIdle(null,false);
   if(was){endReason=reason?{text:reason,kind}:null;if(share)channel?.postMessage({type:'ended',reason,kind});notify(false);}};
 channel&&(channel.onmessage=({data})=>{
-  if(data?.type==='ended')return end(false,data.reason||'',data.kind==='success'?'success':'error');
+  if(data?.type==='ended')return end(false,data.reason||'',data.kind==='success'||data.kind==='info'?data.kind:'error');
   if(data?.type!=='idle')return;
   // Another tab signed in or confirmed deadlines. A signed-out tab joins via /me; a signed-in one adopts if newer.
   if(!alive){joining??=initializeSession().then(ok=>{if(ok)notify(true);}).finally(()=>joining=null);return;}
@@ -120,7 +123,8 @@ export async function refreshSession(){
     // lives on is what used to block the next sign-in ("already signed in").
     if(response.status===401||response.status===403){
       const body=await response.json().catch(()=>({}));
-      end(true,body.reason==='signed_in_elsewhere'?elsewhereText(body.takenOverBy):EXPIRED);
+      if(body.reason==='server_updated')end(true,UPDATED,'info');
+      else end(true,body.reason==='signed_in_elsewhere'?elsewhereText(body.takenOverBy):EXPIRED);
       throw new Error(body.error||'Session expired');
     }
     if(!response.ok)throw new Error(await reason(response,'Could not renew the session (HTTP '+response.status+').'));
@@ -172,7 +176,12 @@ export async function initializeSession(){
   try{
     const sent=Date.now(),response=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'});
     if(response.ok){const data=await response.json();if(data.expiresIn>30){remember(data);schedule(data.expiresIn);adopt(data,{force:true,sent});return true;}}
-    else if(!(await response.json().catch(()=>({}))).refreshable)return false;
+    else{
+      const body=await response.json().catch(()=>({}));
+      // Opened after a deploy signed everyone out: the sign-in page says why.
+      if(body.reason==='server_updated'){endReason={text:UPDATED,kind:'info'};return false;}
+      if(!body.refreshable)return false;
+    }
     await refreshSession();return true;
   }catch{return false;}
 }

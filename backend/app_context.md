@@ -1379,3 +1379,22 @@ Tests: `tests/message-catchup.test.js` (5: messages from the gap counted as unre
 - `tests/forward-pins.test.js`: `GET /api/chat-groups` for an admin, 403 for a regular user.
 
 179 tests pass. Also checked by hand in Chrome against a mock WAHA on 127.0.0.1: a pin made on the phone listed first with its mark, assigning to a manager from the row menu, a group not yet paged in forwarded from the dialog, the per-number prime manager strip and dialog, and the Dashboard's Organisation lookup (one realm with its labels, and all realms).
+
+## Telling people a deploy signed them out (10 December 2026)
+
+Sign-ins live in memory (`sessions` in `src/server.js`), so restarting the backend, which a deploy does when its image changed, signs everyone out. Before this change, the apps then said "Your session has expired", which was misleading.
+- `STARTED_AT` is the time this process started. `staleRefresh` verifies the refresh cookie's signature and expiry first. A genuine token whose `iat` falls in a whole second before the start, and that has no takeover record, is `{restarted:true}`.
+- **Where the reason is given:**
+  - `POST /api/auth/refresh` answers 401 `{error:'Session expired', reason:'server_updated'}`.
+  - `GET /api/auth/me` answers 401 `{error:'Authentication required', refreshable:false, reason:'server_updated'}`, so a page opened after the deploy can say it too.
+- **Everyone else** is refused exactly as before, with no reason: no cookie, a malformed, forged or expired token, a sign-in made since the restart and then ended, or a token replayed in the same session.
+- **Unchanged:** sign-out behaviour, tokens, cookies and expiry. No sign-in survives a restart. Nothing is stored. The only thing disclosed is "the server restarted after you signed in", and only to the holder of a genuine sign-in.
+- **Known behaviour:** the old cookie is not cleared, so the sign-in page shows the message on every visit until the person signs in again (or the 7-day refresh token expires). A frontend-only deploy, where the backend image is unchanged, restarts nothing and signs nobody out.
+- **Tests:** `tests/server-updated.test.js` (sign in, restart with the same database and secrets, the reason on refresh and on `/me`, and none for each of the cases above). 180 tests pass. Also checked by hand in Chrome on 127.0.0.1: an open tab showed the message within seconds of the restart, and so did a reload.
+
+## Forwarding photos, videos, files and voice notes (checked 10 December 2026)
+- **One path for every type:** `POST /api/forwardMessage` sends WhatsApp only `{session, chatId, messageId}`. Photos, videos, documents and voice notes therefore forward exactly like text, to contacts (`@c.us`, `@lid`) and groups (`@g.us`). Messages inside a group have the author at the end of their ID (`false_<group>@g.us_<id>_<author>`); `forwardSource` accepts that.
+- **WAHA's answer:** WAHA WEBJS (`session.webjs.core.ts`) builds a stub message from the ID and calls wwebjs `forward()`. That has no type or group check and answers `{sent: …}`, not the new message. The server treats a reply without an ID as success: `{id:null}` plus `chats.recheck()`.
+- **Open risk, real gateway only:** WAHA does not look the message up first. A message WhatsApp Web no longer holds (old, deleted, view-once) may fail with an error, or may report success while nothing arrives. This has not been seen on the real number yet.
+- **Tests:** `tests/forward-pins.test.js` covers group-author IDs (phone and linked ID, our own and received) sent to contacts and groups. It also covers the `{sent:false}`, `{sent:true}` and `{}` answers, and checks that only the ID reaches WhatsApp.
+- **Browser check** on the 127.0.0.1 mock: Forward shows on photo, video, file and voice-note bubbles. A contact's video went to a group and a contact in one go. A group member's photo went to a contact.

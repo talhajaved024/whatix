@@ -6,6 +6,11 @@ import ListLoader from "./components/ListLoader.jsx";
 import MoreChats from "./components/MoreChats.jsx";
 // Chat list rows drawn at first, and how many more each time it is scrolled to the end.
 const ROW_WINDOW = 60, ROW_STEP = 40;
+// The Assigned / Un-Assigned tabs of the chat list (admins, managers, the Super Admin and
+// Outsiders; 10 December 2026). Every sign-in starts on Assigned; the choice then holds
+// for this tab, across numbers, until signing out.
+let chatTab = "assigned";
+onAuthChange(signedIn => { if (!signedIn) chatTab = "assigned"; });
 import RenameContact from "./components/RenameContact.jsx";
 import {AliasContext,useContactAliases} from "./contact-aliases.js";
 import DeleteLabelDialog from "./components/DeleteLabelDialog.jsx";
@@ -13,7 +18,7 @@ import {mentionParts,isSelfMention} from "./group-mentions.js";
 import ContactName from "./components/ContactName.jsx";
 import GroupDetails from "./components/GroupDetails.jsx";
 import {loadGroupMembers,messageAuthor,phoneId} from "./group-members.js";
-import { authorizedFetch, checkSession, sessionRevoked, signedInElsewhere } from "./auth.js";
+import { authorizedFetch, checkSession, onAuthChange, sessionRevoked, signedInElsewhere } from "./auth.js";
 import { receivedMedia } from "./media.js";
 import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { broadcastTracker } from "./broadcasts.js";
@@ -527,6 +532,12 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const reads = useChatReads(inboxSession,contacts,!panel);
   const nudgeReads = useRef(null);
   nudgeReads.current = reads.nudge;
+  // A customer no one holds wrote: their assignment may have just changed (prime manager).
+  const nudgeAssignees = useRef(null);
+  nudgeAssignees.current = sender => {
+    const phone = String(sender || "").split("@")[0];
+    if (assignees.ready && /^\d+$/.test(phone) && !assignees.assigneesOf(phone).length) assignees.nudge();
+  };
   const streamWasReady = useRef(false);
   useEffect(() => {
     if (!loaded) return;
@@ -623,7 +634,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       persist("messages",item.id,{...item,time});
       setHistory(previous => previous.some(existing => existing.id === item.id)
         ? previous : [...previous, {...item, time}]);
-      if (item.sender) nudgeReads.current?.();
+      if (item.sender) { nudgeReads.current?.(); nudgeAssignees.current?.(item.sender); }
     };
     return () => {
       clearTimeout(statusRefresh);
@@ -810,6 +821,17 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   // preview until it arrives), since the list only holds the newest chats.
   // Pinned chats come first (the most recently active of them on top). One that has
   // not been paged in yet is listed too, like a campaign's members.
+  // Assigned / Un-Assigned (not for regular users, who only ever see their own customers).
+  // A customer is "assigned" when someone on this number holds them (any user or manager,
+  // the prime manager included). Groups and broadcasts need no one and are listed under
+  // Assigned; customers nobody holds, and linked IDs whose phone is unknown, under
+  // Un-Assigned. Until the assignments are read, the list is not split.
+  const [listTab,setListTabState] = useState(() => chatTab);
+  const setListTab = value => { chatTab = value; setListTabState(value); };
+  const listTabs = hasAdminAccess;
+  const split = listTabs && assignees.ready;
+  const bucketOf = id => id.includes(",") || isGroupChat(id) ? "assigned"
+    : /^\d+$/.test(id) && assignees.assigneesOf(id).length ? "assigned" : "unassigned";
   const pinnedKeys = useMemo(() => new Set(pins.pinned.map(id => conversationKey([id],contacts))), [pins.pinned,contacts]);
   // Chats pinned in WhatsApp itself (on the phone): listed above everything, the newest
   // pin first, as the phone does; read only (WAHA cannot pin). Row key -> pin time.
@@ -822,7 +844,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     const rows = [...threads.entries()].filter(([id])=>!id.startsWith("label:") && visibleToUser(id) && (!filterLabel || labelMembers.has(id)));
     if (filterLabel) { for (const id of labelMembers) if (!threads.has(id) && visibleToUser(id)) rows.push([id,[]]); }
     else { for (const id of pinnedKeys) if (id && !threads.has(id) && visibleToUser(id) && !chatTimes.has(id) && !personalTimes.has(id)) rows.push([id,[]]); }
-    return rows.sort((a,b)=>((phonePinned.get(b[0]) || 0)-(phonePinned.get(a[0]) || 0)) || (pinnedKeys.has(b[0])-pinnedKeys.has(a[0])) || lastActive(b)-lastActive(a));
+    return (split ? rows.filter(([id]) => bucketOf(id) === listTab) : rows).sort((a,b)=>((phonePinned.get(b[0]) || 0)-(phonePinned.get(a[0]) || 0)) || (pinnedKeys.has(b[0])-pinnedKeys.has(a[0])) || lastActive(b)-lastActive(a));
   })();
   // Pin or unpin a row: a chat pinned under its linked ID is unpinned under that ID.
   async function togglePin(id,on) {
@@ -846,7 +868,18 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   // Rows drawn so far: a long list (a big campaign, many pages) grows as it is
   // scrolled instead of drawing every row at once. Starts again per campaign.
   const [rowLimit,setRowLimit] = useState(ROW_WINDOW);
-  useEffect(() => setRowLimit(ROW_WINDOW), [filterLabel]);
+  useEffect(() => setRowLimit(ROW_WINDOW), [filterLabel,listTab]);
+  // Each tab's unread messages, live: the server's per-person counts cover every chat of
+  // the number, not only the rows loaded so far (without them, the messages this browser
+  // received live). The open chat counts as read, as its row shows.
+  const tabUnread = (() => {
+    if (!split) return null;
+    const sum = {assigned:0,unassigned:0};
+    if (reads.enabled) { for (const [id,state] of reads.chats) if (id !== key && state?.count > 0) sum[bucketOf(id)] += state.count; }
+    else for (const [id,items] of threads) if (id !== key && !id.startsWith("label:"))
+      sum[bucketOf(id)] += items.reduce((count,item) => count + Number(!!item.sender && !item.remote && !viewed.has(item.id)),0);
+    return sum;
+  })();
   const moreRows = chatRows.length > rowLimit;
   // Next page of chats from the server: the whole list's, or under a campaign
   // filter the campaign's (label-chats.js), 20 at a time either way.
@@ -1329,10 +1362,21 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     <main id="panel-chat" role={nav ? "tabpanel" : undefined} aria-labelledby={nav ? "tab-chat" : undefined} hidden={!!panel} className={view ? "has-chat" : undefined}>
       <aside className="audience">
         {!panel && <InboxSwitcher sending={sending} admin={hasAdminAccess} username={username}/>}
-        <div className="chat-list-heading"><h2>Chats</h2>{hasAdminAccess && <div className="chat-list-actions">
+        {/* Admins: the Assigned / Un-Assigned tabs take the "Chats" title's row (the title stays
+            for screen readers), and its two buttons become icons, so the list starts no lower. */}
+        {listTabs ? <div className="chat-list-heading has-tabs"><h2 className="visually-hidden">Chats</h2>
+          <div className="chat-tabs" role="tablist" aria-label="Which chats">
+          {[["assigned","Assigned"],["unassigned","Un-Assigned"]].map(([value,name]) => {
+            const count = tabUnread?.[value] || 0;
+            return <button key={value} type="button" role="tab" aria-selected={listTab === value} disabled={sending}
+              aria-label={name + (count ? ", " + count + " unread message" + (count === 1 ? "" : "s") : "")} onClick={() => setListTab(value)}>
+              <span>{name}</span>{count > 0 && <b className="chat-tab-count" aria-hidden="true">{count > 999 ? "999+" : count}</b>}</button>;
+          })}</div>
+          <div className="chat-list-actions">
           <button type="button" className="unassigned-trigger" aria-label="Unassigned contacts" title="Contacts of this number no user handles yet" disabled={sending}
             onPointerEnter={UnassignedContacts.preload} onFocus={UnassignedContacts.preload} onClick={()=>setUnassignedOpen(true)}><Icon name="userPlus" size={16}/></button>
-          <button type="button" disabled={sending} onPointerEnter={NewChatDialog.preload} onFocus={NewChatDialog.preload} onClick={()=>setNewChatOpen(true)}>New chat</button></div>}</div>
+          <button type="button" className="new-chat-icon" aria-label="New chat" title="New chat" disabled={sending} onPointerEnter={NewChatDialog.preload} onFocus={NewChatDialog.preload} onClick={()=>setNewChatOpen(true)}><Icon name="plus" size={17}/></button></div></div>
+        : <div className="chat-list-heading"><h2>Chats</h2></div>}
         <div className="history-picker">
           <label htmlFor="business-label" className="visually-hidden">Campaign</label>
           {/* One row (filter + icon actions) so the chat list starts high in the sidebar. */}
@@ -1388,6 +1432,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             {!!eligible?.length&&!sending&&<MessageMenu key={latest.id} preview receipts={eligible} onDelete={receipts=>setDeleteTarget({receipts,broadcast})}/>}
             </div>;
           })}
+          {split && !chatRows.length && !remote.loading && !morePages && !(filterLabel && !filterLoaded) &&
+            <p className="chat-tab-empty">{listTab === "assigned" ? "No assigned chats" : "Every customer here is assigned"}{filterLabel ? " in this campaign." : "."}</p>}
           {remote.loading && !remote.directory.size && <ListLoader rows={threads.size ? 3 : 7} label="Loading chats…"/>}
           {filterLabel && !filterLoaded && !labelList.error && <ListLoader rows={5} label="Loading the campaign’s chats…"/>}
           {!remote.loading && (moreRows || morePages) && <MoreChats onMore={showMoreChats}

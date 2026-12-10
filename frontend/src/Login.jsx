@@ -38,7 +38,7 @@ export default function Login(){
  const hoverBrand=open=>e=>{if(e.pointerType==='mouse')setBrandOpen(open);};
  const shake=()=>{const el=card.current;if(!el)return;el.classList.remove('shake');void el.offsetWidth;el.classList.add('shake');};
  // Arriving here because the session ended (expired, revoked) gets the same visible error as a failed sign-in.
- useEffect(()=>{const why=takeEndReason();if(!why)return;if(why.kind==='success'){setNotice(why.text);return;}setError(why.text);requestAnimationFrame(shake);},[]);
+ useEffect(()=>{const why=takeEndReason();if(!why)return;if(why.kind==='success'||why.kind==='info'){setNotice(why.text);return;}setError(why.text);requestAnimationFrame(shake);},[]);
  // The owner of a realm whose subscription is over may ask the provider to renew it from here.
  const [renewal,setRenewal]=useState(null);
  async function submit(e){e.preventDefault();if(busy)return;setNotice('');setBusy(true);setRenewal(null);

@@ -68,6 +68,12 @@ export function useContactAssignees(enabled,me){
     const stop=onAssignmentsChanged(()=>{clearTimeout(soon);soon=setTimeout(load,300);});
     return ()=>{clearInterval(tick);clearTimeout(soon);stop();document.removeEventListener('visibilitychange',shown);};
   },[enabled,session,load]);
+  // A message from a customer nobody holds yet: the prime manager may just have been given
+  // them, so read again shortly (one read per burst) instead of waiting for the next poll.
+  // The chat list's Assigned / Un-Assigned tabs then move the row within seconds.
+  const nudged=useRef(0);
+  useEffect(()=>()=>clearTimeout(nudged.current),[]);
+  const nudge=useCallback(()=>{clearTimeout(nudged.current);nudged.current=setTimeout(load,2500);},[load]);
 
   // Move one customer to `username` only. Resolves with the server's answer.
   const reassign=useCallback(async(number,username)=>{
@@ -125,6 +131,7 @@ export function useContactAssignees(enabled,me){
     users,
     assigneesOf:number=>current?.byNumber.get(String(number))??[],
     reassign,
-    unassign
+    unassign,
+    nudge
   };
 }
