@@ -441,7 +441,21 @@ INSERT INTO quick_reply_media_files(namespace,reply_id,file_id,position,kind,mim
 DROP TABLE quick_reply_media;
 ALTER TABLE quick_reply_media_files RENAME TO quick_reply_media;
 `;
-export const SCHEMA_VERSION=26;
+// Schema version 27 (10 December 2026): a prime manager per WhatsApp number.
+// prime_managers is keyed by (realm, session): the owner chooses one manager for each
+// number of the realm. A number without a row falls back to its oldest manager who is
+// allotted it (prime-managers.js). A realm-wide choice made before this step becomes the
+// choice for each number of that realm the chosen manager was allotted.
+export const primePerNumberSchema=`
+CREATE TABLE prime_managers_v27(realm INTEGER NOT NULL,session TEXT NOT NULL,user_id INTEGER NOT NULL REFERENCES users(ID) ON DELETE CASCADE,
+ set_by INTEGER REFERENCES users(ID) ON DELETE SET NULL,set_at TEXT NOT NULL,PRIMARY KEY(realm,session)) WITHOUT ROWID;
+INSERT OR IGNORE INTO prime_managers_v27(realm,session,user_id,set_by,set_at)
+ SELECT p.realm,a.session,p.user_id,p.set_by,p.set_at FROM prime_managers p JOIN admin_numbers a ON a.user_id=p.user_id;
+DROP TABLE prime_managers;
+ALTER TABLE prime_managers_v27 RENAME TO prime_managers;
+CREATE INDEX prime_managers_session ON prime_managers(session);
+`;
+export const SCHEMA_VERSION=27;
 
 export function records(db,namespace){
   return {

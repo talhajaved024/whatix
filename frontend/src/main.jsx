@@ -262,7 +262,7 @@ function AuthGate(){
   {logoutError && <div className="app-alert" role="alert">{logoutError}</div>}
   <Boundary name="password setup"><PasswordSetup name={user.name||user.username} onSignOut={signOut}/></Boundary></>;
  let panel=null;
- if(tab==='dashboard')panel=<Boundary key="dashboard" name="dashboard"><Suspense fallback={<PanelLoading/>}><Dashboard id="panel-dashboard" labelledBy="tab-dashboard" admin={admin}/></Suspense></Boundary>;
+ if(tab==='dashboard')panel=<Boundary key="dashboard" name="dashboard"><Suspense fallback={<PanelLoading/>}><Dashboard id="panel-dashboard" labelledBy="tab-dashboard" admin={admin} superUser={superUser}/></Suspense></Boundary>;
  const crmTabs=<div className="um-scope crm-subtabs" role="tablist" aria-label="CRM views">
   {CRM_VIEWS.filter(([key])=>admin||!ADMIN_CRM_VIEWS.includes(key)).map(([key,label,icon])=><button key={key} type="button" role="tab" title={label} aria-selected={crmView===key} onClick={()=>{if(key!==crmView)smoothly(()=>{setReminderFocus(null);setCrmView(key);});}}><Icon name={icon} size={15}/><span>{label}</span></button>)}
  </div>;

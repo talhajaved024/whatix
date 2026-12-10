@@ -40,6 +40,8 @@ export async function realmStore(db,{onMoved}={}){
   async function clearOthers(s,session,realm){
     await s.run('DELETE FROM campaign_grants WHERE session=? AND user_id IN (SELECT ID FROM users WHERE REALM<>?)',[session,realm]);
     await s.run('DELETE FROM admin_numbers WHERE session=? AND user_id IN (SELECT ID FROM users WHERE REALM<>?)',[session,realm]);
+    // The prime manager chosen for this number in another realm (prime-managers.js).
+    await s.run('DELETE FROM prime_managers WHERE session=? AND realm<>?',[session,realm]);
   }
   // Inside a transaction: give `session` to the Outsider `realm`.
   async function allotIn(s,session,realm){
@@ -112,6 +114,7 @@ export async function realmStore(db,{onMoved}={}){
     forget:session=>db.transaction(async s=>{
       await s.run('DELETE FROM realm_numbers WHERE session=?',[session]);
       await s.run('DELETE FROM admin_numbers WHERE session=?',[session]);
+      await s.run('DELETE FROM prime_managers WHERE session=?',[session]);
     }).then(moved,failed)
   };
 }

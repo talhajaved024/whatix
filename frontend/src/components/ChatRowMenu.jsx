@@ -96,7 +96,7 @@ export default function ChatRowMenu({number,customer,pin,read,assign,labels,disa
   }
 
   const labelNames=carried.map(label=>label.name).join(', ');
-  const about=[pin?.on?'Pinned.':'',assign?(unassigned?'Not assigned to a user.':'Assigned to '+summary+'.'):'',carried.length?'Labels: '+labelNames+'.':''].filter(Boolean).join(' ');
+  const about=[pin?.phone?'Pinned on the phone.':'',pin?.on?'Pinned.':'',assign?(unassigned?'Not assigned to a user.':'Assigned to '+summary+'.'):'',carried.length?'Labels: '+labelNames+'.':''].filter(Boolean).join(' ');
   return <>
     <button type="button" ref={chip} className={'assignee-chip'+(assign && unassigned?' none':'')+(assign?'':' plain')} disabled={disabled} aria-haspopup="menu" aria-expanded={open}
       title={(about?about+' ':'')+'Click for chat options.'} aria-label={'Options for '+customer+(about?'. '+about:'')}
@@ -118,13 +118,17 @@ export default function ChatRowMenu({number,customer,pin,read,assign,labels,disa
               <span className="assignee-who"><strong>{pin.on?'Unpin from the top':'Pin to the top'}</strong><small>{pin.on?'Pinned in your chat list':'First in your list. Only you see it.'}</small></span>
               {busy==='pin' ? <span className="assignee-state">Saving…</span> : pin.on ? <Icon name="check" size={16}/> : null}
             </button>
+            {pin.phone && <div className="assignee-option assignee-note" role="note">
+              <span className="assignee-glyph phone-pin" aria-hidden="true"><Icon name="pin" size={16}/></span>
+              <span className="assignee-who"><strong>Pinned on the phone</strong><small>Pinned in WhatsApp itself, so it stays at the top for everyone on this number. Pin or unpin it on the phone.</small></span>
+            </div>}
             {read && <button type="button" role="menuitem" className="assignee-option" disabled={!!busy} onClick={toggleRead}>
               <span className="assignee-glyph" aria-hidden="true"><Icon name={read.unread?'check':'chat'} size={16}/></span>
               <span className="assignee-who"><strong>{read.unread?'Mark as read':'Mark as unread'}</strong><small>{read.unread?'Clears the unread count for you':'Shows as unread for you until you open it. Others are not affected.'}</small></span>
               {busy==='read' && <span className="assignee-state">Saving…</span>}
             </button>}</div>}
           {assign && <>
-            <div className="assignee-section"><strong>{unassigned?'Assign to a user':'Assigned user'}</strong>
+            <div className="assignee-section"><strong>{unassigned?'Assign to a user or manager':'Assigned to'}</strong>
               <small>{unassigned?'Not assigned yet. Pick who handles this customer.':'Pick someone else to move this customer, or the ticked user to unassign.'}</small></div>
             <div className="assignee-options">
               {options.map(user=>{
@@ -134,7 +138,7 @@ export default function ChatRowMenu({number,customer,pin,read,assign,labels,disa
                   title={on?'Click to unassign '+user.name:undefined}
                   onClick={()=>pick(user.username)}>
                   <Initials name={user.name} size={28}/>
-                  <span className="assignee-who"><strong>{user.name}</strong><small>@{user.username}{user.gone?' · no longer holds this number':''}</small></span>
+                  <span className="assignee-who"><strong>{user.name}</strong><small>@{user.username}{user.manager?' · Manager':''}{user.gone?' · no longer holds this number':''}</small></span>
                   {busy==='user:'+user.username ? <span className="assignee-state">{on?'Removing…':unassigned?'Assigning…':'Moving…'}</span>
                     : on ? <Icon name="check" size={16}/> : null}
                 </button>;

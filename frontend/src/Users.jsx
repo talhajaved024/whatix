@@ -33,13 +33,15 @@ function Crown({size=13}){
 // A manager's name as the server sent it, checked before it is shown.
 const primeName=p=>p&&typeof p==='object'?String((typeof p.name==='string'&&p.name)||(typeof p.username==='string'&&p.username)||'').slice(0,80):'';
 const plural=(n,word)=>n+' '+word+(n===1?'':'s');
-// What a change of prime manager did, in one sentence (PUT /api/admin/prime-manager).
-function primeResult(body,fallback){
- const name=primeName(body?.prime)||fallback,before=primeName(body?.previous);
- const moved=Number.isSafeInteger(body?.moved)&&body.moved>0?body.moved:0,numbers=Array.isArray(body?.numbers)?body.numbers.length:0;
- if(!before)return name+' is now the prime manager. New customer chats on their WhatsApp numbers are assigned to them.';
- const parts=[moved&&plural(moved,'customer'),numbers&&plural(numbers,'WhatsApp number')].filter(Boolean);
- return name+' is now the prime manager. '+(parts.length?parts.join(' and ')+' moved from '+before+'.':'Nothing needed to move from '+before+'.');
+// A WhatsApp number as the owner knows it: its phone, else its session name.
+const numberName=n=>n?.phone?'+'+n.phone:String(n?.session??'');
+// What a change of prime manager did, in one sentence (PUT /api/admin/prime-managers/:session).
+function primeResult(body,fallback,number){
+ const name=primeName(body?.prime)||fallback,before=primeName(body?.previous),on=' of '+number;
+ const moved=Number.isSafeInteger(body?.moved)&&body.moved>0?body.moved:0;
+ const given=body?.allotted===true?' The number was allotted to them so they can open it.':'';
+ if(!before)return name+' is now the prime manager'+on+'. New customer chats on it are assigned to them.'+given;
+ return name+' is now the prime manager'+on+'. '+(moved?plural(moved,'customer')+' on it moved from '+before+'.':'Nothing needed to move from '+before+'.')+given;
 }
 export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,signedInUsername}){
  // The owner of a realm (the Super Admin, an Outsider) manages its admins too; other admins only regular users.
@@ -50,9 +52,12 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
  const [target,setTarget]=useState(null);const[ban,setBan]=useState(false);const[ending,setEnding]=useState(false);const[endError,setEndError]=useState('');
  const [removing,setRemoving]=useState(null);const[deleting,setDeleting]=useState(false);const[deleteError,setDeleteError]=useState('');
  const deleteDialog=useRef(null);
- // Prime manager (the owner of the realm only): new customer chats on their numbers go to them.
- // crowning: the manager being made prime; current: who holds it now (loaded when the dialog opens).
- const [crowning,setCrowning]=useState(null);const[current,setCurrent]=useState(undefined);const[promoting,setPromoting]=useState(false);const[primeError,setPrimeError]=useState('');
+ // Prime managers (the owner of the realm only): each WhatsApp number has one, who is given
+ // the new customer chats on it. primes: the realm's numbers with their prime manager
+ // ([{session,phone,main,status,prime}], GET /api/admin/prime-managers), null until read.
+ // crowning: the manager being made prime; primeFor: the number chosen in the dialog.
+ const [primes,setPrimes]=useState(null);
+ const [crowning,setCrowning]=useState(null);const[primeFor,setPrimeFor]=useState('');const[promoting,setPromoting]=useState(false);const[primeError,setPrimeError]=useState('');
  const primeDialog=useRef(null);
  const [page,setPage]=useState(1);const[search,setSearch]=useState('');const query=useDebounced(search.trim().toLowerCase());
  // Super Admin only: "outsiders" lists the Outsiders, one row each, with the people they created nested
@@ -154,26 +159,38 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
    setNote(tab?`Opened ${u.username}'s account in a new tab.`:`Allow pop-ups to open ${u.username}'s account.`);
   }catch(err){setError(offline(err));}
  }
- function openPrime(u){setCrowning(u);setCurrent(undefined);setPrimeError('');setPromoting(false);}
+ // Who is prime on each number: read with the grid, and again when the dialog opens (the
+ // grid may be on another page, or another owner's tab may have changed it).
+ const primeSeq=useRef(0);
+ async function loadPrimes(){
+  const mine=++primeSeq.current;
+  try{
+   const response=await authorizedFetch('/api/admin/prime-managers',{cache:'no-store'});
+   const body=response.ok?await response.json().catch(()=>null):null;
+   if(live.current&&mine===primeSeq.current)setPrimes(Array.isArray(body?.numbers)?body.numbers.filter(n=>n&&typeof n.session==='string'):[]);
+  }catch{ /* the strip keeps what it showed */ }
+ }
+ function openPrime(u){
+  setCrowning(u);setPrimeError('');setPromoting(false);
+  // Start on a number they are not prime of yet, one already allotted to them first.
+  const theirs=new Set((u.numbers??[]).map(n=>n.session)),list=primes??[];
+  const pick=list.find(n=>n.prime?.id!==u.id&&theirs.has(n.session))??list.find(n=>n.prime?.id!==u.id)??list[0];
+  setPrimeFor(pick?.session??'');
+  loadPrimes();
+ }
+ // Each time the grid is read (updated), the strip is read again with it.
+ // eslint-disable-next-line react-hooks/exhaustive-deps -- loadPrimes only sets state, guarded by primeSeq
+ useEffect(()=>{if(primeView&&updated)loadPrimes();},[primeView,updated]);
  useEffect(()=>{const d=primeDialog.current;if(!d)return;if(crowning&&!d.open)d.showModal();else if(!crowning&&d.open)d.close();},[crowning]);
- // Who is prime now: the list may be on another page, so ask the server.
- useEffect(()=>{
-  if(!crowning)return;
-  const controller=new AbortController();
-  authorizedFetch('/api/admin/prime-manager',{cache:'no-store',signal:controller.signal})
-   .then(async response=>{if(controller.signal.aborted)return;const body=response.ok?await response.json().catch(()=>null):null;if(!controller.signal.aborted)setCurrent(body?.prime&&typeof body.prime==='object'?body.prime:null);})
-   .catch(()=>{if(!controller.signal.aborted)setCurrent(null);});
-  return ()=>controller.abort();
- },[crowning]);
  async function confirmPrime(){
-  if(!crowning||promoting)return;const u=crowning;
+  if(!crowning||promoting||!primeFor)return;const u=crowning,number=(primes??[]).find(n=>n.session===primeFor);
   setPromoting(true);setPrimeError('');
   try{
-   const response=await authorizedFetch('/api/admin/prime-manager',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId:u.id})});
+   const response=await authorizedFetch('/api/admin/prime-managers/'+encodeURIComponent(primeFor),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId:u.id})});
    if(response.status===401){checkSession().catch(()=>{});setCrowning(null);return;}
    if(!response.ok)throw await failure(response,'Could not make '+u.username+' the prime manager');
    const body=await response.json().catch(()=>null);
-   setCrowning(null);setError('');setNote(primeResult(body,u.name||u.username));await load();
+   setCrowning(null);setError('');setNote(primeResult(body,u.name||u.username,numberName(number??{session:primeFor})));await load();
   }catch(err){setPrimeError(offline(err));}
   finally{setPromoting(false);}
  }
@@ -211,6 +228,11 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
   </div>
   {error&&<div className="admin-msg error" role="alert">{error}</div>}
   {note&&<div className="admin-msg" role="status">{note}</div>}
+  {primeView&&!showingLog&&primes?.length>0&&<div className="um-primes" role="note" aria-label="Prime manager of each WhatsApp number">
+   <span className="um-primes-title"><Crown size={13}/>Prime managers</span>
+   {primes.map(n=><span key={n.session} className={'um-prime-chip'+(n.prime?'':' none')} title={(n.prime?'New customer chats on '+numberName(n)+' go to '+primeName(n.prime)+(n.prime.chosen?' (chosen by you)':' (the oldest manager allotted this number, until you choose)'):'No manager is allotted '+numberName(n)+', so new chats on it stay unassigned.')}>
+    <strong>{numberName(n)}</strong>{n.main&&<small>main</small>}<span>{n.prime?primeName(n.prime):'No manager'}</span></span>)}
+  </div>}
   {showingLog?<ImpersonationLog handled={handled}/>:
    users===null?<div className="admin-empty" aria-busy="true"><span className="admin-spin" aria-hidden="true"/>Loading…</div>
   :!users.length?<div className="admin-empty">{query?<><h2>No accounts match</h2><p>Try another name, username or phone.</p></>
@@ -229,6 +251,8 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
     const pay=group?u.subscription:null;
     // A manager: an admin under the owner (the Super Admin's admins at home, an Outsider's Sub-Admins).
     const manager=primeView&&u.isAdmin&&!u.isSuperUser&&!u.isOutsider,prime=manager&&u.prime===true;
+    // The numbers this manager is prime of, by phone (they are among the numbers allotted to them).
+    const primeNumbers=prime?(Array.isArray(u.primeOf)?u.primeOf:[]).map(session=>numberName((u.numbers??[]).find(n=>n.session===session)??primes?.find(n=>n.session===session)??{session})):[];
     return <tr key={u.id} className={[(u.banLogin||u.realmBanned)&&'um-banned',group&&'um-realm-head',group&&people&&!query&&'um-foldable',pay?.due&&'um-pay-due',pay?.status==='expired'&&'um-pay-over',child&&'um-child'].filter(Boolean).join(' ')||undefined}
      onClick={group?e=>foldRow(e,u):undefined}>
     <th scope="row"><div className="admin-user">
@@ -238,7 +262,7 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
      <span className="um-who"><strong>{show(u.name)}</strong><small>@{show(u.username)}</small>
       {(u.isSuperUser||u.isAdmin||agent)&&<span className="um-badges">{u.isSuperUser&&<span className="um-badge super">Super Admin</span>}
        {u.isAdmin&&!u.isSuperUser&&(u.isOutsider&&superUser?<span className="um-badge outsider">Outsider</span>:<span className="um-badge">{u.isOutsider?'Main Admin':subAdmin?'Manager':'Admin'}</span>)}
-       {prime&&<span className="um-badge prime" title="New customer chats on their WhatsApp numbers are assigned to them"><Crown size={11}/>Prime Manager</span>}
+       {prime&&<span className="um-badge prime" title={'New customer chats on '+(primeNumbers.join(', ')||'their numbers')+' are assigned to them'}><Crown size={11}/>Prime Manager{primeNumbers.length?' · '+primeNumbers.join(', '):''}</span>}
        {agent&&<span className="um-badge agent">Agent</span>}</span>}
       {/* The owner of the realm sees which numbers each admin was allotted. */}
       {owner&&u.isAdmin&&!u.isSuperUser&&!u.isOutsider&&Array.isArray(u.numbers)&&<small className="um-realm">{u.numbers.length?u.numbers.map(n=>n.phone?'+'+n.phone:n.session).join(', '):'No WhatsApp number allotted'}</small>}
@@ -259,7 +283,7 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
       :<button type="button" className="row-icon" title="View profile" aria-label={`View profile for ${u.username}`} onClick={()=>setSelected(u.id)}><Icon name="eye" size={17}/></button>}
      {/* Super Admin only: open this account as that user in a new tab. Recorded in the Impersonation log. */}
      {superUser&&!u.isSuperUser&&<button type="button" className="row-icon" title={`Impersonate ${u.username}`} aria-label={`Impersonate ${u.username} — open their account in a new tab`} onClick={()=>impersonate(u)}><Icon name="person" size={17}/></button>}
-     {manager&&!prime&&!u.banLogin&&!u.realmBanned&&<button type="button" className="row-icon um-crown" title="Make prime manager" aria-label={`Make ${u.username} the prime manager`} onClick={()=>openPrime(u)}><Crown size={17}/></button>}
+     {manager&&!u.banLogin&&!u.realmBanned&&(primes?.length??1)>0&&<button type="button" className="row-icon um-crown" title="Make prime manager of a number" aria-label={`Make ${u.username} the prime manager of a WhatsApp number`} onClick={()=>openPrime(u)}><Crown size={17}/></button>}
      {showControls&&on&&<button type="button" className="row-icon danger" disabled={!managed} title={managed?'End session':'Only '+chief+' can end '+(theirs?'this user':'an admin')+'’s session.'} onClick={()=>openEnd(u)} aria-label={`End ${u.username}'s session`}><Icon name="logout" size={17}/></button>}
      {showControls&&managed&&<button type="button" className="row-icon danger" title="Delete user" aria-label={`Delete ${u.username}`} onClick={()=>openDelete(u)}><Icon name="trash" size={17}/></button>}
     </span></td>
@@ -280,21 +304,32 @@ export default function Users({id,labelledBy,onForbidden,superUser,realmOwner,si
   </dialog>
   <dialog ref={primeDialog} className="idle-dialog um-dialog um-prime-dialog" aria-labelledby="um-prime-title" aria-describedby="um-prime-desc" onCancel={e=>{if(promoting)e.preventDefault();else setCrowning(null);}} onClose={()=>setCrowning(null)}>
    {crowning&&(()=>{
-    const name=crowning.name||crowning.username,before=current&&current.id!==crowning.id?primeName(current):'';
+    const name=crowning.name||crowning.username,number=(primes??[]).find(n=>n.session===primeFor);
+    const before=number?.prime&&number.prime.id!==crowning.id?primeName(number.prime):'',already=number?.prime?.id===crowning.id;
+    const allotted=(crowning.numbers??[]).some(n=>n.session===primeFor);
     return <>
      <span className="um-prime-mark" aria-hidden="true"><Crown size={22}/></span>
-     <h2 id="um-prime-title">Make {name} the prime manager?</h2>
-     <ul id="um-prime-desc" className="um-prime-list">
-      <li>New customer chats on the WhatsApp numbers allotted to {name} are assigned to them automatically.</li>
-      {current===undefined?<li className="um-prime-wait">Checking who is prime manager now…</li>
-       :before?<><li>The customers {before} holds now move to {name}, with their CRM progress. How many is shown once it is done.</li>
-        <li>{name} also gets {before}’s WhatsApp numbers.</li></>
-       :<li>There is no prime manager now, so nothing moves from anyone else.</li>}
-     </ul>
+     <h2 id="um-prime-title">Make {name} a prime manager</h2>
+     {primes===null?<p className="um-prime-wait">Loading your WhatsApp numbers…</p>
+     :!primes.length?<p>There is no WhatsApp number to choose yet.</p>
+     :<fieldset className="um-prime-numbers"><legend>Prime manager of which WhatsApp number?</legend>
+      {primes.map(n=><label key={n.session} className={n.session===primeFor?'on':undefined}>
+       <input type="radio" name="um-prime-number" value={n.session} checked={n.session===primeFor} disabled={promoting} onChange={()=>{setPrimeFor(n.session);setPrimeError('');}}/>
+       <span><strong>{numberName(n)}{n.main&&<small> · main</small>}</strong>
+        <small>{n.prime?(n.prime.id===crowning.id?'Already '+name:'Now: '+primeName(n.prime)):'No prime manager now'}</small></span>
+      </label>)}
+     </fieldset>}
+     {number&&<ul id="um-prime-desc" className="um-prime-list">
+      {already?<li>{name} is already the prime manager of {numberName(number)}.</li>:<>
+       <li>New customer chats on {numberName(number)} are assigned to {name} automatically. Other numbers keep their own prime manager.</li>
+       {!allotted&&<li>{numberName(number)} is allotted to {name}, so they can open it.</li>}
+       {before?<li>The customers {before} holds on {numberName(number)} move to {name}, with their CRM progress. {before} keeps their customers on other numbers.</li>
+        :<li>Nobody is prime manager of this number now, so no customer moves.</li>}</>}
+     </ul>}
      {primeError&&<p className="idle-error" role="alert">{primeError}</p>}
      <div className="idle-actions">
       <button type="button" className="idle-leave" autoFocus disabled={promoting} onClick={()=>setCrowning(null)}>Cancel</button>
-      <button type="button" className="idle-keep" disabled={promoting||current===undefined} onClick={confirmPrime}>{promoting?'Moving…':'Make prime manager'}</button>
+      <button type="button" className="idle-keep" disabled={promoting||!number||already} onClick={confirmPrime}>{promoting?'Moving…':'Make prime manager'}</button>
      </div>
     </>;})()}
   </dialog>

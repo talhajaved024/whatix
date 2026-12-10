@@ -1050,6 +1050,13 @@ body{overflow-x:clip}
 .chat-list-entry:has(.assignee-dots) .chat-row{padding-right:90px}
 .chat-list-entry:has(.assignee-dots):has(>.message-menu) .chat-row{padding-right:124px}
 .row-pin{display:inline-flex;flex:none;margin-left:5px;color:#167456}
+/* Pinned on the phone (WhatsApp itself): read only, a different colour from one's own pin. */
+.row-pin.phone{color:#8a5a00}
+.row-pin.phone+.row-pin{margin-left:2px}
+.assignee-option.assignee-note{cursor:default;align-items:flex-start}
+.assignee-note .assignee-who small{white-space:normal;line-height:1.35}
+.assignee-option.assignee-note:hover{background:transparent}
+.assignee-glyph.phone-pin{color:#8a5a00;background:#fff3cc}
 /* The pin stays visible when a long name is cut short. */
 .chat-row strong:has(>.row-pin){display:flex;align-items:center}
 .chat-row strong>.row-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1193,6 +1200,7 @@ main:not(.auth-screen),.admin-panel{view-transition-name:workspace}
 .recipient-list li+li{border-top:1px solid #edf2ee}
 .recipient-list label{display:flex;align-items:center;gap:10px;padding:8px 12px;font-size:14px;cursor:pointer;overflow-wrap:anywhere}
 .recipient-list label.locked{opacity:.5;cursor:not-allowed}
+.recipient-list .forward-kind{margin-left:8px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;color:#30584a;background:#e5f1ec;white-space:nowrap}
 .recipient-list input{flex:none;width:17px;height:17px;accent-color:#167456}
 .recipient-empty{padding:12px;color:#52675e;font-size:13px}
 .recipient-picker>.idle-actions{flex:none;margin:0;padding:12px 24px 18px;border-top:1px solid #dfe9e2}
@@ -1290,6 +1298,27 @@ main:not(.auth-screen),.admin-panel{view-transition-name:workspace}
 .um-prime-mark{display:grid;place-items:center;width:44px;height:44px;margin-bottom:6px;border-radius:14px;color:#8a5a00;background:linear-gradient(135deg,#fff3cc,#ffe08a);box-shadow:0 4px 12px #b07a0029}
 .um-prime-list{display:grid;gap:6px;margin:8px 0 4px;padding-left:20px;font-size:14px;line-height:1.45;color:#2f4a40}
 .um-prime-wait{color:#6a7f75;font-style:italic}
+.um-badge.prime{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+/* Each number's prime manager, above the users grid (owner only). Wraps on narrow screens. */
+.um-primes{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:0 0 12px;padding:8px 10px;border:1px solid #ecd48a;border-radius:12px;background:#fffbea}
+.um-primes-title{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:700;color:#6b4700}
+.um-prime-chip{display:inline-flex;align-items:baseline;flex-wrap:wrap;gap:2px 6px;min-width:0;max-width:100%;padding:3px 9px;border-radius:999px;font-size:12.5px;color:#3b2a00;background:#fff;box-shadow:inset 0 0 0 1px #e8cf7d}
+.um-prime-chip strong{font-variant-numeric:tabular-nums;font-weight:600}
+.um-prime-chip small{font-size:11px;color:#8a6a1a}
+.um-prime-chip span{overflow-wrap:anywhere}
+.um-prime-chip.none{color:#6a7f75;box-shadow:inset 0 0 0 1px #d6dcd8}
+/* The dialog's choice of number. */
+.um-prime-numbers{display:grid;gap:6px;margin:10px 0 6px;padding:0;border:0;max-height:min(40vh,280px);overflow:auto}
+.um-prime-numbers legend{margin-bottom:6px;font-size:13.5px;font-weight:600;color:#2f4a40}
+.um-prime-numbers label{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid #dfe6e2;border-radius:10px;cursor:pointer;transition:border-color .15s,background-color .15s}
+.um-prime-numbers label.on{border-color:#e0b13a;background:#fff8e1}
+.um-prime-numbers label>span{display:grid;min-width:0}
+.um-prime-numbers strong{font-size:14px;font-variant-numeric:tabular-nums}
+.um-prime-numbers strong small{font-weight:500;color:#8a6a1a}
+.um-prime-numbers label>span>small{font-size:12.5px;color:#5d7268;overflow-wrap:anywhere}
+.um-prime-numbers input{flex:none;accent-color:#b8860b}
+@media(prefers-reduced-motion:reduce){.um-prime-numbers label{transition:none}}
+@media(forced-colors:active){.um-prime-numbers label.on{outline:2px solid Highlight}}
 @media(forced-colors:active){.um-badge.prime{border:1px solid CanvasText}}
 /* ===== Prime manager — end ===== */
 

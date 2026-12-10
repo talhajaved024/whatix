@@ -108,7 +108,7 @@ const campaignStoreDb=campaignStore(db);
 // Assignment lookups are cached until customers are assigned or accounts change.
 const crm=crmStore(db,{assignmentVersion:()=>campaignStoreDb.version()+'|'+accounts.version()});
 const realms=await realmStore(db,{onMoved:()=>{campaignStoreDb.touch();primes.touch();}});
-// Each realm's prime manager (prime-managers.js): new customer chats go to them.
+// The prime manager of each number (prime-managers.js): new customer chats on it go to them.
 const primes=primeManagers(db,{superUser:USERNAME,version:()=>accounts.version(),onChanged:()=>realms.refresh()});
 // May this account open this WhatsApp number at all (realms.js)?
 // - Only inside its own realm. The Super Admin belongs to HOME here, so an
@@ -942,26 +942,46 @@ app.get('/api/admin/user-limit',protectedRoute,adminAccess,async(req,res)=>{
   try{res.json(realm===HOME?{limit:null}:(await subscriptions.usage(realm))??{limit:null});}
   catch{res.status(503).json({error:'The user limit could not be loaded.'});}
 });
-// The prime manager of the caller's realm (prime-managers.js). The owner only (the
-// Super Admin at home, an Outsider in theirs): nobody else is told who it is.
+// The prime manager of each WhatsApp number of the caller's realm (prime-managers.js).
+// The owner only (the Super Admin at home, an Outsider in theirs): nobody else is told who it is.
 const primeOut=prime=>prime && {id:prime.id,username:prime.username,name:prime.name||prime.username,chosen:!!prime.chosen};
-app.get('/api/admin/prime-manager',protectedRoute,adminAccess,async(req,res)=>{
+// The realm's numbers, main number first, with their phones: [{session,status,phone,main}].
+// The WhatsApp numbers of a realm, main first. WAHA unreachable, the numbers known here
+// stand in (MISSING, no phone): those allotted to the realm, or to its managers, and for
+// the home realm the main number; the users list and the prime managers still answer.
+async function realmNumbers(realm){
+  const rows=await directory().catch(()=>null);
+  const listed=rows?rows.filter(row=>realms.of(row.name)===realm).map(row=>({session:row.name,status:row.status,phone:campaignPhone(row)}))
+    :[...new Set([...(realm===HOME?[SESSION]:[]),...realms.sessions(realm),
+      ...(await accounts.list()).filter(account=>account.realm===realm && account.isAdmin).flatMap(account=>realms.adminSessions(account.id))])]
+      .filter(session=>realms.of(session)===realm).map(session=>({session,status:'MISSING',phone:null}));
+  return listed.map(row=>({...row,main:row.session===SESSION})).sort((a,b)=>b.main-a.main || a.session.localeCompare(b.session));
+}
+app.get('/api/admin/prime-managers',protectedRoute,adminAccess,async(req,res)=>{
   res.set('Cache-Control','no-store');
-  if(!isOwner(req.auth.sub))return res.status(403).json({error:'Only the head of the account chooses the prime manager.'});
-  try{res.json({prime:primeOut(await primes.current(realmOf(req.auth.sub)))});}
-  catch{res.status(503).json({error:'The prime manager could not be loaded.'});}
-});
-// Body {userId}: that manager becomes prime. The previous prime manager's customers
-// and WhatsApp numbers go to them too (one transaction).
-app.put('/api/admin/prime-manager',protectedRoute,adminAccess,async(req,res)=>{
-  if(!isOwner(req.auth.sub))return res.status(403).json({error:'Only the head of the account chooses the prime manager.'});
-  const userId=Number(req.body?.userId);
-  if(!Number.isSafeInteger(userId) || userId<1)return res.status(400).json({error:'Choose a manager.'});
+  if(!isOwner(req.auth.sub))return res.status(403).json({error:'Only the head of the account chooses the prime managers.'});
   try{
-    const result=await primes.set(realmOf(req.auth.sub),userId,req.userId);
-    const connected=new Map((await directory().catch(()=>[])).map(row=>[row.name,row]));
-    res.json({prime:primeOut(result.prime),previous:result.previous?primeOut(result.previous):null,moved:result.moved,
-      numbers:result.numbers.map(session=>({session,phone:connected.has(session)?campaignPhone(connected.get(session)):null}))});
+    const realm=realmOf(req.auth.sub),numbers=await realmNumbers(realm);
+    const byNumber=new Map((await primes.list(realm,numbers.map(row=>row.session))).map(row=>[row.session,row.prime]));
+    res.json({numbers:numbers.map(row=>({...row,prime:primeOut(byNumber.get(row.session))}))});
+  }catch{res.status(503).json({error:'The prime managers could not be loaded.'});}
+});
+// Body {userId}: that manager becomes the prime manager of this number. The previous
+// one's customers on this number go to them too, and the number is allotted to them
+// if it was not (one transaction).
+app.put('/api/admin/prime-managers/:session',protectedRoute,adminAccess,async(req,res)=>{
+  if(!isOwner(req.auth.sub))return res.status(403).json({error:'Only the head of the account chooses the prime managers.'});
+  const session=req.params.session,userId=Number(req.body?.userId);
+  if(!validInboxName(session))return res.status(400).json({error:'Choose a WhatsApp number.'});
+  if(!Number.isSafeInteger(userId) || userId<1)return res.status(400).json({error:'Choose a manager.'});
+  const realm=realmOf(req.auth.sub);
+  try{
+    // A number of another realm is answered as if it did not exist.
+    const number=(await realmNumbers(realm)).find(row=>row.session===session);
+    if(!number)return res.status(404).json({error:'That WhatsApp number is not one of yours.'});
+    const result=await primes.set(realm,session,userId,req.userId);
+    res.json({session,phone:number.phone,prime:primeOut(result.prime),previous:result.previous?primeOut(result.previous):null,
+      moved:result.moved,allotted:result.allotted});
   }catch(error){res.status(error.status||503).json({error:error.status?error.message:'The prime manager could not be changed.'});}
 });
 // The WhatsApp numbers the Super Admin can allot, and who holds each one now.
@@ -1066,8 +1086,11 @@ app.get('/api/admin/users',protectedRoute,adminAccess,async(req,res)=>{
     const summary={total:users.length,online:users.filter(u=>u.online).length,signedIn:users.filter(u=>u.sessionId!=null).length};
     // The owner of a realm also sees which numbers each admin holds, and who the prime manager is.
     if(isOwner(req.auth.sub)){
-      const details=await realmDetails(all),prime=(await primes.current(realm))?.id;
-      users=users.map(u=>({...u,...details(u),...(u.id===prime?{prime:true}:{})}));
+      // primeOf: the sessions this manager is the prime manager of.
+      const details=await realmDetails(all),primeOf=new Map();
+      for(const {session,prime} of await primes.list(realm,(await realmNumbers(realm)).map(row=>row.session)))
+        if(prime)primeOf.set(prime.id,[...(primeOf.get(prime.id)??[]),session]);
+      users=users.map(u=>({...u,...details(u),...(primeOf.has(u.id)?{prime:true,primeOf:primeOf.get(u.id)}:{})}));
     }
     if(campaign!==undefined){
       const holders=new Set(await campaignStoreDb.userIdsFor(campaign,String(phone)));
@@ -1091,11 +1114,14 @@ const barred=account=>!!account && (account.banLogin || account.realmBanned || s
 // Super Admin renews. realmEnds (realm -> end, ms) is kept in memory so the check
 // each minute reads no database; it is rebuilt after every change.
 const realmEnds=new Map(),realmPlans=new Map();
+// ownRealms: the Outsiders' realms tagged as our own, whose figures the Super Admin may
+// read on his Dashboard (ownRealmView, below). Rebuilt with realmEnds.
+const ownRealms=new Set();
 async function loadRealmEnds(){
   const rows=await subscriptions.all();
-  realmEnds.clear();realmPlans.clear();
+  realmEnds.clear();realmPlans.clear();ownRealms.clear();
   // A realm marked as our own is outside the subscription: it never ends.
-  for(const row of rows)if(!row.own){realmEnds.set(row.realm,Date.parse(row.endsAt));realmPlans.set(row.realm,row.plan);}
+  for(const row of rows)if(!row.own){realmEnds.set(row.realm,Date.parse(row.endsAt));realmPlans.set(row.realm,row.plan);}else ownRealms.add(row.realm);
 }
 // What the people of a realm are told about its end (the sign-in, refresh and /me
 // answers): null, or {plan, endsAt, daysLeft} once fewer than NOTICE_DAYS days are
@@ -1484,6 +1510,9 @@ numberState=await numberRetirement({store:records(db,'number-state'),campaigns:c
     await db.use(s=>s.run('DELETE FROM quick_reply_media WHERE namespace=?',[quickNamespace(name)]));
     // Each person's unread state of the number (chat-reads.js), also when its router never opened.
     await db.use(s=>s.run('DELETE FROM chat_reads WHERE session=?',[name]));
+    // Who was its prime manager (prime-managers.js): a replacing number starts from the default.
+    await db.use(s=>s.run('DELETE FROM prime_managers WHERE session=?',[name]));
+    primes.touch();
     await crm.forgetNumber(name);
   }});
 // Every WhatsApp number's health, for the Super Admin's warning banner
@@ -1604,7 +1633,26 @@ app.put('/api/contact-aliases/:phone',protectedRoute,async(req,res)=>{
 // the Users tab shows them, on the WhatsApp numbers they may open.
 // Who is asking, for the client records (crm.js) and the tasks (tasks.js):
 // people is, for an admin, the accounts of their realm they may see.
+// The Super Admin's Dashboard can also show a realm tagged as our own (10 December
+// 2026): ?realm=<Outsider ID> on GET /api/crm/clients, /summary, /campaigns and
+// /projects only. Read-only: anything else with ?realm= is refused, and so is anyone
+// but the Super Admin himself (an impersonation tab has the target's role) and any
+// realm that is not tagged as our own (404, as if it did not exist). He then sees
+// that realm as its owner would, on its numbers.
+const OWN_REALM_READS=/^\/(?:clients|summary|campaigns|projects)$/;
+async function ownRealmView(req){
+  const value=req.query.realm;
+  if(roleOf(req.auth.sub)!=='super_user')throw Object.assign(Error('Only the Super Admin can look at another realm.'),{status:403});
+  if(req.method!=='GET' || !OWN_REALM_READS.test(req.path))throw Object.assign(Error('Another realm can only be read here.'),{status:403});
+  const realm=Number(value);
+  if(typeof value!=='string' || !/^[1-9]\d{0,15}$/.test(value) || !ownRealms.has(realm))throw Object.assign(Error('Choose one of your own realms.'),{status:404});
+  const all=(await accounts.list()).filter(account=>account.realm===realm);
+  return {id:req.userId,admin:true,owner:true,realm,readOnly:true,
+    people:all.map(({id,name,username,isAdmin})=>({id,name,username,isAdmin})),
+    opens:session=>realms.of(session)===realm,opensAs:()=>false};
+}
 async function recordViewer(req){
+  if(req.query?.realm!==undefined)return ownRealmView(req);
   const actor=req.auth.sub,admin=roleOf(actor)!=='user',realm=realmOf(actor);
   const all=!admin?[]:(await accounts.list()).filter(account=>account.realm===realm && visibleAccount(actor,account));
   const people=all.map(({id,name,username,isAdmin})=>({id,name,username,isAdmin}));
@@ -1632,6 +1680,17 @@ async function reminderShared({req,change,reminder,users}){
   }
 }
 app.use('/api/crm',protectedRoute,crmRoutes({store:crm,viewer:recordViewer,onReminder:reminderShared}));
+// The Super Admin's realms tagged as our own, for his Dashboard's lookup:
+// {realms:[{id,name,username,numbers:[{session,status,phone}]}]}, by name.
+app.get('/api/admin/own-realms',protectedRoute,superUserOnly,async(_req,res)=>{
+  res.set('Cache-Control','no-store');
+  try{
+    const [all,rows]=await Promise.all([accounts.list(),directory().catch(()=>[])]);
+    const list=all.filter(account=>ownRealms.has(account.id) && account.realm===account.id).map(account=>({id:account.id,name:account.name||account.username,username:account.username,
+      numbers:rows.filter(row=>realms.of(row.name)===account.id).map(row=>({session:row.name,status:row.status,phone:campaignPhone(row)}))}));
+    res.json({realms:list.sort((a,b)=>a.name.localeCompare(b.name))});
+  }catch{res.status(503).json({error:'Your own realms could not be loaded.'});}
+});
 app.use('/api/tasks',protectedRoute,taskRoutes({store:taskStore(db),viewer:recordViewer}));
 app.get('/api/my-campaigns',protectedRoute,async(req,res)=>{
   try{
@@ -1772,12 +1831,24 @@ async function createInboxRouter(SESSION){
   // A number is open to its own realm only (realms.js): an Outsider's number to the
   // Outsider and their users, every other number to the Super Admin's organisation.
   app.use('/api',protectedRoute,(req,res,next)=>{
+    // The Super Admin's Dashboard reads (only reads) the labels of a number of a realm
+    // tagged as our own (ownRealmView): GET /label-board, nothing else of it.
+    if(!canOpen(req.auth.sub,SESSION) && roleOf(req.auth.sub)==='super_user' && req.method==='GET' && req.path==='/label-board' && ownRealms.has(realms.of(SESSION)))return next();
     if(!canOpen(req.auth.sub,SESSION))return res.status(403).json({error:'This WhatsApp number is not available to you'});
     return roleOf(req.auth.sub)==='user'?access.gate(req,res,next):next();
   });
   app.use('/api',campaignRoutes({store:campaignStoreDb,session:SESSION,primary,identity:access.identity,adminAccess,readLabels:access.readLabels,
     // Only users of this number's realm can be given it.
     canHold:async userId=>(await accounts.get(userId))?.realm===realms.of(SESSION),
+    // The realm's managers (its admins under the owner) who may open this number, not
+    // banned and not the caller: the head of the realm and any manager can give a
+    // customer to one of them (10 December 2026). Never another realm's admin.
+    managers:async req=>{
+      const me=accountName(req.auth.sub);
+      return (await accounts.list()).filter(account=>account.isAdmin && account.username!==USERNAME && account.realm===realms.of(SESSION)
+        && account.realm!==account.id && account.username!==me && !barred(account) && opens(account,SESSION))
+        .sort((a,b)=>a.id-b.id).map(({id,name,username})=>({id,name:name||username,username}));
+    },
     // The assigned user is told which customer, on which number, and by whom.
     onAssigned:({username,phoneNumber,campaignPhone,actor})=>notices.add(username,{session:SESSION,campaignPhone,phoneNumber,by:assigner(actor)}),
     // A user given this WhatsApp number (Assign WA Num) is told as well.
@@ -2097,7 +2168,7 @@ async function createInboxRouter(SESSION){
     primeChecked.delete(chatId);primeChecked.set(chatId,mark);
     if(primeChecked.size>5000)primeChecked.delete(primeChecked.keys().next().value);
     try{
-      const prime=await primes.current(realms.of(SESSION));
+      const prime=await primes.current(realms.of(SESSION),SESSION);
       const account=prime && (await accounts.list()).find(row=>row.id===prime.id);
       if(!account || barred(account) || !opens(account,SESSION))return;
       const phone=chatId.endsWith('@lid')?await lidPhoneOf(chatId):Number(chatId.split('@')[0]);
@@ -2127,6 +2198,18 @@ async function createInboxRouter(SESSION){
       }
       res.json(answer);
     }catch{res.status(502).json({error:'The WhatsApp chat list could not be loaded.'});}
+  });
+  // The number's groups (chat-list.js groups), for the Forward dialog: admins only, like
+  // the groups themselves. From the shared copy: no WAHA request once it is built.
+  app.get('/api/chat-groups',adminAccess,async(_req,res)=>{
+    res.set('Cache-Control','no-store');
+    try{
+      const account=await access.identity({maxAgeMs:AVAILABILITY_MAX_AGE_MS});
+      if(!account)return res.status(409).json({error:'This WhatsApp number is not connected.'});
+      const groups=await chats.groups({account});
+      if(await access.identity()!==account)return res.status(409).json({error:'This WhatsApp number changed. Try again.'});
+      res.json({groups});
+    }catch{res.status(502).json({error:'The WhatsApp groups could not be loaded.'});}
   });
   // The chat IDs one customer's messages may be under on this number, from what
   // the chat list already knows (no WAHA request): the pop-up chat windows read

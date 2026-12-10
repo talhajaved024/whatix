@@ -69,6 +69,14 @@ export function campaignStore(db){
       const {id,username}=await adminGrant(s,name,phone,userId);
       return moveTo(s,name,phone,phoneNumber,id,username,userId);
     }),
+    // An admin gives one customer on this number to a manager (another admin of the
+    // realm who may open this number; the route checks who may be chosen): the same
+    // move as reassign, to the manager's own grant. (10 December 2026)
+    toManager:(name,phone,phoneNumber,userId,actor)=>db.transaction(async s=>{
+      if(!validPhone(phoneNumber))throw fail(400,'Enter a valid customer phone number');
+      const {id,username}=await adminGrant(s,name,phone,userId);
+      return moveTo(s,name,phone,phoneNumber,id,username,actor);
+    }),
     // A new customer wrote to this number and nobody on it holds them: they go to
     // the realm's prime manager (prime-managers.js), as if taken themselves. Checked
     // and assigned in one transaction, so an assignment made meanwhile is never
@@ -217,7 +225,9 @@ export function campaignStore(db){
 // onGranted({username,campaignPhone,actor}) of every user newly given this number.
 // canHold(userId): whether that account may be given this number at all (it
 // belongs to the number's realm); everyone, when not given.
-export function campaignRoutes({store,session,primary,identity,adminAccess,readLabels,onAssigned,onGranted,canHold}){
+// managers(req): the managers (admins under the realm's owner) a customer on this
+// number may be given to by the caller, [{id,name,username}]; none when not given.
+export function campaignRoutes({store,session,primary,identity,adminAccess,readLabels,onAssigned,onGranted,canHold,managers}){
   const router=Router();
   // Telling the user must never undo or fail the assignment itself.
   const assigned=(req,phone,contact)=>{
@@ -274,6 +284,22 @@ export function campaignRoutes({store,session,primary,identity,adminAccess,readL
   // themselves; everyone else on this number loses it. Same answer as reassign.
   router.put('/campaign-contacts/self',adminAccess,run(async(req,res,phone)=>{
     const {fresh,...moved}=await store.selfAssign(session,phone,req.body?.phoneNumber,req.userId);
+    res.json(moved);
+  }));
+  // The managers a customer on this number can be given to (managers(req): the realm's
+  // admins under the owner who may open it, without the caller), as {managers:[{id,name,username}]}.
+  router.get('/campaign-contacts/managers',adminAccess,run(async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    res.json({managers:managers?await managers(req):[]});
+  }));
+  // Body {phoneNumber, userId}: the customer ends up with that manager only (everyone
+  // else on this number loses it). Same answer as reassign; the manager is told.
+  router.put('/campaign-contacts/manager',adminAccess,run(async(req,res,phone)=>{
+    const id=Number(req.body?.userId);
+    if(!Number.isSafeInteger(id) || id<1)throw fail(400,'Choose a manager');
+    if(!managers || !(await managers(req)).some(manager=>manager.id===id))throw fail(422,'Choose a manager who has this WhatsApp number');
+    const {fresh,...moved}=await store.toManager(session,phone,req.body?.phoneNumber,id,req.userId);
+    if(fresh)assigned(req,phone,moved);
     res.json(moved);
   }));
   router.put('/campaign-contacts/reassign',adminAccess,run(async(req,res,phone)=>{

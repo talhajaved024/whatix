@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {chatList,slimChat} from '../src/chat-list.js';
+import {chatList,phonePin,slimChat} from '../src/chat-list.js';
 
 const text=(id,body,timestamp=1)=>({id,body,type:'chat',timestamp});
 const notice={id:'n',type:'e2e_notification'};
@@ -486,4 +486,46 @@ test('a failed build is an error, and the next request tries again',async()=>{
   // WAHA unreachable for a check: what is known is answered.
   state.fail=true;
   assert.equal((await list.get()).chats.length,1);
+});
+
+test('a chat pinned in WhatsApp itself is kept on the row, and a check notices a pin made on the phone',async()=>{
+  assert.deepEqual(slimChat({id:'1@c.us',_chat:{t:5,pin:1765000000,unreadCount:3,archive:false}})._chat,{t:5,pin:1765000000});
+  assert.deepEqual(slimChat({id:'1@c.us',_chat:{t:5,pinned:true}})._chat,{t:5,pinned:true});
+  assert.deepEqual([phonePin({_chat:{pin:1765000000}}),phonePin({_chat:{pinned:true}}),phonePin({_chat:{pin:0}}),phonePin({})],[1765000000,1,0,0]);
+  // Pinned on the phone with no new message: the next check takes the pin.
+  const state={chats:[{id:'1@c.us',lastMessage:text('a','one',30),_chat:{t:30}},{id:'2@c.us',lastMessage:text('b','two',20),_chat:{t:20}}]};
+  let clock=1000;
+  const list=make(waha(state),{now:()=>clock});
+  await list.get();
+  state.chats=[state.chats[0],{...state.chats[1],_chat:{t:20,pin:1765000000}}];
+  clock+=70000;
+  await list.page({limit:5});
+  await idle();
+  const rows=(await list.get({stale:true})).chats;
+  assert.equal(phonePin(rows.find(chat=>chat.id==='2@c.us')),1765000000);
+  assert.equal(phonePin(rows.find(chat=>chat.id==='1@c.us')),0);
+});
+
+test('the groups for the Forward dialog: every listed group, newest first, not notice-only ones',async()=>{
+  const chats=[
+    {id:'1@c.us',lastMessage:text('a','hi',50)},
+    {id:'120363001@g.us',name:' Sales team ',lastMessage:text('b','go',40)},
+    {id:'120363002@g.us',lastMessage:notice,_chat:{t:30,name:'Old crew'}},   // a real message behind a notice
+    {id:'120363003@g.us',name:'Empty',lastMessage:notice},                 // notice-only: not offered
+    {id:'923001-1600000000@g.us',name:'Legacy',lastMessage:text('c','x',10)}];
+  const list=make(waha({chats},{'120363002@g.us':[notice,text('d','team')],'120363003@g.us':[notice]}));
+  assert.deepEqual(await list.groups(),[{id:'120363001@g.us',name:'Sales team'},{id:'120363002@g.us',name:'Old crew'},{id:'923001-1600000000@g.us',name:'Legacy'}]);
+});
+
+test('the first page carries the chats pinned on the phone, however far down they are',async()=>{
+  const chats=Array.from({length:8},(_,i)=>({id:i+1+'@c.us',lastMessage:text('m'+i,'x',100-i),_chat:{t:100-i}}));
+  chats[6]._chat.pin=1765000000;                     // far down the list, pinned on the phone
+  chats[1]._chat.pin=1765000001;                     // on the first page already: not repeated
+  chats[7]={id:'120363@g.us',lastMessage:notice,_chat:{t:1,pin:1765000002}};   // notice-only: not offered
+  const list=make(waha({chats},{'120363@g.us':[notice]}));
+  await list.get();
+  const first=await list.page({limit:3});
+  assert.deepEqual(first.chats.map(c=>c.id),['1@c.us','2@c.us','3@c.us']);
+  assert.deepEqual(first.pinnedChats.map(c=>c.id),['7@c.us']);
+  assert.equal((await list.page({offset:first.next,limit:3})).pinnedChats,undefined);
 });

@@ -1,6 +1,6 @@
 # WAHA backend application context
 
-Updated 7 December 2026.
+Updated 10 December 2026.
 
 This Node.js service connects a browser frontend to WhatsApp through WAHA (WhatsApp HTTP API). WAHA can hold several sessions, each paired to one of the business's WhatsApp numbers. The **main number** is the session named by `WAHA_SESSION`; every other connected session is a further inbox the frontend can switch to. The backend authenticates a configured super user, delegated admins and regular chat users, forwards selected requests with a server-held WAHA API key, and converts live WAHA events into a browser-readable stream. WAHA owns the WhatsApp sessions, messages, labels and files. The backend stores accounts, number assignments, requirements and large outbound broadcasts in SQLite, and runs a single background broadcast worker per process.
 
@@ -63,17 +63,11 @@ For a VPS cutover, stop the old Whatix backend before taking the final copy of `
 | 12 | Client progress outlives the assignment: the `crm_progress (session, campaign_phone, phone_number, stage, stage_at, crm_campaign_id, saved_at)` table and three triggers. `crm_keep_contact` and `crm_keep_grant` file a client's stage and code when its assignment or the user's grant is deleted; `crm_restore_contact` gives them to the next assignment of that customer on that number and removes the filed row. |
 | 13 | Tasks: `tasks (ID, realm, title, description, status, priority, due_date, assignee_id, created_by, created_at, updated_at, done_at, checklist, seen)` and `task_comments (ID, task_id, user_id, body, created_at)`. `checklist` is a JSON list of `{id,text,done}`. A task is deleted with its assignee's account. |
 | 14 | Impersonation audit log: `impersonation_log (ID, actor_id, actor_name, target_id, target_name, target_realm, ip, started_at, ended_at)`, indexed on `started_at`. Both account IDs are `ON DELETE SET NULL`, and the names are kept as text, so the record outlives either account. See [Impersonation](#impersonation-super-admin-only). |
-
 | 15 | Projects, reminder tags and follow-ups (`crmProjectSchema`): the `crm_projects (ID, realm, name, description, created_by, created_at)` table (name unique per realm whatever the case); `crm_project_id` on `campaign_contacts` and on `crm_progress`; `project_id` and `campaign_id` on `reminders`; the `crm_followups (ID, realm, session, campaign_phone, phone_number, user_id, action, note, created_at)` table. The three progress triggers are dropped and rebuilt so a client's project outlives its assignment like its stage and campaign. See [Client progress and reminders](#client-progress-and-reminders-dashboard-kanban-calendar). |
-
 | 16 | Reminders shared with a client's users (`reminderSharingSchema`): `reminder_seen (reminder_id, user_id)`, who has looked at a reminder that is not their own, and an index on `reminders.phone_number`. |
-
 | 17 | Campaigns and projects assigned to regular users (`crmAssignmentSchema`): `crm_campaign_users` and `crm_project_users` (`item_id, user_id, assigned_by, assigned_at`), cascading with the item and the account. |
-
 | 18 | WAHA message store (`messageStoreSchema`): `wa_contacts` (linked ID to phone, per session and account) and `wa_messages` (one row per message, indexed by chat and time). |
-
 | 19 | Subscriptions (`subscriptionSchema`): `subscriptions` (one row per Outsider: `plan` demo or monthly, `started_at`, `ends_at`) and `subscription_events` (the history of every change), both cascading with the Outsider. Outsiders that already existed get a 15-day demo from the moment the step runs. |
-
 | 20 | Our own realms (`ownRealmSchema`): `subscriptions.own` (0/1), and `subscription_events` rebuilt so `kind` also allows `own_set` and `own_cleared`. |
 | 21 | Per-person unread counts (`chatReadSchema`): `chat_reads` and the partial index `wa_messages_incoming`. See [Owner's subscription page and per-person unread counts](#owners-subscription-page-and-per-person-unread-counts-8-december-2026). |
 | 22 | Users per realm (`userLimitSchema`): `user_limit`, `users_requested_at`, `users_request_tries` on `subscriptions`; `subscription_events` rebuilt for kind `users_limit`. |
@@ -81,8 +75,9 @@ For a VPS cutover, stop the old Whatix backend before taking the final copy of `
 | 24 | Payment receipts (`receiptSchema`): `subscriptions.renewal_kind` and the `subscription_receipts` table. |
 | 25 | Prime managers and quick-reply media (`primeQuickMediaSchema`): the `prime_managers` and `quick_reply_media` tables. See [Prime manager, CRM renaming, reminders, quick-reply media](#prime-manager-crm-renaming-reminders-quick-reply-media-9-december-2026). |
 | 26 | Several photos and videos per quick reply (`quickMediaFilesSchema`): `quick_reply_media` is rebuilt with `file_id` and `position`, key `(namespace, reply_id, file_id)`. Each existing file keeps `file_id = reply_id` at position 0. See [Several photos and videos per quick reply](#several-photos-and-videos-per-quick-reply-9-december-2026). |
+| 27 | A prime manager per number (`primePerNumberSchema`): `prime_managers` rebuilt with key `(realm, session)` and an index on `session`. A realm-wide choice made before becomes the choice of every number the chosen manager had (`admin_numbers`). See [Per-number prime managers…](#per-number-prime-managers-assigning-to-managers-groups-in-forward-phone-pins-own-realm-dashboard-10-december-2026). |
 
-`SCHEMA_VERSION` in `src/sqlite.js` is currently **26**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
+`SCHEMA_VERSION` in `src/sqlite.js` is currently **27**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
 
 **Other per-user and per-number state in `app_records`** (key-value rows, `namespace` + `record_key`; no schema change):
 
@@ -1019,7 +1014,7 @@ A subsequent live check traced label and history HTTP 502 responses to an outdat
 
 ## Maintaining this document
 
-Update the affected sections alongside changes to backend behavior, permissions, configuration, storage, API contracts, and test coverage. The two newest sections, "Client progress and reminders" and "Tasks", are at the end of this file. Impersonation follows "Outsiders and realms"; "When a number leaves" is under "WhatsApp numbers"; assignment notifications, personal customer names and the admin chat list come just before the API reference. When you add a schema version, add its row to the table under "SQLite storage" and update `SCHEMA_VERSION` there. Distinguish mock tests from live checks and keep credentials and message contents out of examples.
+Update the affected sections alongside changes to backend behavior, permissions, configuration, storage, API contracts, and test coverage. After this section come "Client progress and reminders" and "Tasks", then one dated section per later change, oldest first; the newest is at the end of the file. When a later change replaces an earlier contract, say so in the earlier section and link the new one. Impersonation follows "Outsiders and realms"; "When a number leaves" is under "WhatsApp numbers"; assignment notifications, personal customer names and the admin chat list come just before the API reference. When you add a schema version, add its row to the table under "SQLite storage" and update `SCHEMA_VERSION` there. Distinguish mock tests from live checks and keep credentials and message contents out of examples.
 
 ## Client progress and reminders (Dashboard, Kanban, Calendar)
 
@@ -1105,6 +1100,8 @@ Tests: `tests/tasks.test.js`.
 - **Erasure:** the namespace is in `sessionNamespaces`, so it is erased when the number leaves (number isolation); deleting an account deletes its rows in every `pins:` namespace.
 
 **Labels from the chat list** need no new route: the row menu uses the existing `GET /api/label-board` and `POST /api/business-labels/chat-labels`, with their existing permission checks.
+
+**Since 10 December 2026:** admins' Forward dialog also lists every group of the number (`GET /api/chat-groups`), and the chat rows carry WhatsApp's own pins. See [the 10 December section](#per-number-prime-managers-assigning-to-managers-groups-in-forward-phone-pins-own-realm-dashboard-10-december-2026).
 
 Tests: `tests/forward-pins.test.js` (the pin store; and against a mock WAHA: admin forward, 400/401/502 answers, regular-user 403s for source and destination, ownership of the forwarded copy, pin rules and the cap of 20). Full suite: 145 pass.
 
@@ -1285,6 +1282,7 @@ Tests: `tests/message-catchup.test.js` (5: messages from the gap counted as unre
   - **How:** `campaigns.claimIfFree` checks and assigns in one transaction, so an assignment made meanwhile is never undone. It uses the prime manager's own grant (`adminGrant`, as "take it myself" does), with `assigned_by` NULL (automatic). No bell notice is written.
   - **Unassigned customers:** a customer an admin unassigns is given to the prime manager again at their next message.
   - **Cost:** a chat already decided is not looked at again until an assignment or account changes (in memory, at most 5,000 chats per number). The prime manager is cached per realm until accounts change, and at most a minute.
+- **Replaced on 10 December 2026 by one prime manager per number** (schema 27): the routes below no longer exist. See [Per-number prime managers…](#per-number-prime-managers-assigning-to-managers-groups-in-forward-phone-pins-own-realm-dashboard-10-december-2026). What follows is the earlier, realm-wide contract.
 - **Routes** (owner only, `isOwner`; anyone else gets 403 and is never told who it is):
 
 | Endpoint | Contract |
@@ -1337,3 +1335,47 @@ Tests: `tests/message-catchup.test.js` (5: messages from the gap counted as unre
 - **Storage and cost:** one row per file. Every query is a range of the primary key. Listing never selects `data`, which is the last column, so a list reads no file bytes. Writes stay serialised per number.
 - **Erasure:** unchanged. Deleting a reply deletes all its files, and a number leaving deletes its namespace.
 - **Tests:** `tests/quick-replies.test.js` covers order, IDs, fetching by ID, removing one, the cap of 10, the last file of a reply with no text, PUT replacing all, the per-number total, deletion with the reply, the schema 26 upgrade keeping an old file as the first, and the HTTP routes and roles (POST, GET by ID, DELETE by ID, 403 for a regular user writing and for someone without the number). 174 tests pass.
+
+## Per-number prime managers, assigning to managers, groups in Forward, phone pins, own-realm Dashboard (10 December 2026)
+
+**A prime manager per number** (`src/prime-managers.js`, schema 27). An owner with several numbers has one prime manager for each.
+- **Who:** for each number of the realm, the manager the owner chose for it while they stay a non-banned manager of the realm; otherwise the oldest non-banned manager **allotted that number** (`admin_numbers`). A number no manager has has none, and new chats on it stay unassigned.
+- **Storage:** `prime_managers(realm, session, user_id, set_by, set_at)`, key `(realm, session)`, `user_id` cascading with the account. Rows go when the number moves to another realm (`realms.clearOthers`), is forgotten (`realms.forget`) or is retired (the number-retirement `forget` in `server.js`), so no title outlives a number.
+- **Cache:** `primes.current(realm, session)` is cached per `realm|session` (at most 5,000 entries, one minute), cleared by `touch()` on any account or realm change. `primeAssign` asks for the current inbox's number.
+- **Routes** (the realm's owner only, `isOwner`; anyone else 403):
+
+| Endpoint | Contract |
+| --- | --- |
+| `GET /api/admin/prime-managers` | `{numbers:[{session,status,phone,main,prime:{id,username,name,chosen}\|null}]}`, the realm's numbers with the main number first (`no-store`). With WAHA unreachable, the numbers known in the database stand in (`status:'MISSING'`, `phone:null`). |
+| `PUT /api/admin/prime-managers/:session` | Body `{userId}`. 400 for a bad session name or ID, 404 when the number is not the realm's, 422 for anyone who is not a non-banned manager of the realm. In one transaction: the choice is saved; the number is allotted to them if it was not (`allotted:true`); the previous prime manager's customers **on that number only** move to them with their CRM progress. Returns `{session, phone, prime, previous\|null, moved, allotted}`. |
+| `GET /api/admin/users` | For the owner, each prime manager's row carries `prime:true` and `primeOf:[sessions]`. |
+
+**Assigning a customer to a manager** (`src/campaigns.js`). The head of a realm and its managers can give a customer of the open number to another manager who has that number.
+- `GET /api/campaign-contacts/managers` (admins): `{managers:[{id,name,username}]}`, the realm's non-banned managers (never the owner, the Super Admin or the caller) who may open this number, oldest first.
+- `PUT /api/campaign-contacts/manager` (admins, `X-Campaign-Phone`), body `{phoneNumber,userId}`. 400 for a bad ID; 422 unless `userId` is in that list. `store.toManager` moves the customer into the manager's own grant (`adminGrant`, as "take it myself"), with the row's CRM progress, in one transaction. It answers like `/reassign` (`{id, username, removedFrom, fresh}`), and a fresh assignment writes the manager's bell notice (`contact.assigned`, `assignedBy`).
+- Regular users still go through `/reassign`, the caller through `/self`.
+
+**Groups in the Forward dialog.** The browser's Forward list was the chat list as far as it had paged, and only the campaign's chats under a campaign filter, so a group further down could not be chosen.
+- `chats.groups()` in `chat-list.js` returns every group of the shared copy that the list would show (not notice-only ones), with its name.
+- `GET /api/chat-groups` (admins, per inbox) answers `{groups:[{id,name}]}` from the copy, with no WAHA request once the copy is built. It gives 409 if the number is not connected or changed meanwhile, and 502 on failure.
+- Regular users never see groups, and the forward route still refuses them (403).
+
+**Chats pinned on the phone.** WAHA cannot pin a chat, so Whatix pins stay personal (`pins:<hash>`). WhatsApp's own pins are now shown, read only.
+- `slimChat` keeps `_chat.pin` (WEBJS: the time it was pinned) and `_chat.pinned` (other engines). `phonePin(row)` reads either.
+- A minute check counts a changed pin as a change, so a pin made on the phone with no new message is seen at the next check (about a minute while someone has the list open). A row kept for a newer live message takes the fresh pin.
+- The first page (`offset` 0) of `GET /api/chat-list?limit=` also carries `pinnedChats`: the shown rows pinned on the phone that are not on that page, at most `PHONE_PINS` (10; WhatsApp allows 3), with their `recent` rows and phones. One pass over the copy in memory.
+- Not checked against the real WAHA: the field name `pin` is WEBJS's, so other engines may report it differently.
+
+**The Super Admin's Dashboard on his own realms.** Realms tagged as our own (`subscriptions.own`) are kept in the `ownRealms` set, rebuilt with `realmEnds` by `loadRealmEnds`.
+- `GET /api/admin/own-realms` (Super Admin only) answers `{realms:[{id,name,username,numbers:[{session,status,phone}]}]}`, sorted by name.
+- **`recordViewer` with `?realm=<ID>`** (`ownRealmView`): read only. It is allowed only for the Super Admin himself, so an impersonation tab, which carries the target's role, gets 403. Only GET of `/api/crm/clients`, `/summary`, `/campaigns` and `/projects` is allowed; anything else is 403. Only a realm in `ownRealms` is allowed, otherwise 404, as if it did not exist. He then reads that realm as its owner would: its people and its numbers (`?session=` must be one of them, else 400).
+- **Labels:** the inbox gate also lets the Super Admin `GET /label-board` (only that) on a number of an own realm. Every other route of that number stays 403 to him, including chats, assignments, reads, label chats and label changes.
+- Untagging a realm closes all of it again at once.
+
+**Tests:**
+- `tests/prime-manager.test.js` (3): per-number rules and fallback, the title moving one number's customers only, `list`, the schema 27 upgrade, and end to end the new routes plus assigning to managers (the owner to a manager, a manager to another, refusals, the bell notice).
+- `tests/own-realm-dashboard.test.js`: everything above for `?realm=` and the label board, including untagging.
+- `tests/chat-list.test.js`: pins kept, a pin noticed by a check, `pinnedChats` on the first page, `groups()`.
+- `tests/forward-pins.test.js`: `GET /api/chat-groups` for an admin, 403 for a regular user.
+
+179 tests pass. Also checked by hand in Chrome against a mock WAHA on 127.0.0.1: a pin made on the phone listed first with its mark, assigning to a manager from the row menu, a group not yet paged in forwarded from the dialog, the per-number prime manager strip and dialog, and the Dashboard's Organisation lookup (one realm with its labels, and all realms).

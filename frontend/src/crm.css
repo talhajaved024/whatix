@@ -606,3 +606,7 @@
 .crm-edit-rule{font-size:12px;font-weight:400;color:#a13026!important}
 .crm-dialog-head p.crm-dialog-owner{display:flex;align-items:center;gap:4px;font-weight:600;color:#33307a}
 .crm-note-owner.editable{font-weight:600;opacity:1;color:#33307a}
+
+/* The Super Admin's Dashboard on one of his own realms (read only). */
+.crm-realm-name{font-weight:600;color:#30584a;overflow-wrap:anywhere}
+.crm-readonly{display:inline-block;padding:0 7px;margin-right:2px;border-radius:999px;font-size:11.5px;font-weight:600;color:#6b4700;background:#fff3cc}

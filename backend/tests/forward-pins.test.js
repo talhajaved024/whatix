@@ -58,7 +58,10 @@ test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
       res.setHeader('Content-Type','application/json');
       return res.end(JSON.stringify({id:'true_'+JSON.parse(data).chatId+'_FWD'+forwarded.length,fromMe:true,timestamp:1765000000+forwarded.length,body:'copy'}));
     }
-    if(path.endsWith('/chats/overview'))return res.end('[]');
+    // One group and one customer: the Forward dialog's groups come from this list.
+    if(path.endsWith('/chats/overview'))return res.end(Number(new URL(req.url,'http://x').searchParams.get('offset')||0)>0?'[]':JSON.stringify([
+      {id:'120363000000000001@g.us',name:'Team',lastMessage:{id:'g1',body:'hi',type:'chat',timestamp:1765000000}},
+      {id:'923009990001@c.us',name:'Someone',lastMessage:{id:'c1',body:'yo',type:'chat',timestamp:1765000001}}]));
     res.writeHead(404);res.end('{}');
   });
   waha.listen(0,'127.0.0.1');await once(waha,'listening');
@@ -122,6 +125,10 @@ test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
   failNext=500;
   assert.equal((await forward(admin,B1+'@c.us',from(A1))).status,502);
 
+  // The Forward dialog's groups: every group of the number, for admins only.
+  const groups=await call(admin,'GET','/chat-groups');
+  assert.equal(groups.status,200,JSON.stringify(groups.body));
+  assert.deepEqual(groups.body,{groups:[{id:'120363000000000001@g.us',name:'Team'}]});
   // A regular user: only between their own customers.
   assert.equal((await forward(alice,A2+'@c.us',from(A1))).status,200);
   assert.equal((await forward(alice,A1+'@c.us',from(A2,true))).status,200);
@@ -130,6 +137,7 @@ test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
   assert.equal((await forward(alice,A1+'@c.us',from(B1))).status,403);            // a message of someone else's customer
   assert.equal((await forward(alice,A1+'@c.us','false_120363000000000001@g.us_3EB0_'+A1+'@c.us')).status,403);
   assert.equal((await forward(alice,'120363000000000001@g.us',from(A1))).status,403);
+  assert.equal((await call(alice,'GET','/chat-groups')).status,403);
   assert.equal((await forward(bob,B1+'@c.us',from(A1))).status,403);
   assert.equal(forwarded.length,5);
 

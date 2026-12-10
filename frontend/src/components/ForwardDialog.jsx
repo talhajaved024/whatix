@@ -1,5 +1,6 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {forwardMessage} from "../sender.js";
+import {authorizedFetch} from "../auth.js";
 import Icon from "./Icon.jsx";
 
 // Forward one message to other chats of the open WhatsApp number, as WhatsApp's own
@@ -8,12 +9,16 @@ import Icon from "./Icon.jsx";
 // send. The chats offered are the ones in the person's own chat list; the server
 // checks every one again. Chats are sent to one after another, each with its result,
 // and the ones that failed can be tried again.
+// groups (admins): every group of the number is offered too (GET /api/chat-groups),
+// whatever part of the chat list is paged in or filtered to a campaign; before
+// 10 December 2026 a group not yet loaded in the list could not be chosen.
 export const FORWARD_MAX=5;
 const PAGE=200;
 
 // chats: [{id, search}] (id: the chat's key in the chat list; search: lower-case text to match).
 // renderName(id): how the chat is named in the list. onDone(sentTo): every chat was reached.
-export default function ForwardDialog({preview,messageId,chats,renderName,onClose,onDone}){
+const isGroup=id=>/@g\.us$/.test(id);
+export default function ForwardDialog({preview,messageId,chats:listed,groups=false,renderName,onClose,onDone}){
   const dialog=useRef(null);
   const [picked,setPicked]=useState(()=>new Set());
   const [query,setQuery]=useState("");
@@ -22,6 +27,25 @@ export default function ForwardDialog({preview,messageId,chats,renderName,onClos
   // chat id -> "sending" | "sent" | the reason it failed
   const [results,setResults]=useState(()=>new Map());
   const alive=useRef(true);
+  // The number's groups, read once when the dialog opens: null while read, [] if none or refused.
+  const [extra,setExtra]=useState(()=>groups?null:[]);
+  useEffect(()=>{
+    if(!groups)return;
+    const controller=new AbortController();
+    authorizedFetch("/api/chat-groups",{cache:"no-store",signal:controller.signal})
+      .then(response=>response.ok?response.json():null)
+      .then(body=>{if(!controller.signal.aborted)setExtra(Array.isArray(body?.groups)?body.groups.filter(g=>typeof g?.id==="string"&&isGroup(g.id)):[]);},
+        ()=>{if(!controller.signal.aborted)setExtra([]);});
+    return ()=>controller.abort();
+  },[groups]);
+  // The list's own chats first, in its order; then the groups it does not hold yet.
+  const names=useMemo(()=>new Map((extra??[]).filter(g=>g.name).map(g=>[g.id,String(g.name).slice(0,200)])),[extra]);
+  const chats=useMemo(()=>{
+    if(!extra?.length)return listed;
+    const have=new Set(listed.map(chat=>chat.id));
+    return [...listed,...extra.filter(g=>!have.has(g.id)).map(g=>({id:g.id,search:(g.id+" "+(g.name||"")).toLowerCase()}))];
+  },[listed,extra]);
+  const nameOf=id=>{const shown=renderName(id);return shown===id&&names.has(id)?names.get(id):shown;};
   useLayoutEffect(()=>{const el=dialog.current;el.showModal();return ()=>{alive.current=false;el.close();};},[]);
   const needle=query.trim().toLowerCase(),digits=query.replace(/[^\d]/g,"");
   const filtered=useMemo(()=>!needle?chats:chats.filter(chat=>chat.search.includes(needle) || (digits && chat.id.includes(digits))),[chats,needle,digits]);
@@ -62,7 +86,7 @@ export default function ForwardDialog({preview,messageId,chats,renderName,onClos
     <div className="recipient-picker-body">
       <blockquote className="forward-preview"><Icon name="forward" size={15}/><span>{preview}</span></blockquote>
       {started ? <ul className="recipient-list forward-results" aria-live="polite">
-        {[...results].map(([id,state])=><li key={id}><span className="forward-to">{renderName(id)}</span>
+        {[...results].map(([id,state])=><li key={id}><span className="forward-to">{nameOf(id)}</span>
           <span className={"forward-state"+(state==="sent"?" ok":state==="sending"?"":" bad")}>{state==="sent"?"Forwarded":state==="sending"?"Forwarding…":state}</span></li>)}
       </ul> : <>
         <p>Choose up to <strong>{FORWARD_MAX}</strong> chats of this WhatsApp number. The message arrives marked as forwarded.</p>
@@ -75,10 +99,11 @@ export default function ForwardDialog({preview,messageId,chats,renderName,onClos
           {filtered.slice(0,shown).map(({id})=><li key={id}>
             <label className={!picked.has(id) && full?"locked":undefined}>
               <input type="checkbox" checked={picked.has(id)} disabled={!picked.has(id) && full} onChange={()=>toggle(id)}/>
-              <span>{renderName(id)}</span>
+              <span>{nameOf(id)}{isGroup(id)&&<small className="forward-kind">Group</small>}</span>
             </label>
           </li>)}
-          {!filtered.length && <li className="recipient-empty">{chats.length?"No chat matches “"+query+"”.":"There is no other chat to forward to yet."}</li>}
+          {!filtered.length && extra!==null && <li className="recipient-empty">{chats.length?"No chat matches “"+query+"”.":"There is no other chat to forward to yet."}</li>}
+          {extra===null && <li className="recipient-empty" aria-live="polite">Loading groups…</li>}
         </ul>
         {filtered.length>shown && <button type="button" className="label-show-all" onClick={()=>setShown(value=>value+PAGE)}>
           Show more ({filtered.length-shown} not shown)</button>}

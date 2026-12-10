@@ -811,11 +811,18 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   // Pinned chats come first (the most recently active of them on top). One that has
   // not been paged in yet is listed too, like a campaign's members.
   const pinnedKeys = useMemo(() => new Set(pins.pinned.map(id => conversationKey([id],contacts))), [pins.pinned,contacts]);
+  // Chats pinned in WhatsApp itself (on the phone): listed above everything, the newest
+  // pin first, as the phone does; read only (WAHA cannot pin). Row key -> pin time.
+  const phonePinned = useMemo(() => {
+    const keys = new Map();
+    for (const [id,at] of remote.phonePins) { const chatKey = conversationKey([id],contacts); if (at > (keys.get(chatKey) || 0)) keys.set(chatKey,at); }
+    return keys;
+  }, [remote.phonePins,contacts]);
   const chatRows = (() => {
     const rows = [...threads.entries()].filter(([id])=>!id.startsWith("label:") && visibleToUser(id) && (!filterLabel || labelMembers.has(id)));
     if (filterLabel) { for (const id of labelMembers) if (!threads.has(id) && visibleToUser(id)) rows.push([id,[]]); }
     else { for (const id of pinnedKeys) if (id && !threads.has(id) && visibleToUser(id) && !chatTimes.has(id) && !personalTimes.has(id)) rows.push([id,[]]); }
-    return rows.sort((a,b)=>(pinnedKeys.has(b[0])-pinnedKeys.has(a[0])) || lastActive(b)-lastActive(a));
+    return rows.sort((a,b)=>((phonePinned.get(b[0]) || 0)-(phonePinned.get(a[0]) || 0)) || (pinnedKeys.has(b[0])-pinnedKeys.has(a[0])) || lastActive(b)-lastActive(a));
   })();
   // Pin or unpin a row: a chat pinned under its linked ID is unpinned under that ID.
   async function togglePin(id,on) {
@@ -1362,18 +1369,18 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             const direct = !broadcast && /^\d+(?:@lid)?$/.test(id);
             const hasMenu = direct || (!broadcast && isGroupChat(id));
             const assignable = hasAdminAccess && assignees.ready && !broadcast && /^\d+$/.test(id);
-            const pinned = pinnedKeys.has(id);
+            const pinned = pinnedKeys.has(id), onPhone = phonePinned.has(id);
             return <div key={id} className="chat-list-entry"><button type="button" className="chat-row" aria-current={id===key ? "true" : undefined}
               disabled={sending} onClick={()=>openChat(id)}>
               <ContactAvatar broadcast={broadcast || isGroupChat(id)} contactId={photoIds.get(id)??id}>
                 {unread > 0 && <span className="unread-count" aria-label={unread+" unread "+(unread===1 ? "message" : "messages")}>{unread > 99 ? "99+" : unread}</span>}
                 {markedUnread && <span className="unread-count marked" role="img" aria-label="Marked as unread"/>}</ContactAvatar>
-              <span className="row-copy"><strong>{(name => pinned ? <span className="row-name">{name}</span> : name)(broadcast ? "Broadcast · "+members.length : isGroupChat(id) ? label(id) : directLabel(id))}{pinned && <i className="row-pin" role="img" aria-label="Pinned" title="Pinned to the top of your list"><Icon name="pin" size={13}/></i>}{newCustomers.has(id) && <em className="row-new">New</em>}</strong>
+              <span className="row-copy"><strong>{(name => pinned || onPhone ? <span className="row-name">{name}</span> : name)(broadcast ? "Broadcast · "+members.length : isGroupChat(id) ? label(id) : directLabel(id))}{onPhone && <i className="row-pin phone" role="img" aria-label="Pinned on the phone" title="Pinned on the phone in WhatsApp. Pin or unpin it there."><Icon name="pin" size={13}/></i>}{pinned && <i className="row-pin" role="img" aria-label="Pinned" title="Pinned to the top of your list"><Icon name="pin" size={13}/></i>}{newCustomers.has(id) && <em className="row-new">New</em>}</strong>
                 {broadcast && <span title={members.map(label).join(", ")}>{highlightedRecipients(members)}</span>}
                 <small>{latest?.display==='revoked'?deletionPlaceholder:latest?.display==='checking'?'Checking message…':latest ? latest.text || (latest.filename || (latest.kind==="video" ? "Video" : "Photo")) : "Open conversation"}</small></span>
             </button>
             {hasMenu && <div className="row-assignee"><ChatRowMenu number={id} customer={isGroupChat(id) ? label(id) : /^\d+$/.test(id) ? "+"+id : "this chat"} disabled={sending}
-              pin={{on:pinned,onToggle:on=>togglePin(id,on)}}
+              pin={{on:pinned,phone:onPhone,onToggle:on=>togglePin(id,on)}}
               read={reads.enabled ? {unread:unread > 0 || markedUnread,onToggle:on=>toggleRead(id,on)} : null}
               assign={assignable ? {assigned:assignees.assigneesOf(id),users:assignees.users,onPick:assignees.reassign,onRemove:assignees.unassign} : null}
               labels={!direct ? null : {all:labelChoices,carried:carriedLabels.get(id) || [],loading:!labelBoard.data && !labelBoard.error,error:labelBoard.data ? "" : labelBoard.error,
@@ -1523,7 +1530,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     {forwarding && <ForwardDialog key={forwarding.id} messageId={forwarding.id} preview={forwarding.preview}
       chats={chatRows.filter(([id]) => !id.includes(",") && (/^\d+(?:@lid)?$/.test(id) || isGroupChat(id))).map(([id]) => ({id,
         search:[id,remote.directory.get(id),remote.directory.get(photoIds.get(id)),aliases?.get(id)].filter(Boolean).join(" ").toLowerCase()}))}
-      renderName={id => isGroupChat(id) ? label(id) : directLabel(id)} onClose={() => setForwarding(null)}
+      groups={!restricted} renderName={id => isGroupChat(id) ? label(id) : directLabel(id)} onClose={() => setForwarding(null)}
       onDone={sentTo => { setForwarding(null); setNotice("Forwarded to " + sentTo.length + (sentTo.length === 1 ? " chat." : " chats.")); remote.refresh?.(); }}/>}
     {deleteTarget&&<DeleteMessageDialog {...deleteTarget} states={deletion.states} remove={deletion.remove} onClose={()=>setDeleteTarget(null)}/>}
     {renaming && aliases && <RenameContact key={renaming} phone={renaming} current={aliases.get(renaming) || ""} onClose={() => setRenaming("")}/>}

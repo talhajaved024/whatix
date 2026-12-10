@@ -18,7 +18,10 @@ const failure=async(response,fallback)=>{
 
 // me ({username, name}): the signed-in admin or manager. They are offered first in
 // the list of users, as "(me)", and picking them takes the customer themselves
-// (the server's /campaign-contacts/self); nobody else can be given to an admin.
+// (the server's /campaign-contacts/self). Then the other managers who hold this
+// number (GET /campaign-contacts/managers, marked manager:true): picking one gives
+// them the customer (PUT /campaign-contacts/manager, by ID), 10 December 2026.
+// Then the regular users (/campaign-contacts/reassign).
 export function useContactAssignees(enabled,me){
   const session=useInboxSession();
   // {session, phone, byNumber: Map(digits -> [username]), users: [{id,name,username}]}
@@ -28,12 +31,16 @@ export function useContactAssignees(enabled,me){
     if(!enabled)return;
     const id=++request.current,name=SESSION;
     try{
+      // The managers are read alongside; without them the users can still be picked.
+      const managers=authorizedFetch('/api/campaign-contacts/managers',{cache:'no-store'})
+        .then(response=>response.ok?response.json():null).then(body=>Array.isArray(body?.managers)?body.managers:[],()=>[]);
       const contacts=await authorizedFetch('/api/campaign-contacts',{cache:'no-store'});
       if(!contacts.ok)throw await failure(contacts,'Assignments could not be loaded');
       const {phone,assignments}=await contacts.json();
       const holders=await authorizedFetch('/api/admin/users?'+new URLSearchParams({role:'user',campaign:name,campaignPhone:String(phone)}),{cache:'no-store'});
       if(!holders.ok)throw await failure(holders,'Users could not be loaded');
       const {users}=await holders.json();
+      const heads=await managers;
       if(id!==request.current)return;
       const byNumber=new Map(),ids=new Map();
       for(const row of Array.isArray(assignments)?assignments:[]){
@@ -42,7 +49,8 @@ export function useContactAssignees(enabled,me){
         ids.set(key+'|'+row.username,row.id);
       }
       setState({session:name,phone:String(phone),byNumber,ids,
-        users:(Array.isArray(users)?users:[]).map(({id,name,username})=>({id,name:name||username,username}))});
+        users:[...heads.filter(m=>Number.isSafeInteger(m?.id) && typeof m.username==='string').map(({id,name,username})=>({id,name:name||username,username,manager:true})),
+          ...(Array.isArray(users)?users:[]).map(({id,name,username})=>({id,name:name||username,username}))]});
     }catch{
       // Keep showing what was loaded; a number that went away shows nothing.
       if(id===request.current)setState(previous=>previous?.session===name?previous:null);
@@ -65,9 +73,10 @@ export function useContactAssignees(enabled,me){
   const reassign=useCallback(async(number,username)=>{
     if(!state || state.session!==SESSION)throw new Error('This number changed. Try again.');
     const self=!!me?.username && username===me.username;
-    const response=await authorizedFetch('/api/campaign-contacts/'+(self?'self':'reassign'),{method:'PUT',
+    const manager=self?null:state.users.find(user=>user.manager && user.username===username);
+    const response=await authorizedFetch('/api/campaign-contacts/'+(self?'self':manager?'manager':'reassign'),{method:'PUT',
       headers:{'Content-Type':'application/json','X-Campaign-Phone':state.phone},
-      body:JSON.stringify(self?{phoneNumber:Number(number)}:{phoneNumber:Number(number),username})});
+      body:JSON.stringify(self?{phoneNumber:Number(number)}:manager?{phoneNumber:Number(number),userId:manager.id}:{phoneNumber:Number(number),username})});
     if(!response.ok){
       const error=await failure(response,'The customer could not be moved');
       if(response.status===409 || response.status===422)load();

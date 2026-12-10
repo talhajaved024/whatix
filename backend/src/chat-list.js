@@ -36,6 +36,7 @@ import {senderPhone} from './offline-requirements.js';
 // - Never shared across phones: a session name paired to another phone, or a
 //   removed number (reset), starts from nothing (number isolation).
 const listed=/^\d+@(?:c\.us|lid|s\.whatsapp\.net)$|^\d+(?:-\d+)?@g\.us$/;
+const group=/^\d+(?:-\d+)?@g\.us$/;
 // Same list as the browser's waha-history.js: rows WhatsApp keeps in a chat
 // that were never sent or received.
 const systemRows=new Set(['e2e_notification','notification_template','notification','gp2','protocol',
@@ -52,11 +53,15 @@ const PAGE_SCAN=200;
 // Paged answers from memory: rows looked at for one page. Rows the browser
 // would not show are not sent, so this only bounds the work.
 const MEMORY_SCAN=2000;
+// Chats pinned on the phone sent with the first page (WhatsApp itself allows 3).
+const PHONE_PINS=10;
 // Whether the browser lists this chat (same rule as waha-history.js): a direct
 // chat or group whose latest row is a real message, or whose newest rows hold
 // one, or that could not be read (kept, as before).
 const shown=(chat,rows)=>listed.test(idOf(chat)) &&
   (!isSystemRow(chat.lastMessage) || !Array.isArray(rows) || rows.some(row=>!isSystemRow(row)));
+// When the chat was pinned in WhatsApp itself (seconds), or 0: not pinned there.
+export const phonePin=chat=>{const inner=chat?._chat;return Number(inner?.pin)>0?Number(inner.pin):inner?.pinned===true?1:0;};
 // When a chat was last active, in seconds.
 const activity=chat=>Math.max(Number(chat?._chat?.t)||0,Number(chat?.lastMessage?.timestamp)||0);
 
@@ -112,7 +117,10 @@ export function slimChat(chat){
   const row={id:chat.id};
   if(chat.name!==undefined)row.name=chat.name;
   if(chat.lastMessage!==undefined)row.lastMessage=slimMessage(chat.lastMessage);
-  const inner=pick(chat._chat,['t','name']);
+  // pin / pinned: whether the chat is pinned in WhatsApp itself (on the phone), as the
+  // engine reports it (WEBJS: pin, the time it was pinned; others: pinned). Read only:
+  // WAHA has no way to pin a chat. The browser lists these chats first (10 December 2026).
+  const inner=pick(chat._chat,['t','name','pin','pinned']);
   if(inner)row._chat=inner;
   return row;
 }
@@ -296,7 +304,7 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
       changed=false;
       for(const chat of rows){
         const known=current.index.get(idOf(chat));
-        if(!known || messageKey(known.lastMessage)!==messageKey(chat.lastMessage) || (known.name??null)!==(chat.name??null))changed=true;
+        if(!known || messageKey(known.lastMessage)!==messageKey(chat.lastMessage) || (known.name??null)!==(chat.name??null) || phonePin(known)!==phonePin(chat))changed=true;
         fresh.push(chat);
       }
       offset+=rows.length;
@@ -316,7 +324,7 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
       ids.add(id);
       const row=slimChat(chat),known=current.index.get(id);
       // A live message placed while this was read is newer than what WAHA said.
-      if(known && activity(known)>activity(row))moved.push({...row,lastMessage:known.lastMessage,_chat:known._chat});
+      if(known && activity(known)>activity(row))moved.push({...row,lastMessage:known.lastMessage,_chat:{...known._chat,pin:row._chat?.pin,pinned:row._chat?.pinned}});
       else top.push(row);
     }
     // WAHA's whole list fitted in what was read: that is the list (deleted chats go).
@@ -439,7 +447,22 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
     const current=await ready(account);
     const data=current?pageOf(current.rows,offset,limit,MEMORY_SCAN,true):await whileBuilding(account,offset,limit);
     const answer={chats:data.chats,recent:data.recent,next:data.next};
-    if(phones)answer.phones=phonesOf(data.chats);
+    // The first page also carries the chats pinned in WhatsApp itself (WhatsApp allows
+    // three; at most PHONE_PINS), however far down the list they are, so the browser
+    // can list them first before it pages that far. One pass over the copy in memory.
+    if(offset===0){
+      const on=new Set(data.chats.map(idOf)),pinned=[];
+      for(const chat of current?current.rows:[]){
+        if(pinned.length>=PHONE_PINS)break;
+        if(!phonePin(chat) || on.has(idOf(chat)))continue;
+        const notice=isSystemRow(chat.lastMessage)?noticeFor(chat):null;
+        if(!shown(chat,notice))continue;
+        pinned.push(chat);
+        if(notice)answer.recent[idOf(chat)]=notice;
+      }
+      if(pinned.length)answer.pinnedChats=pinned;
+    }
+    if(phones)answer.phones=phonesOf(answer.pinnedChats?[...data.chats,...answer.pinnedChats]:data.chats);
     return answer;
   }
   // The whole list (the Assign Contacts and Unassigned contacts lists). `stale`:
@@ -456,6 +479,20 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
     const answer={chats,recent};
     if(phones)answer.phones=phonesOf(chats);
     return answer;
+  }
+  // The number's groups, newest first, as the chat list would show them (not the
+  // notice-only ones): [{id, name}]. The Forward dialog offers them whatever part of
+  // the list the browser has paged in or filtered to (10 December 2026).
+  async function groups({account}={}){
+    const {chats,recent}=await get({stale:true,account});
+    const out=[];
+    for(const chat of chats){
+      const id=idOf(chat);
+      if(!group.test(id) || !shown(chat,recent[id]))continue;
+      const name=typeof chat.name==='string' && chat.name.trim()?chat.name.trim().slice(0,200):typeof chat._chat?.name==='string'?chat._chat.name.trim().slice(0,200):'';
+      out.push({id,name});
+    }
+    return out;
   }
   // The session itself changed (re-paired, removed): forget everything.
   function reset(){
@@ -506,5 +543,5 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
     }
     return {chats,recent,phones:phonesOf(chats)};
   }
-  return {get,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor,lastActive,lastActiveChat,has,rowsOf,version:()=>version};
+  return {get,groups,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor,lastActive,lastActiveChat,has,rowsOf,version:()=>version};
 }

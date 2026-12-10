@@ -23,6 +23,8 @@ export const CHAT_PAGE = 20;
 const BACKGROUND_PAGE = 50;
 const backgroundAllowed = () => !(navigator.connection?.saveData || (navigator.deviceMemory || 8) <= 2);
 const direct = /^\d+@(?:c\.us|lid|s\.whatsapp\.net)$/;
+// When a chat was pinned in WhatsApp itself (seconds), or 0 (WEBJS: _chat.pin; others: pinned).
+const phonePinOf = c => Number(c?._chat?.pin) > 0 ? Number(c._chat.pin) : c?._chat?.pinned === true ? 1 : 0;
 
 // filter: extra query for a messages page (the shared date range, date-range.js).
 async function page(path, offset, signal, size = limit, filter = "") {
@@ -144,6 +146,20 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones, ra
   // When each chat was last active, including system notices, so a chat whose
   // latest row is a notice keeps its place in the list.
   const [activity,setActivity] = useState(new Map());
+  // Chats pinned in WhatsApp itself (on the phone): id -> when (seconds). Read only:
+  // WAHA cannot pin; the list shows them first (App.jsx). Every row taken in says
+  // whether it is pinned, so an unpin on the phone clears it with the next read.
+  const [phonePins,setPhonePins] = useState(new Map());
+  const notePins = useCallback(rows => setPhonePins(previous => {
+    let next = null;
+    for (const c of rows) {
+      const at = phonePinOf(c), had = previous.get(c.id);
+      if ((had || 0) === at) continue;
+      next ??= new Map(previous);
+      if (at) next.set(c.id,at); else next.delete(c.id);
+    }
+    return next ?? previous;
+  }), []);
   const chatId = directory.has(selectedId) ? selectedId : [...directory.keys()].find(id =>
     contacts.has(id) && contacts.get(id)+"@c.us" === selectedId) || selectedId;
   const [overviewError,setOverviewError] = useState("");
@@ -176,9 +192,11 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones, ra
   // the campaign filter's pages (label-chats.js). Returns how many were taken in.
   const phonesSeen = useRef(onPhones);
   phonesSeen.current = onPhones;
-  const take = useCallback(({chats,recent,phones}) => {
-    if (!Array.isArray(chats)) throw new Error("WAHA returned an invalid chat list.");
+  const take = useCallback(({chats:page,recent,phones,pinnedChats}) => {
+    if (!Array.isArray(page)) throw new Error("WAHA returned an invalid chat list.");
     if (phones) phonesSeen.current?.(phones);
+    // The first page also brings the chats pinned on the phone from further down.
+    const chats = Array.isArray(pinnedChats) ? [...page,...pinnedChats] : page;
     const listed = [], found = [];
     for (const c of chats) {
       if (!direct.test(c.id) && !isGroupChat(c.id)) continue;
@@ -192,13 +210,14 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones, ra
       listed.push(c);
     }
     setDirectory(previous => new Map([...previous,...listed.map(c=>[c.id,c.name || c._chat?.name || c.id])]));
+    notePins(listed);
     // The newer of the two: a list answered from the server's recent copy never
     // moves back a chat that a live message has just moved up.
     setActivity(previous => new Map([...previous,...listed.map(c=>[c.id,Math.max(previous.get(c.id) || 0,(Number(c._chat?.t) || Number(c.lastMessage?.timestamp) || 0)*1000)])]));
     // The chat's own time (_chat.t) stands in if its last message has none.
     append([...listed.map(c=>historicalMessage(c.id,c.lastMessage,Number(c._chat?.t)*1000)),...found]);
-    return listed.length;
-  }, []);
+    return page.filter(c => listed.includes(c)).length;
+  }, [notePins]);
   useEffect(() => {
     const controller = new AbortController();
     setOverviewError("");
@@ -208,6 +227,7 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones, ra
     const current = () => { if (SESSION !== opened) controller.abort(); controller.signal.throwIfAborted(); };
     function show(chats) {
       setDirectory(previous => new Map([...previous,...chats.map(c=>[c.id,c.name || c._chat?.name || c.id])]));
+      notePins(chats);
       // The newer of the two: a list answered from the server's recent copy never
       // moves back a chat that a live message has just moved up.
       setActivity(previous => new Map([...previous,...chats.map(c=>[c.id,Math.max(previous.get(c.id) || 0,(Number(c._chat?.t) || Number(c.lastMessage?.timestamp) || 0)*1000)])]));
@@ -314,7 +334,7 @@ export function useWahaHistory(selectedId, contacts, includeGroups, onPhones, ra
     }).catch(err=>{if (!controller.signal.aborted) setMessageError(err.message);});
     return () => controller.abort();
   },[chatId,request,retry,filter]);
-  return {messages,directory,activity,loading,take,error:overviewError || messageError,retry:()=>setRetry(n=>n+1),
+  return {messages,directory,activity,phonePins,loading,take,error:overviewError || messageError,retry:()=>setRetry(n=>n+1),
     more:!loading && cursor !== null ? () => loadMore() : null,loadingMore,moreError,refresh,
     older:more?.chatId === chatId && more.filter === filter ? ()=>setRequest(more) : null};
 }

@@ -134,17 +134,20 @@ export const announceClients=()=>window.dispatchEvent(new Event(CLIENTS_CHANGED)
 export const announceLists=()=>window.dispatchEvent(new Event(LISTS_CHANGED));
 // The campaign codes and projects of this realm, for pickers and filters. Reread
 // every minute while the page is visible, and at once when one is added or removed.
-export function useCrmLists(){
+// realm: the Super Admin's Dashboard reading one of his own realms (?realm=, read only).
+export function useCrmLists(realm){
   const [lists,setLists]=useState({campaigns:[],projects:[]});
   useEffect(()=>{
     let live=true;
-    const read=()=>Promise.all([crmApi('/campaigns'),crmApi('/projects')])
+    const of=realm?'?realm='+encodeURIComponent(realm):'';
+    if(realm)setLists({campaigns:[],projects:[]});
+    const read=()=>Promise.all([crmApi('/campaigns'+of),crmApi('/projects'+of)])
       .then(([a,b])=>{if(live)setLists({campaigns:a.campaigns,projects:b.projects});}).catch(()=>{});
     read();
     const poll=setInterval(()=>{if(document.visibilityState==='visible')read();},60000);
     window.addEventListener(LISTS_CHANGED,read);
     return ()=>{live=false;clearInterval(poll);window.removeEventListener(LISTS_CHANGED,read);};
-  },[]);
+  },[realm]);
   return lists;
 }
 // Filter choices: everything, each item, or the rows under none.

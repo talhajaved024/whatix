@@ -20,7 +20,8 @@ import './unassigned.css';
 //   to the caller's realm and to numbers they may open, so an Outsider's people
 //   only ever see their own number's contacts and users.
 // - Assigning goes one customer at a time through the same move as the chip
-//   (PUT …/campaign-contacts/reassign). A customer nobody had simply gains a user.
+//   (PUT …/campaign-contacts/reassign; a manager: …/manager). A customer nobody
+//   had simply gains a user.
 //   A refusal that applies to the whole number (409 re-paired, 422 user lost the
 //   number, 503) stops the run; the rest stay ticked to retry.
 // Long lists are drawn 200 rows at a time, so slow machines stay smooth.
@@ -134,7 +135,7 @@ export default function UnassignedContacts({assignees,onOpenChat,onClose}){
     {ready && !state.error && unassigned.length>0 && <div className="unassigned-assign">
       {users.length ? <>
         <Dropdown label="Assign to" placeholder="Assign to a user…" icon="person" value={target} disabled={busy} onChange={setTarget}
-          options={users.map(user=>({value:user.username,label:user.name,description:'@'+user.username}))}/>
+          options={users.map(user=>({value:user.username,label:user.name,description:'@'+user.username+(user.manager?' · Manager':'')}))}/>
         <button type="button" className="unassigned-go" disabled={!count || !target || busy} onClick={assign}>
           {run?'Assigning '+Math.min(run.done+1,run.total)+' of '+run.total+'…':count?'Assign '+count:'Tick contacts'}</button>
       </> : <p className="unassigned-nobody">No user holds this WhatsApp number yet. Assign it to someone on the Assign WA Num tab first.</p>}
