@@ -120,6 +120,18 @@ form{border-top:1px solid #d7e0d6;padding:12px 15px;background:#f7f9f5}
 .label-picker-row{display:flex;align-items:center;gap:6px;min-width:0}.label-picker-row>.dd{flex:1}
 .label-tool{display:grid;flex:none;place-items:center;width:40px;height:40px;padding:0;border-radius:11px;color:#167456;border:1px solid #16745633;background:#ffffffb3}
 .label-tool:disabled{opacity:.55;cursor:not-allowed}
+.label-picker-row>.unread-filter{display:inline-flex;align-items:center;gap:4px;flex:none;min-height:36px;padding:0 4px;margin:0;color:#365c4e;font-size:12px;font-weight:600;cursor:pointer}
+.unread-filter input[type=checkbox]{appearance:auto;width:14px;height:14px;min-height:0;margin:0;accent-color:#167456;cursor:pointer}
+.unread-filter:has(:checked){color:#0c543b}
+.history-picker{container-type:inline-size}
+@container(max-width:280px){
+  .label-picker-row{gap:3px}
+  .label-picker-row .label-tool{width:30px}
+  .label-picker-row .dd-icon{display:none}
+  .label-picker-row .dd-trigger.dd-trigger{gap:3px;padding-inline:5px}
+  .label-picker-row .dd-chevron{width:16px}
+  .label-picker-row>.unread-filter{padding-inline:1px}
+}
 /* Manage campaigns: the title and the Cancel/Done bar stay put, and only the middle scrolls (one
    scroll area, vertical only). It fits any screen: never taller than the visible height, never wider
    than the window, and wider for an Excel import, whose fields and number list need the room.
@@ -881,6 +893,7 @@ body{overflow-x:clip}
 @media(min-width:681px) and (max-width:1400px){
   main:not(.auth-screen),.admin-panel{max-width:none;margin:12px;height:calc(100dvh - 94px);min-height:0}
   main:not(.auth-screen){grid-template-columns:minmax(220px,min(29%,340px)) minmax(0,1fr)}
+  #panel-chat{grid-template-columns:minmax(278px,min(29%,340px)) minmax(0,1fr)}
   /* The workspace now reaches the corner where the team chat button floats: give the button its own slot. */
   .tc-launch-wrap{margin-bottom:18px}.tc-launch{width:48px;height:48px}.tc-launch svg{width:23px;height:23px}
   .tc-panel{bottom:60px}

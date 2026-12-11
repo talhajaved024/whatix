@@ -827,11 +827,31 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   // Assigned; customers nobody holds, and linked IDs whose phone is unknown, under
   // Un-Assigned. Until the assignments are read, the list is not split.
   const [listTab,setListTabState] = useState(() => chatTab);
+  const [unreadOnly,setUnreadOnly] = useState(false);
   const setListTab = value => { chatTab = value; setListTabState(value); };
   const listTabs = hasAdminAccess;
   const split = listTabs && assignees.ready;
   const bucketOf = id => id.includes(",") || isGroupChat(id) ? "assigned"
     : /^\d+$/.test(id) && assignees.assigneesOf(id).length ? "assigned" : "unassigned";
+  const unreadChats = useMemo(() => {
+    const result = new Map();
+    if (reads.enabled) {
+      for (const [raw,state] of reads.chats) {
+        const id = conversationKey([raw],contacts);
+        if (id === key || !(state.count || state.marked)) continue;
+        const previous = result.get(id);
+        result.set(id, previous ? {count:previous.count + state.count, marked:previous.marked || state.marked,
+          last:Math.max(previous.last || 0,state.last || 0)} : state);
+      }
+    } else {
+      for (const [id,items] of threads) {
+        if (id.startsWith("label:")) continue;
+        const count = items.reduce((n,item) => n + Number(!!item.sender && !item.remote && !viewed.has(item.id)),0);
+        if (count) result.set(id,{count});
+      }
+    }
+    return result;
+  },[reads.enabled,reads.chats,contacts,key,threads,viewed]);
   const pinnedKeys = useMemo(() => new Set(pins.pinned.map(id => conversationKey([id],contacts))), [pins.pinned,contacts]);
   // Chats pinned in WhatsApp itself (on the phone): listed above everything, the newest
   // pin first, as the phone does; read only (WAHA cannot pin). Row key -> pin time.
@@ -841,11 +861,25 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     return keys;
   }, [remote.phonePins,contacts]);
   const chatRows = (() => {
+    if (unreadOnly) {
+      const rows = [];
+      for (const [id] of unreadChats) {
+        if (id === key || !visibleToUser(id) || (split && bucketOf(id) !== listTab) || (filterLabel && !labelMembers.has(id))) continue;
+        if (!threads.has(id) && (chatTimes.has(id) || personalTimes.has(id))) continue;
+        rows.push([id,threads.get(id) || []]);
+      }
+      return rows.sort(compareRows);
+    }
     const rows = [...threads.entries()].filter(([id])=>!id.startsWith("label:") && visibleToUser(id) && (!filterLabel || labelMembers.has(id)));
     if (filterLabel) { for (const id of labelMembers) if (!threads.has(id) && visibleToUser(id)) rows.push([id,[]]); }
     else { for (const id of pinnedKeys) if (id && !threads.has(id) && visibleToUser(id) && !chatTimes.has(id) && !personalTimes.has(id)) rows.push([id,[]]); }
-    return (split ? rows.filter(([id]) => bucketOf(id) === listTab) : rows).sort((a,b)=>((phonePinned.get(b[0]) || 0)-(phonePinned.get(a[0]) || 0)) || (pinnedKeys.has(b[0])-pinnedKeys.has(a[0])) || lastActive(b)-lastActive(a));
+    return (split ? rows.filter(([id]) => bucketOf(id) === listTab) : rows).sort(compareRows);
   })();
+  function compareRows(a,b) {
+    const activity = row => lastActive(row) || (unreadOnly && unreadChats.get(row[0])?.last) || 0;
+    return (phonePinned.get(b[0]) || 0) - (phonePinned.get(a[0]) || 0)
+      || pinnedKeys.has(b[0]) - pinnedKeys.has(a[0]) || activity(b) - activity(a);
+  }
   // Pin or unpin a row: a chat pinned under its linked ID is unpinned under that ID.
   async function togglePin(id,on) {
     if (on) return pins.toggle(id,true);
@@ -868,23 +902,21 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   // Rows drawn so far: a long list (a big campaign, many pages) grows as it is
   // scrolled instead of drawing every row at once. Starts again per campaign.
   const [rowLimit,setRowLimit] = useState(ROW_WINDOW);
-  useEffect(() => setRowLimit(ROW_WINDOW), [filterLabel,listTab]);
+  useEffect(() => setRowLimit(ROW_WINDOW), [filterLabel,listTab,unreadOnly]);
   // Each tab's unread messages, live: the server's per-person counts cover every chat of
   // the number, not only the rows loaded so far (without them, the messages this browser
   // received live). The open chat counts as read, as its row shows.
   const tabUnread = (() => {
     if (!split) return null;
     const sum = {assigned:0,unassigned:0};
-    if (reads.enabled) { for (const [id,state] of reads.chats) if (id !== key && state?.count > 0) sum[bucketOf(id)] += state.count; }
-    else for (const [id,items] of threads) if (id !== key && !id.startsWith("label:"))
-      sum[bucketOf(id)] += items.reduce((count,item) => count + Number(!!item.sender && !item.remote && !viewed.has(item.id)),0);
+    for (const [id,state] of unreadChats) if (id !== key) sum[bucketOf(id)] += state.count;
     return sum;
   })();
   const moreRows = chatRows.length > rowLimit;
   // Next page of chats from the server: the whole list's, or under a campaign
   // filter the campaign's (label-chats.js), 20 at a time either way.
   const pager = filterLabel ? {more:labelList.more,loadingMore:labelList.loadingMore,moreError:labelList.moreError} : remote;
-  const morePages = !!(pager.more || pager.loadingMore || pager.moreError);
+  const morePages = (!unreadOnly || !!filterLabel) && !!(pager.more || pager.loadingMore || pager.moreError);
   function showMoreChats() {
     if (moreRows) setRowLimit(limit => limit + ROW_STEP);
     else pager.more?.();
@@ -1386,6 +1418,9 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
               options={[{value:"",label:"All chats",description:"No campaign filter",icon:"chat"},
                 ...(filterLabel && !labels?.some(item=>item.id===filterLabel) ? [{value:filterLabel,label:"Unavailable campaign"}] : []),
                 ...(labels??[]).map(item=>({value:item.id,label:item.name||"Campaign "+item.id,swatch:labelColor(item)}))]}/>
+            <label className="unread-filter" title="Show only unread chats">
+              <input type="checkbox" checked={unreadOnly} onChange={event=>setUnreadOnly(event.target.checked)}/>Unread
+            </label>
             <button type="button" className="label-tool" aria-label="Manage campaigns" title="Manage campaigns" disabled={sending} onPointerEnter={ManageLabels.preload} onFocus={ManageLabels.preload} onClick={()=>setManagingLabels(true)}><Icon name="sliders" size={17}/></button>
             <button type="button" className="label-tool" aria-label="Refresh campaigns" title="Refresh campaigns" disabled={sending} onClick={()=>refreshLabels(value=>value+1)}><Icon name="refresh" size={17}/></button>
           </div>
@@ -1395,7 +1430,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             : filterLabel && (labelList.error ? <small className="error" role="alert">{labelList.error}</small>
               : <small role="status">{!filterLoaded ? "Loading chats…" : labelReach}</small>)}
         </div>
-        {restricted && <AssignedList onOpen={openChat} onLoaded={setAssignedNumbers} current={key} disabled={sending} fresh={newCustomers}/>}
+        {restricted && <AssignedList chatsOnly={unreadOnly} onOpen={openChat} onLoaded={setAssignedNumbers} current={key} disabled={sending} fresh={newCustomers}/>}
         <nav className="chat-list" aria-label="Saved conversations">
           {chatRows.slice(0,rowLimit).map(([id,items])=>{
             const members = id.split(",");
@@ -1404,10 +1439,9 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             const eligible=latest&&!latest.sender?latest.results?.filter(r=>deletion.states.get(r.id)?.mine):null;
             // This person's own count from the server; without it (no message copy kept), the
             // messages this browser received live and has not shown yet.
-            const own = reads.enabled ? reads.lookup(id) : null;
-            const unread = !reads.enabled ? items.reduce((count,item) => count + Number(!!item.sender && !item.remote && !viewed.has(item.id)),0)
-              : id === key ? 0 : own?.count || 0;
-            const markedUnread = reads.enabled && id !== key && !unread && !!own?.marked;
+            const own = unreadChats.get(id);
+            const unread = own?.count || 0;
+            const markedUnread = !unread && !!own?.marked;
             // Every chat gets the row menu: pin it; for a customer also the labels; and for
             // admins who handles a customer with a known phone.
             const direct = !broadcast && /^\d+(?:@lid)?$/.test(id);
@@ -1432,8 +1466,9 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             {!!eligible?.length&&!sending&&<MessageMenu key={latest.id} preview receipts={eligible} onDelete={receipts=>setDeleteTarget({receipts,broadcast})}/>}
             </div>;
           })}
-          {split && !chatRows.length && !remote.loading && !morePages && !(filterLabel && !filterLoaded) &&
-            <p className="chat-tab-empty">{listTab === "assigned" ? "No assigned chats" : "Every customer here is assigned"}{filterLabel ? " in this campaign." : "."}</p>}
+          {(unreadOnly || split) && !chatRows.length && !remote.loading && !morePages && !(filterLabel && !filterLoaded)
+            && (!unreadOnly || (reads.enabled !== null && loaded && (!restricted || assignedNumbers) && (!listTabs || split))) &&
+            <p className="chat-tab-empty" role="status">{unreadOnly ? "No unread chats" : listTab === "assigned" ? "No assigned chats" : "Every customer here is assigned"}{filterLabel ? " in this campaign." : "."}</p>}
           {remote.loading && !remote.directory.size && <ListLoader rows={threads.size ? 3 : 7} label="Loading chats…"/>}
           {filterLabel && !filterLoaded && !labelList.error && <ListLoader rows={5} label="Loading the campaign’s chats…"/>}
           {!remote.loading && (moreRows || morePages) && <MoreChats onMore={showMoreChats}

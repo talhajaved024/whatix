@@ -5,7 +5,7 @@ import ContactAvatar from './ContactAvatar.jsx';
 // Regular users: the numbers an admin assigned to them. Direct-chat keys are plain digits, so a click opens that chat.
 const message=err=>err instanceof TypeError?'Could not reach the server. Check your connection and try again.':err.message;
 // fresh: customers assigned since the user last opened their chat (shown as "New").
-export default function AssignedList({onOpen,onLoaded,current,disabled,fresh}){
+export default function AssignedList({onOpen,onLoaded,current,disabled,fresh,chatsOnly}){
  const [rows,setRows]=useState(null);const[error,setError]=useState('');const[loading,setLoading]=useState(false);
  const live=useRef(true),busy=useRef(null);
  const load=useCallback(()=>{
@@ -31,6 +31,7 @@ export default function AssignedList({onOpen,onLoaded,current,disabled,fresh}){
   window.addEventListener('focus',load);
   return ()=>{live.current=false;window.removeEventListener('focus',load);};
  },[load]);
+ if(chatsOnly && rows !== null && !error)return null;
  return <section className="assigned-list" aria-labelledby="assigned-heading">
   <div className="assigned-head"><h3 id="assigned-heading">Assigned numbers</h3>
    <button type="button" className="admin-refresh" disabled={loading} onClick={load}>{loading?'Refreshing…':'Refresh'}</button></div>
