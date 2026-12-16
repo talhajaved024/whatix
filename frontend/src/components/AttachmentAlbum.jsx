@@ -12,15 +12,21 @@ export function attachmentGroups(items) {
   return groups;
 }
 
-export default function AttachmentAlbum({items,renderMessage,messageBody}) {
+// renderProgress(item): the bulk-send progress card. An album sent to many people is one
+// server job (since 16 December 2026), so its progress shows once, under the album; before,
+// the album only said "Broadcast in progress" and the bar was never in view.
+export default function AttachmentAlbum({items,renderMessage,messageBody,renderProgress}) {
   const [selected,setSelected] = useState(null);
   const index = items.findIndex(item=>item.id===selected);
   const documents = items.every(item=>item.kind==="document");
   const label = items.length + (documents ? " documents" : " attachments");
   const failed = items.some(item=>item.results?.some(result=>!result.ok) || item.job?.unsuccessful || item.job?.status==="rejected");
   const active = items.some(item=>item.job && !["completed","rejected"].includes(item.job.status));
+  // The job to show: the album's own (one for every part), or for an older album the
+  // first of its per-photo jobs still under way or needing review.
+  const tracked = renderProgress && items.find(item=>item.job && item.job.status!=="completed");
   const shown = items.slice(0,documents ? 3 : 4);
-  return <section className="bubble attachment-album" aria-label={label}>
+  return <><section className="bubble attachment-album" aria-label={label}>
     <header><strong>{label}</strong>{index>=0 && <button type="button" onClick={()=>setSelected(null)}>Back to album</button>}</header>
     {index<0 ? <>
       <div className={documents?"album-files":"album-grid"}>
@@ -41,5 +47,5 @@ export default function AttachmentAlbum({items,renderMessage,messageBody}) {
         <span>{index+1} / {items.length}</span><button type="button" disabled={index===items.length-1} onClick={()=>setSelected(items[index+1].id)}>Next</button></nav>
       {renderMessage(items[index])}
     </>}
-  </section>;
+  </section>{tracked && renderProgress(tracked)}</>;
 }

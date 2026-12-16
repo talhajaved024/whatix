@@ -21,8 +21,9 @@ import {loadGroupMembers,messageAuthor,phoneId} from "./group-members.js";
 import { authorizedFetch, checkSession, onAuthChange, sessionRevoked, signedInElsewhere } from "./auth.js";
 import { receivedMedia } from "./media.js";
 import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { broadcastTracker } from "./broadcasts.js";
+import { applyJob, broadcastTracker } from "./broadcasts.js";
 import AttachmentAlbum, {attachmentGroups} from "./components/AttachmentAlbum.jsx";
+import AttachmentStrip from "./components/AttachmentStrip.jsx";
 import SessionPill from "./components/SessionPill.jsx";
 // Loaded on demand: the phone-number rules behind "New chat" are about half of
 // the app's code, and only admins starting a chat need them.
@@ -77,7 +78,8 @@ import {carriesFiles,fileKind,formats,namedFile,readBase64,transferFiles} from "
 import {useContactAssignees} from "./contact-assignees.js";
 
 // Files added by a drop or a paste, at most this many in one message.
-const DROP_MAX = 10;
+const DROP_MAX = 10;   // the server's limit for one bulk album too (backend broadcasts.js MAX_PARTS)
+const BULK_ALBUM_BYTES = 49 * 1024 * 1024;   // the backend reads bulk bodies up to 52 MB
 function Preview({kind, src, filename, incoming,recordedDuration}) {
   const viewer = useRef(null);
   const [expanded,setExpanded] = useState(false);
@@ -336,6 +338,9 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   useEffect(()=>{onSendingChange(sending);},[sending,onSendingChange]);
   const [reactions,setReactions] = useState(new Map());
   const [history,setHistory] = useState([]);
+  // The history as last rendered, for work outside a state update (saving a bulk album's rows).
+  const historyNow = useRef(history);
+  historyNow.current = history;
   const [error,setError] = useState("");
   const [acknowledgments,setAcknowledgments] = useState(new Map());
   const trackedIds = useRef(new Set());
@@ -482,12 +487,17 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     if (!confirmed.current) return;
     save(store,key,value).catch(() => setStorageError("History could not be saved in this browser. Check available storage."));
   }, []);
+  // A bulk album is one job: the lead row is tracked, and its photos, videos and files
+  // (rows with jobOf) each take their own part of every recipient's result (applyJob).
   const broadcasts = useMemo(() => broadcastTracker(username, (item, confirmed) => {
     if (confirmed) {
-      for (const result of item.results) if (result.id) trackedIds.current.add(result.id);
-      persist("messages",item.id,{...item,src:item.blob ? undefined : item.src});
+      for (const row of applyJob(historyNow.current,item)) {
+        if (row.id !== item.id && row.jobOf !== item.id) continue;
+        for (const result of row.results || []) if (result.id) trackedIds.current.add(result.id);
+        persist("messages",row.id,{...row,src:row.blob ? undefined : row.src});
+      }
     }
-    setHistory(previous => previous.map(row => row.id === item.id ? item : row));
+    setHistory(previous => applyJob(previous,item));
   }), [username,persist]);
   useEffect(() => () => broadcasts.close(), [broadcasts]);
   const rememberReaction = useCallback(change => {
@@ -514,7 +524,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         for (const r of item.results || []) if (r.id) trackedIds.current.add(r.id);
       }
       setHistory(messages);
-      for (const item of messages) if (item.job) broadcasts.track(item);
+      for (const item of messages) if (item.job && !item.jobOf) broadcasts.track(item);
       setReactions(data.reactions);
       setAcknowledgments(data.receipts);
       seen.current = data.seen;
@@ -1058,7 +1068,12 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const file = attachment?.file;
   const url = attachment?.url?.trim();
   const validUrl = !!url && /^https?:\/\//i.test(url) && URL.canParse(url);
-  const sizeError = attachments.map(a => a.file && uploadSizeError(a.kind,longest,a.file,message,a.convert)).find(Boolean);
+  // A queued bulk album travels to the server in one request, so its files share one size limit.
+  const albumBytes = attachments.length > 1 && new Set(numbers).size >= QUEUED_FROM
+    ? attachments.reduce((total,a) => total + (a.file ? 4 * Math.ceil(a.file.size / 3) : 0), 0) : 0;
+  const sizeError = attachments.map(a => a.file && uploadSizeError(a.kind,longest,a.file,message,a.convert)).find(Boolean)
+    || (albumBytes > BULK_ALBUM_BYTES ? "Together these files are too large for one bulk message (" + Math.ceil(albumBytes / 1048576) + " MB of "
+      + Math.floor(BULK_ALBUM_BYTES / 1048576) + " MB once encoded). Remove some, or send them in two messages." : "");
   const ready = loaded && numbers.length && numbers.length <= BULK_MAX && !sizeError && (attachment ? file || validUrl : message.trim());
 
   useEffect(() => {
@@ -1128,7 +1143,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     const invalid = files.find(f => !f.size || (kind && kind !== "document" && !formats[kind].includes(f.type)));
     if (invalid) return setError("Unsupported or empty file: " + invalid.name);
     const keep = attachments.filter(a => a.file && a.kind !== "voice");
-    if (!kind && keep.length + files.length > DROP_MAX) return setError("Attach up to " + DROP_MAX + " files to one message.");
+    if (keep.length + files.length > DROP_MAX) return setError("Attach up to " + DROP_MAX + " files to one message.");
     const added = files.map(raw => {
       const file = kind ? raw : namedFile(raw);
       const src = URL.createObjectURL(file);
@@ -1225,40 +1240,66 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       // A reply quotes one message of a one-to-one chat (or group); it goes with the first part sent.
       const reply = replyTo?.key === key && numbers.length === 1 && !labelId ? replyTo : null;
       const newAlbumId = attachments.length > 1 ? crypto.randomUUID() : undefined;
-      const queue = attachments.length ? attachments.map(item =>
-        newAlbumId && !item.albumId ? {...item,albumId:newAlbumId} : item) : [null];
+      // The text goes with the first attachment only (its caption), as in WhatsApp; the
+      // album shows it once. Kept on the attachment, so a retry after a partial failure
+      // does not give it to a later photo.
+      const queue = attachments.length ? attachments.map((item,index) =>
+        ({...item, albumId:item.albumId || newAlbumId, withCaption:item.withCaption ?? index === 0})) : [null];
+      const payloadOf = async attachment => {
+        const file = attachment?.file, url = attachment?.url?.trim();
+        if (file) return {filename:file.name,mimetype:file.type || "application/octet-stream",data:await readBase64(file)};
+        if (!attachment) return undefined;
+        const ext = attachment.mime.split("/")[1].replace("jpeg","jpg");
+        return {filename:attachment.name.trim() || attachment.kind+"."+ext,mimetype:attachment.mime,url};
+      };
+      const everyone = [...new Set(numbers)];
+      // From QUEUED_FROM people the server sends it, 10-15 at a time. Every photo, video
+      // and file of the message is one job (backend broadcasts.js `parts`): each person
+      // gets the whole album together. Before 16 December 2026 each attachment was its own
+      // job, so the second photo came only after the first's whole run, and a fourth was refused.
+      if (everyone.length >= QUEUED_FROM) {
+        const parts = [];
+        for (const attachment of queue) {
+          const kind = attachment?.kind || "text";
+          const payload = await payloadOf(attachment);
+          if (!mounted.current) return;
+          parts.push({kind, text:attachment && !attachment.withCaption ? "" : message, ...(payload ? {file:payload} : {}),
+            ...(kind === "video" || kind === "voice" ? {convert:!!attachment.convert} : {})});
+        }
+        const jobId = crypto.randomUUID();
+        currentBatch.current = jobId;
+        const pendingBody = JSON.stringify(parts.length === 1 ? {id:jobId, recipients:everyone, ...parts[0]} : {id:jobId, recipients:everyone, parts});
+        const job = {status:"submitting",total:everyone.length,processed:0,sent:0,unsuccessful:0,nextBatchAt:0};
+        const timestamp = Date.now(), time = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
+        const rows = queue.map((attachment,index) => ({
+          // 1 ms apart: history is ordered by time alone, so equal times would come back
+          // from storage in key order and shuffle the album, caption first or not.
+          id:index ? crypto.randomUUID() : jobId, albumId:attachment?.albumId, recipients:[...numbers], timestamp:timestamp + index, time,
+          blob:attachment?.file, text:parts[index].text, kind:attachment?.kind, recordedDuration:attachment?.recordedDuration,
+          filename:parts[index].file?.filename, src:attachment?.src || attachment?.url?.trim(), total:everyone.length, results:[],
+          owner:username, job, part:index, ...(index ? {jobOf:jobId} : {pendingBody, ...(parts.length > 1 ? {parts:parts.length} : {})}),
+          ...(labelId ? {labelId} : {})}));
+        for (const row of rows) await save("messages",row.id,{...row,src:row.blob ? undefined : row.src});
+        setHistory(previous => [...previous,...rows]);
+        const status = await broadcasts.track(rows[0],true);
+        if (status === "rejected") throw new Error("Broadcast submission failed. Check the message status.");
+        setAttachments([]);
+        drafts.current.delete(key); setView(key); setMessage("");
+        return;
+      }
       for (const [index, attachment] of queue.entries()) {
         const file = attachment?.file, url = attachment?.url?.trim();
-        let payload;
-        if (file) {
-          const encoded = await readBase64(file);
-          payload = {filename:file.name,mimetype:file.type || "application/octet-stream",data:encoded};
-        } else if (attachment) {
-          const ext = attachment.mime.split("/")[1].replace("jpeg","jpg");
-          payload = {filename:attachment.name.trim() || attachment.kind+"."+ext,mimetype:attachment.mime,url};
-        }
+        const payload = await payloadOf(attachment);
         if(!mounted.current)return;
         const id = crypto.randomUUID();
         currentBatch.current = id;
-        const recipients=[...new Set(numbers)].filter(number=>!attachment?.sentTo?.includes(number));
+        const recipients=everyone.filter(number=>!attachment?.sentTo?.includes(number));
         const replyId = index === 0 && reply && attachment?.kind !== "voice" ? reply.id : null;
-        const batch = {id, albumId:attachment?.albumId, recipients:[...numbers], timestamp:Date.now(), blob:file, text:message,
+        const caption = attachment && !attachment.withCaption ? "" : message;
+        const batch = {id, albumId:attachment?.albumId, recipients:[...numbers], timestamp:Date.now(), blob:file, text:caption,
           ...(replyId ? {quotedId:replyId,quoteText:reply.text,quoteAuthor:reply.author} : {}), kind:attachment?.kind, recordedDuration:attachment?.recordedDuration, filename:payload?.filename, src:attachment?.src || url, time:new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}), total:recipients.length, results:[]};
         const stored = {...batch,src:file ? undefined : batch.src};
         if (labelId) { batch.labelId = labelId; stored.labelId = labelId; }
-        if (recipients.length >= QUEUED_FROM) {
-          const kind = attachment?.kind || "text";
-          const pendingBody = JSON.stringify({id, recipients, kind, text:message, file:payload,
-            convert:kind === "video" || kind === "voice" ? !!attachment.convert : undefined});
-          const job = {status:"submitting",total:recipients.length,processed:0,sent:0,unsuccessful:0,nextBatchAt:0};
-          const item = {...batch, owner:username, pendingBody, job};
-          await save("messages",id,{...item,src:stored.src});
-          setHistory(previous => [...previous,item]);
-          const status = await broadcasts.track(item,true);
-          if (status === "rejected") throw new Error("Broadcast submission failed. Check the message status.");
-          setAttachments(queue.slice(index + 1));
-          continue;
-        }
         persist("messages",id,stored);
         setHistory(prev => [...prev,batch]);
         let accepted = 0;
@@ -1268,10 +1309,10 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
           early.current = new Map();
           try {
             let response;
-            if (attachment?.kind === "image") response = await sendImage(number,payload,message,undefined,replyId);
-            else if (attachment?.kind === "video") response = await sendVideo(number,payload,message,attachment.convert,undefined,replyId);
+            if (attachment?.kind === "image") response = await sendImage(number,payload,caption,undefined,replyId);
+            else if (attachment?.kind === "video") response = await sendVideo(number,payload,caption,attachment.convert,undefined,replyId);
             else if (attachment?.kind === "voice") response = await sendVoice(number,payload,attachment.convert);
-            else if (attachment?.kind === "document") response = await sendFile(number,payload,message,undefined,replyId);
+            else if (attachment?.kind === "document") response = await sendFile(number,payload,caption,undefined,replyId);
             else response = await sendText(number,message,undefined,replyId);
             const {id:messageId,ack} = receipt(response);
             if (messageId) trackedIds.current.add(messageId);
@@ -1338,7 +1379,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     return <button type="button" className={"bubble-quote" + (mine ? " mine" : "")} disabled={!original} onClick={jump}
       title={original ? "Show the quoted message" : undefined}><strong>{who}</strong><span>{text}</span></button>;
   }
-  function renderMessage(item) {
+  // inAlbum: drawn inside an album, which shows the bulk progress once under itself.
+  function renderMessage(item,inAlbum=false) {
     const body = messageBody(item);
     const id = item.sender ? item.id.replace(/^incoming:/,"") : item.results?.length === 1 ? item.results[0].id : null;
     const controls = id && !item.display && <MessageReactions id={id} peer={item.sender || item.chatId || String(item.results[0].number).replace(/^(\d+)$/,"$1@c.us")} changes={reactions} onChange={rememberReaction} history={remote.messages.get((item.sender?"incoming:":"remote:")+id)?.reactions}/>;
@@ -1360,6 +1402,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     if(item.sender)return <IncomingBubble body={body} authorLabel={author && memberLabel(member || {id:author.participant,name:author.participantName})} key={item.id} item={item} menu={menu} quote={quote} mid={mid} seen={item.alreadyRead || seen.current.has(item.id)} allowRead={allowRead} preferenceKey={preferenceKey} onSeen={onSeen} onResolved={onResolved}>{controls}</IncomingBubble>;
     const eligible=item.results?.filter(r=>deletion.states.get(r.id)?.mine)??[];
     const showJob = item.job && !item.display && item.job.status !== "completed";
+    const jobCard = showJob && !inAlbum;
     return <Fragment key={JSON.stringify([item.id,item.display])}><article className="bubble" data-mid={mid || undefined}>
     {(!!eligible.length || onForward || onReply)&&<MessageMenu receipts={eligible} onForward={onForward} onReply={onReply} onDelete={receipts=>setDeleteTarget({receipts,broadcast:isBroadcast})}/>}
     {quote}
@@ -1368,7 +1411,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       <div className="body-text">{body}</div></>}
     <div className="meta"><time>{new Date(item.timestamp).toLocaleDateString()} · {item.time}</time>{!showJob && <Delivery active={sending && item.id === currentBatch.current} item={item} acknowledgments={acknowledgments}/>}</div>
     {controls}
-  </article>{showJob && <BroadcastProgress item={item}/>}</Fragment>;
+  </article>{jobCard && <BroadcastProgress item={item}/>}</Fragment>;
   }
 
   return <AliasContext.Provider value={aliases}><LabelHighlights labels={labels} contacts={contacts}>
@@ -1510,7 +1553,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             ? <div className="empty"><Icon name="contacts" /><h2>No one to message in this campaign</h2><p>{emptyLabelReason}</p></div>
             : <div className="empty"><Icon name="chat" /><h2>Start a conversation</h2><p>{key ? "Type a message or attach a file." : "Select a chat or enter recipients to begin."}</p></div>)}
           {attachmentGroups(visible).map(({items})=>items.length===1 ? renderMessage(items[0]) :
-            <AttachmentAlbum messageBody={messageBody} key={"album:"+items[0].id} items={items} renderMessage={renderMessage}/>)}
+            <AttachmentAlbum messageBody={messageBody} key={"album:"+items[0].id} items={items} renderMessage={item => renderMessage(item,true)}
+              renderProgress={item => <BroadcastProgress item={item}/>}/>)}
           </div>
         </div>
         <form onSubmit={submit} ref={composer}>
@@ -1521,6 +1565,12 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
               : <>This campaign has <strong>{campaignMembers.length}</strong> people. Choose up to {BULK_MAX} to message.</>}</span>
             <button type="button" disabled={sending} onClick={() => setChoosing(true)}>{numbers.length ? "Change" : "Choose recipients"}</button>
           </div>}
+          {/* Photos, videos and files: one row of small tiles (AttachmentStrip), so the conversation
+              keeps its room on a laptop screen. A voice draft or a media link keeps its card. */}
+          {attachments.length > 0 && attachments.every(a => a.file && a.kind !== "voice") ? <AttachmentStrip attachments={attachments} disabled={sending} max={DROP_MAX}
+            onRemove={a => { discard(a); setAttachments(previous => previous.filter(item => item !== a)); }}
+            onConvert={(a,convert) => patchAttachment(a,{convert})}
+            onAdd={attachments.length < DROP_MAX ? () => setMenu(true) : null}/> :
           <div className="attachment-list">{attachments.map((attachment,index) => {
             const {file,src} = attachment;
             return <fieldset key={src || index} disabled={sending} className="attachment"><div className="attach-head"><strong>{file?.name || "Attach a media link"}</strong><button type="button" aria-label="Remove attachment" onClick={()=>{discard(attachment);setAttachments(previous=>previous.filter(a=>a!==attachment));}}><Icon name="close"/></button></div>
@@ -1534,7 +1584,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
               {validUrl && <Preview kind={attachment.kind} src={url} filename={attachment.name}/>}
             </div>}
             {attachment.kind==="video" && <label className="convert"><input type="checkbox" checked={attachment.convert} onChange={e=>patchAttachment(attachment,{convert:e.target.checked})}/> Convert with FFmpeg</label>}
-          </fieldset>;})}</div>
+          </fieldset>;})}</div>}
           {(sizeError || error) && <div className="error" role="alert">{sizeError || error}</div>}
           {notice && <div className="sent-note" role="status"><Icon name="check" size={15}/>{notice}</div>}
           {hasAdminAccess && selectedId && /^\d+@(lid|c\.us|s\.whatsapp\.net)$/.test(selectedId) && <button
@@ -1612,7 +1662,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       chats={chatRows.filter(([id]) => !id.includes(",") && (/^\d+(?:@lid)?$/.test(id) || isGroupChat(id))).map(([id]) => ({id,
         search:[id,remote.directory.get(id),remote.directory.get(photoIds.get(id)),aliases?.get(id)].filter(Boolean).join(" ").toLowerCase()}))}
       groups={!restricted} renderName={id => isGroupChat(id) ? label(id) : directLabel(id)} onClose={() => setForwarding(null)}
-      onDone={sentTo => { setForwarding(null); setNotice("Forwarded to " + sentTo.length + (sentTo.length === 1 ? " chat." : " chats.")); remote.refresh?.(); }}/>}
+      onDone={(sentTo,withMessage) => { setForwarding(null); setNotice("Forwarded to " + sentTo.length + (sentTo.length === 1 ? " chat" : " chats") + (withMessage ? ", with your message." : ".")); remote.refresh?.(); }}/>}
     {deleteTarget&&<DeleteMessageDialog {...deleteTarget} states={deletion.states} remove={deletion.remove} onClose={()=>setDeleteTarget(null)}/>}
     {renaming && aliases && <RenameContact key={renaming} phone={renaming} current={aliases.get(renaming) || ""} onClose={() => setRenaming("")}/>}
   </LabelHighlights></AliasContext.Provider>;

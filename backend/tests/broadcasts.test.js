@@ -169,3 +169,89 @@ test('a bulk send reaches at most 30 people, and a number at most its daily limi
   assert.equal(nextDay.used,30);
   assert.equal((await post(people(100,11),3)).status,202);
 });
+
+test('an album is one job: every recipient gets each photo and video in order, before the next recipient', {timeout:20000}, async t=>{
+  const store=records(await testDatabase(t),'broadcasts:test');
+  const sends=[];
+  let failOn=null;
+  const send=async(_job,number,body,kind)=>{
+    sends.push([number,kind,body.caption,body.file?.filename]);
+    if(failOn && number===failOn.number && body.file?.filename===failOn.file)return {ok:false,error:'WAHA HTTP 422'};
+    return {ok:true,id:'true_'+number+'_'+body.file.filename.replace(/\W/g,'')};
+  };
+  const options={send,canSend:async()=>true,partGap:()=>0};
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  let queue=await broadcastQueue(store,options);
+  // Runs a job to its end, skipping the 10-15 minute pause after the first batch.
+  const finish=async jobId=>{
+    let state;
+    for(let i=0;i<600;i++){
+      state=await fetch(base+'/'+jobId).then(r=>r.json());
+      if(state.processed===state.total)return state;
+      if(state.status==='waiting'){queue.close();now=state.nextBatchAt;queue=await broadcastQueue(store,options);}
+      await delay(10);
+    }
+    return state;
+  };
+  const app=express();
+  app.use(express.json(),(req,res,next)=>{req.userId=1;queue.router(req,res,next);});
+  const server=app.listen(0,'127.0.0.1');
+  await once(server,'listening');t.after(()=>{queue.close();server.close();});
+  const base='http://127.0.0.1:'+server.address().port;
+  const post=body=>fetch(base,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const recipients=Array.from({length:11},(_,i)=>String(30000000+i));
+  const file=name=>({filename:name,mimetype:'image/jpeg',data:'AQID'});
+  const parts=[{kind:'image',text:'Our new range',file:file('a.jpg')},{kind:'image',text:'',file:file('b.jpg')},
+    {kind:'video',text:'',file:{...file('c.mp4'),mimetype:'video/mp4'},convert:false}];
+
+  // Limits: at most 10 parts; every part must be valid.
+  assert.equal((await post({id:randomUUID(),recipients,parts:Array.from({length:11},()=>parts[0])})).status,400);
+  assert.equal((await post({id:randomUUID(),recipients,parts:[parts[0],{kind:'image',file:{filename:'x'}}]})).status,400);
+  assert.equal((await post({id:randomUUID(),recipients,parts:[]})).status,400);
+
+  failOn={number:recipients[2]+'@c.us',file:'b.jpg'};
+  const id=randomUUID();
+  const accepted=await post({id,recipients,parts});
+  assert.equal(accepted.status,202);
+  assert.equal((await post({id,recipients,parts})).status,202,'the same album again is the same job');
+  assert.equal((await post({id,recipients,parts:parts.slice(0,2)})).status,409);
+  let state=await finish(id);
+  assert.equal(state.status,'completed_with_errors');
+  assert.equal(state.processed,11);
+  assert.equal(state.sent,10);
+  // Each recipient got the three parts one after another, the caption on the first only.
+  assert.deepEqual(sends.slice(0,3),[[recipients[0]+'@c.us','image','Our new range','a.jpg'],[recipients[0]+'@c.us','image','','b.jpg'],[recipients[0]+'@c.us','video','','c.mp4']]);
+  assert.equal(sends.length,33,'a failed part does not stop the rest of that album');
+  const first=state.results[0];
+  assert.equal(first.ok,true);
+  assert.deepEqual(first.parts.map(part=>part.id),['true_'+recipients[0]+'@c.us_ajpg','true_'+recipients[0]+'@c.us_bjpg','true_'+recipients[0]+'@c.us_cmp4']);
+  const partial=state.results[2];
+  assert.equal(partial.ok,false);
+  assert.match(partial.error,/^2 of 3 parts sent/);
+  assert.deepEqual(partial.parts.map(part=>part.ok),[true,false,true]);
+
+  // A restart in the middle of an album: the parts already sent keep their receipts, the rest are never resent.
+  queue.close();
+  failOn=null;
+  const id2=randomUUID();
+  const job={id:id2,owner:1,recipients:recipients.map(n=>n+'@c.us'),kind:'album',parts:3,digest:'x',createdAt:Date.now(),
+    batchEnd:11,nextBatchAt:0,inFlight:true,partial:[{ok:true,id:'true_kept'}],results:[]};
+  await store.put('1-'+id2+'.json',JSON.stringify(job));
+  await store.put('1-'+id2+'.payload',JSON.stringify({parts:parts.map(p=>({kind:p.kind,body:{file:p.file,caption:p.text}}))}));
+  sends.length=0;
+  queue=await broadcastQueue(store,options);
+  state=await finish(id2);
+  assert.equal(state.results[0].error,'Delivery unconfirmed after interruption');
+  assert.deepEqual(state.results[0].parts,[{ok:true,id:'true_kept'}]);
+  assert.ok(!sends.some(([number])=>number===recipients[0]+'@c.us'),'the interrupted recipient is not sent to again');
+  assert.equal(sends.length,30);
+});
+
+test('a bulk album may carry at most one media link', async()=>{
+  const {resolveBroadcastMedia}=await import('../src/send-body.js');
+  const linked={filename:'a.jpg',mimetype:'image/jpeg',url:'https://example.com/a.jpg'};
+  const refused=await resolveBroadcastMedia({parts:[{kind:'image',file:linked},{kind:'image',file:{...linked}}]});
+  assert.equal(refused.status,400);
+  assert.equal(await resolveBroadcastMedia({parts:[{kind:'image',file:{filename:'a',mimetype:'image/jpeg',data:'AQID'}}]}),null);
+});

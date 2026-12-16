@@ -82,12 +82,17 @@ export async function wahaSendBody(route,input,{session,restricted,sameChat}){
 
 // Broadcast jobs store their WAHA body, so a media link is downloaded once,
 // when the job is accepted, and the job keeps the downloaded data.
+// A job of several parts (`parts`, broadcasts.js) may carry at most one link, so one
+// request can never make the server download more than one file of up to 37 MB.
 export async function resolveBroadcastMedia(input){
-  const file=input?.file;
-  if(!file || typeof file!=='object' || typeof file.url!=='string')return null;
+  const holders=Array.isArray(input?.parts)?input.parts.filter(part=>part && typeof part==='object'):[input];
+  const linked=holders.filter(holder=>holder?.file && typeof holder.file==='object' && typeof holder.file.url==='string');
+  if(!linked.length)return null;
+  if(linked.length>1)return {status:400,error:'A bulk message can carry at most one media link.'};
+  const [holder]=linked, file=holder.file;
   try{
     const {data}=await fetchPublicMedia(file.url);
-    input.file={filename:file.filename,mimetype:file.mimetype,data:data.toString('base64')};
+    holder.file={filename:file.filename,mimetype:file.mimetype,data:data.toString('base64')};
     return null;
   }catch(err){return {status:err.status||502,error:err.expose?err.message:'Could not download the media link.'};}
 }

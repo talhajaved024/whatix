@@ -2077,10 +2077,10 @@ async function createInboxRouter(SESSION){
     }catch{res.status(502).json({error:'Could not reach WhatsApp'});}
   });
   const broadcasts=await broadcastQueue(records(db,'broadcasts:'+sessionKey),{
-    send:async(job,number,body)=>{
+    send:async(job,number,body,kind)=>{
       const owner=await accounts.get(job.owner);
       if(!owner || barred(owner) || !opens(owner,SESSION) || (!owner.isAdmin && !await access.allowed(await access.load(job.owner),number)))return {ok:false,error:'Recipient is no longer assigned'};
-      return broadcastSender(WAHA,SESSION,wahaHeaders,sent)(job,number,body);
+      return broadcastSender(WAHA,SESSION,wahaHeaders,sent)(job,number,body,kind);
     },
     canSend:async id=>{const account=await accounts.get(id);return !barred(account) && !!account;},
     dailyLimit:BULK_DAILY_LIMIT

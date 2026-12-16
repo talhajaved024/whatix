@@ -79,8 +79,16 @@ textarea,select,input:not([type=checkbox]){font:inherit;color:inherit;border:1px
 .empty h2{justify-content:center}.empty p{font-size:14px;margin-top:8px}
 .bubble{align-self:flex-end;max-width:85%;min-width:140px;border-radius:12px 2px 12px 12px;background:#d5f6c6;box-shadow:0 1px 2px #183a3420;padding:10px 13px;overflow-wrap:anywhere}
 .body-text,pre{white-space:pre-wrap}
-.broadcast-progress{align-self:flex-end;max-width:85%;width:fit-content;min-width:min(225px,85%);margin:-6px 0 0;padding:7px 12px;color:#214c3c;background:#f3faf3ed;border:1px solid #bbd3c2;border-radius:10px;font-size:14px;overflow-wrap:anywhere}
-.broadcast-progress progress{display:block;width:100%;height:8px;margin:3px 0 6px;accent-color:var(--a-accent)}
+.broadcast-progress{align-self:flex-end;max-width:85%;width:min(320px,85%);box-sizing:border-box;margin:-6px 0 0;padding:8px 12px;color:#214c3c;background:#f3faf3f2;border:1px solid #bbd3c2;border-radius:10px;font-size:13px;line-height:1.35;overflow-wrap:anywhere}
+.broadcast-progress.bad{color:#8a2a20;background:#fff3f1;border-color:#efc4bd}
+.broadcast-progress summary{cursor:pointer;font-weight:600}
+.broadcast-progress-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.broadcast-progress-head span{font-variant-numeric:tabular-nums;color:#40695a}
+.broadcast-progress progress{display:block;width:100%;height:8px;margin:5px 0;border:0;border-radius:999px;overflow:hidden;background:#dbe9df;accent-color:#167456;-webkit-appearance:none;appearance:none}
+.broadcast-progress progress::-webkit-progress-bar{background:#dbe9df;border-radius:999px}
+.broadcast-progress progress::-webkit-progress-value{background:#167456;border-radius:999px;transition:width .4s ease}
+.broadcast-progress progress::-moz-progress-bar{background:#167456;border-radius:999px}
+.broadcast-progress-state{color:#40695a}
 .meta{justify-content:flex-end;align-items:baseline;gap:9px;font-size:12px;color:#446442;margin-top:5px}
 summary,button{cursor:pointer}
 .result{padding:5px 0}.result pre{max-height:150px;overflow:auto}
@@ -1390,3 +1398,54 @@ main:not(.auth-screen),.admin-panel{view-transition-name:workspace}
 @media(max-height:520px){.chat-idle-card{padding:18px 22px}.chat-idle-logo{width:44px;height:44px}}
 @media(forced-colors:active){.chat-idle-card{border:1px solid CanvasText}}
 /* ===== end Neutral chat pane ===== */
+
+/* Attachments of the message being written: one row of tiles (AttachmentStrip.jsx, 16 Dec 2026).
+   The row is one tile high whatever the number of files, so the conversation above keeps its room. */
+.attach-strip-wrap{--tile:76px;margin:0 0 8px;min-width:0}
+.attach-strip-note{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px;margin:0 0 5px;font-size:12px;color:#4d6359}
+.attach-strip-note strong{color:#183a34;font-weight:700}
+.attach-strip{display:flex;gap:8px;margin:0;padding:2px 2px 6px;list-style:none;overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x proximity;scrollbar-width:thin}
+.attach-tile{position:relative;flex:none;display:flex;flex-direction:column;align-items:center;gap:3px;width:var(--tile);scroll-snap-align:start}
+.attach-tile-open{position:relative;display:grid;place-items:center;width:var(--tile);height:var(--tile);padding:0;overflow:hidden;color:#30584a;background:#eef4f0;border:1px solid #d5dfd5;border-radius:12px;cursor:zoom-in}
+.attach-tile-open:focus-visible{outline:2px solid #167456;outline-offset:2px}
+.attach-tile-open img,.attach-tile-open video{display:block;width:100%;height:100%;object-fit:cover;margin:0;border-radius:0;max-height:none}
+.attach-tile.document .attach-tile-open{cursor:pointer;align-content:center;gap:2px}
+.attach-tile-ext{font-size:10.5px;font-weight:700;letter-spacing:.03em;color:#40695a}
+.attach-tile-play{position:absolute;left:5px;bottom:5px;display:grid;place-items:center;width:22px;height:22px;color:#fff;background:#16221fb3;border-radius:50%}
+.attach-tile-first{position:absolute;left:5px;top:5px;display:grid;place-items:center;min-width:18px;height:18px;padding:0 4px;box-sizing:border-box;font-size:11px;font-weight:700;color:#fff;background:#167456;border-radius:999px}
+.attach-tile-remove{position:absolute;top:4px;right:4px;display:grid;place-items:center;width:22px;height:22px;padding:0;color:#fff;background:#16221fc4;border:0;border-radius:50%;cursor:pointer;box-shadow:0 1px 4px #0003}
+main:not(.auth-screen) .attach-tile-remove:not(:disabled):hover{background:#b2392d}
+.attach-tile-convert{display:flex;align-items:center;gap:3px;font-size:11px;color:#40695a;cursor:pointer;white-space:nowrap}
+.attach-tile-convert input{margin:0;accent-color:#167456}
+.attach-tile.add .attach-tile-open{cursor:pointer;border-style:dashed;background:#f7faf8}
+.attach-viewer video{display:block;max-width:90vw;max-height:80dvh}
+.attach-viewer img{display:block;max-width:90vw;max-height:80dvh;object-fit:contain}
+.attach-viewer-file{display:flex;flex-direction:column;align-items:center;gap:8px;margin:12px 24px;text-align:center;overflow-wrap:anywhere}
+.attach-viewer-file small{opacity:.75}
+@media(hover:none),(any-pointer:coarse){.attach-tile-remove{width:26px;height:26px}}
+:root[data-perf=lite] .attach-tile-remove{box-shadow:none}
+/* Laptops with a short screen (1366x768 and smaller, or a zoomed browser): smaller tiles,
+   a shorter message box and cards, so the thread keeps most of the height. */
+@media(min-width:681px) and (max-height:800px){
+  .attach-strip-wrap{--tile:60px;margin-bottom:6px}
+  .attach-strip-note{margin-bottom:3px}
+  .attachment-list,.attachment{max-height:24dvh}
+  .attachment img,.attachment video{max-height:120px}
+  .compose textarea{max-height:84px;padding-block:9px}
+  .send,.clip{width:38px;height:38px}
+  .bulk-bar{margin-bottom:6px;padding-block:5px}
+}
+@media(min-width:681px) and (max-height:620px){
+  .attach-strip-wrap{--tile:52px}
+  .attach-strip-note span{display:none}
+  .attachment-list,.attachment{max-height:20dvh}
+  .compose textarea{max-height:64px}
+}
+@media(max-width:680px){.attach-strip-wrap{--tile:64px}}
+/* Forward: the optional message sent after the forwarded copy (ForwardDialog.jsx, 16 Dec 2026). */
+.forward-note{display:flex;flex-direction:column;gap:5px;flex:none;margin:0;padding:10px 20px 2px 24px;border-top:1px solid #e3ebe5;font-size:13px;font-weight:600;color:#183a34}
+.forward-note small{font-weight:400;color:#6a7f75}
+.forward-note textarea{width:100%;box-sizing:border-box;min-height:48px;max-height:22dvh;padding:9px 12px;font:inherit;font-weight:400;font-size:14px;line-height:1.4;color:#183a34;border:1px solid #cdd8cf;border-radius:10px;background:#fff;resize:vertical}
+.forward-note textarea:focus{outline:none;border-color:#167456;box-shadow:0 0 0 3px #a8e9bd80}
+.forward-note-count{align-self:flex-end}
+.forward-note-preview{margin:10px 0 0}
