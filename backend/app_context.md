@@ -1485,3 +1485,20 @@ Another server sends WhatsApp messages through **one** number, the session in `E
 191 tests pass.
 
 **Local database note:** while this was built, the development database `backend/data/whatix.db` was upgraded to v28 by an accidental start of the server. The v27 copy is beside it (`whatix.db.pre-v28-2026-12-16T08-30-56-057Z.bak`).
+
+## Forwarded messages can be deleted (16 December 2026)
+
+A forwarded copy is the forwarder's own message, deletable like any message they sent (`sent.record`). However, WAHA's WEBJS engine answers `POST /api/forwardMessage` with `{sent:true}` rather than the new message, so the copy was never recorded and never showed Delete.
+
+**Fix in `/api/forwardMessage` (`server.js`).** When the answer has no ID and the destination is a one-to-one chat (`@c.us`/`@lid`; group sends are not deletable, as with other sends), `forwardedCopy` looks for the copy. It lists the chat's own messages since the forward began (`filter.fromMe=true`, `filter.timestamp.gte` = start − 5 s, `downloadMedia=false`), trying up to 4 times, 0.7 s apart. It takes the newest message that meets all of these:
+- its ID is `true_<chat>_…`;
+- it is not marked unforwarded (`isForwarded` / `_data.isForwarded` not `false`);
+- nobody has recorded it yet (`sent.known`, new in `sent-messages.js`).
+
+That copy is recorded as the forwarder's, put in the chat list and message store, and its ID is returned.
+
+**One forward per chat at a time.** Forwards to one chat run one at a time (`forwardTurn`), so two forwards to the same chat never take each other's copy. If no copy is found, the forward still succeeds with `id:null`, and the chat list rechecks, as before.
+
+**Not fixed retroactively.** Forwards made before this change stay undeletable, because nothing recorded who made them.
+
+**Tests:** `tests/forward-pins.test.js` covers a WEBJS-style answer. The copy becomes the forwarder's only. Passed over are an older forwarded message, a message typed on the phone, and a copy someone else already owns. A forward whose copy never appears still succeeds with no ID. 191 tests pass.

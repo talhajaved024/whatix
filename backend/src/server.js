@@ -2027,6 +2027,37 @@ async function createInboxRouter(SESSION){
   // chat it is in, so a regular user is checked against both chats by the number gate.
   const forwardSource=/^(?:true|false)_(?:\d{1,20}@(?:c\.us|lid|s\.whatsapp\.net)|\d{1,24}(?:-\d{1,24})?@g\.us)_[A-Za-z0-9_@.:-]+$/;
   const forwardTarget=/^(?:\d{1,20}@(?:c\.us|lid|s\.whatsapp\.net)|\d{1,24}(?:-\d{1,24})?@g\.us)$/;
+  // WAHA's WEBJS engine answers a forward with {sent:true}, not the new message. The copy
+  // is then found in the destination chat: the newest message of this number there, sent
+  // since the forward began, marked forwarded and not yet anyone's. Forwards to one chat
+  // run one at a time (forwardTurn) so two copies are never mistaken for each other.
+  // Without this, a forwarded message could not be deleted (it was nobody's).
+  async function forwardedCopy(chatId,since){
+    const path='/api/'+encodeURIComponent(SESSION)+'/chats/'+encodeURIComponent(chatId)+
+      '/messages?limit=10&downloadMedia=false&filter.fromMe=true&filter.timestamp.gte='+since;
+    for(let attempt=0;attempt<4;attempt++){
+      if(attempt)await new Promise(resolve=>setTimeout(resolve,700));
+      try{
+        const upstream=await fetch(WAHA+path,{headers:wahaHeaders(),redirect:'error',signal:AbortSignal.timeout(8000)});
+        if(!upstream.ok){await upstream.body?.cancel();continue;}
+        const list=await upstream.json();
+        if(!Array.isArray(list))continue;
+        const copies=list.map(m=>({m,id:typeof m?.id==='string'?m.id:m?.id?._serialized}))
+          .filter(({m,id})=>validMessageId(id) && m.fromMe!==false && Number(m.timestamp)>=since &&
+            m.isForwarded!==false && m._data?.isForwarded!==false && id.startsWith('true_'+chatId+'_'))
+          .sort((a,b)=>Number(b.m.timestamp)-Number(a.m.timestamp));
+        for(const copy of copies)if(!await sent.known(copy.id))return {...copy.m,id:copy.id};
+      }catch{}
+    }
+    return null;
+  }
+  const forwardTurns=new Map();
+  function forwardTurn(chatId,work){
+    const next=(forwardTurns.get(chatId)??Promise.resolve()).catch(()=>{}).then(work);
+    forwardTurns.set(chatId,next);
+    next.catch(()=>{}).finally(()=>{if(forwardTurns.get(chatId)===next)forwardTurns.delete(chatId);});
+    return next;
+  }
   app.post('/api/forwardMessage',async(req,res)=>{
     const {session,chatId,messageId}=req.body || {};
     if(session!==SESSION)return res.status(400).json({error:'Invalid WAHA session'});
@@ -2037,26 +2068,35 @@ async function createInboxRouter(SESSION){
       return res.status(429).json({error:'You are sending messages too quickly. Wait a moment and try again.'});
     }
     const target=chatId.replace(/@s\.whatsapp\.net$/,'@c.us');
-    try{
-      const upstream=await fetch(WAHA+'/api/forwardMessage',{method:'POST',headers:{...wahaHeaders(),'Content-Type':'application/json'},
-        body:JSON.stringify({session:SESSION,chatId:target,messageId}),redirect:'error',signal:AbortSignal.timeout(60000)});
-      if(!upstream.ok){
-        await upstream.body?.cancel();
-        if(upstream.status===401 || upstream.status===403)console.error('WAHA rejected the backend API key (upstream HTTP '+upstream.status+'). Verify WAHA_API_KEY and WAHA_URL in backend/.env.');
-        return res.status(502).json({error:upstream.status===404 || upstream.status===422?'WhatsApp could not find this message to forward. It may be too old or deleted.':'WhatsApp could not forward the message. Try again.'});
-      }
-      const receipt=await upstream.json().catch(()=>null);
-      const id=typeof receipt?.id==='string'?receipt.id:receipt?.id?._serialized;
-      busy?.attended(target).catch(()=>{});
+    await forwardTurn(target,async()=>{
+      // WhatsApp times are whole seconds and may run a little behind this server's clock.
+      const since=Math.floor(Date.now()/1000)-5;
       try{
-        // The copy is the sender's own message: they may delete it like any other they sent.
-        if(validMessageId(id) && receipt?.fromMe!==false && /^\d+@(c\.us|lid)$/.test(target))await sent.record(id,target,req.userId);
-        if(validMessageId(id)){chats.sent(target,receipt);store.saw(target,receipt);}
-        // Some WhatsApp engines confirm a forward without returning the new message: the chat list checks for it.
-        else chats.recheck();
-      }catch{console.warn('A forwarded message could not be recorded');}
-      res.json({id:validMessageId(id)?id:null,chatId:target});
-    }catch{res.status(502).json({error:'Could not reach WhatsApp'});}
+        const upstream=await fetch(WAHA+'/api/forwardMessage',{method:'POST',headers:{...wahaHeaders(),'Content-Type':'application/json'},
+          body:JSON.stringify({session:SESSION,chatId:target,messageId}),redirect:'error',signal:AbortSignal.timeout(60000)});
+        if(!upstream.ok){
+          await upstream.body?.cancel();
+          if(upstream.status===401 || upstream.status===403)console.error('WAHA rejected the backend API key (upstream HTTP '+upstream.status+'). Verify WAHA_API_KEY and WAHA_URL in backend/.env.');
+          return res.status(502).json({error:upstream.status===404 || upstream.status===422?'WhatsApp could not find this message to forward. It may be too old or deleted.':'WhatsApp could not forward the message. Try again.'});
+        }
+        let receipt=await upstream.json().catch(()=>null);
+        let id=typeof receipt?.id==='string'?receipt.id:receipt?.id?._serialized;
+        busy?.attended(target).catch(()=>{});
+        // Only a copy that can be deleted is looked for: one-to-one chats, like other sends.
+        if(!validMessageId(id) && /^\d+@(c\.us|lid)$/.test(target)){
+          const copy=await forwardedCopy(target,since);
+          if(copy){receipt=copy;id=copy.id;}
+        }
+        try{
+          // The copy is the sender's own message: they may delete it like any other they sent.
+          if(validMessageId(id) && receipt?.fromMe!==false && /^\d+@(c\.us|lid)$/.test(target))await sent.record(id,target,req.userId);
+          if(validMessageId(id)){chats.sent(target,receipt);store.saw(target,receipt);}
+          // Some WhatsApp engines confirm a forward without returning the new message: the chat list checks for it.
+          else chats.recheck();
+        }catch{console.warn('A forwarded message could not be recorded');}
+        res.json({id:validMessageId(id)?id:null,chatId:target});
+      }catch{res.status(502).json({error:'Could not reach WhatsApp'});}
+    });
   });
   // A label or its members changed through Whatix: the CRM board's copy is read again (label-board.js).
   app.use('/api/business-labels',(req,res,next)=>{

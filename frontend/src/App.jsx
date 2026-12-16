@@ -727,6 +727,28 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const subscriptions=useSubscriptionAlerts(role==="super_user");
   // Quick replies: "/" in the composer lists this number's saved messages (QuickReplies.jsx).
   const messageField=useRef(null);
+  // A chat opened from the list is ready for typing, with the caret after any draft. Only
+  // with a mouse or trackpad: on a touch screen the keyboard would cover the chat. Never
+  // from under an open dialog. After a send the box (disabled while sending) takes the
+  // focus back when nothing else has it.
+  const readyToType = useCallback(() => {
+    const field = messageField.current;
+    if (!field || field.disabled || field.hidden || !window.matchMedia?.("(pointer: fine)").matches) return;
+    if (document.activeElement?.closest?.('[role="dialog"],dialog')) return;
+    field.focus({preventScroll:true});
+    const end = field.value.length;
+    field.setSelectionRange(end,end);
+  }, []);
+  useEffect(() => {
+    if (!key) return;
+    const frame = requestAnimationFrame(readyToType);
+    return () => cancelAnimationFrame(frame);
+  }, [key,readyToType]);
+  const wasSending = useRef(false);
+  useEffect(() => {
+    if (wasSending.current && !sending && (!document.activeElement || document.activeElement === document.body)) requestAnimationFrame(readyToType);
+    wasSending.current = sending;
+  }, [sending,readyToType]);
   // A reply with a photo or video adds it as an attachment of the message being written (the text
   // becomes its caption), through the same addFiles as the paperclip, a drop or a paste.
   const quick=useQuickReplyMenu({session:inboxSession,admin:hasAdminAccess,message,setMessage,textarea:messageField,
@@ -1021,6 +1043,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     if (lock.current) return;
     if (next === view) {
       jumpToLatest();
+      readyToType();
       return;
     }
     drafts.current.set(view || key, { message, attachments });

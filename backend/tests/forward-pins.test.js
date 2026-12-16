@@ -45,7 +45,8 @@ test('pinned chats are kept per person, newest first, and capped',async t=>{
 // Real server, mock WAHA: forwarding and pinning for an admin and for regular users.
 test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
   const forwarded=[];
-  let failNext=0,wahaAnswer=null;
+  let failNext=0,wahaAnswer=null,copyInChat=null;
+  const chatCopies=new Map();   // chat id -> its messages, as WAHA lists them
   const row={name:'fwd-test',status:'WORKING',me:{id:'15550003333@c.us'}};
   const waha=createServer(async(req,res)=>{
     const path=req.url.split('?')[0];
@@ -57,8 +58,20 @@ test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
       forwarded.push(JSON.parse(data));
       res.setHeader('Content-Type','application/json');
       // WAHA's WEBJS engine answers a forward with {sent:...}, not the new message.
-      if(wahaAnswer){const answer=wahaAnswer;wahaAnswer=null;return res.end(JSON.stringify(answer));}
+      if(wahaAnswer){
+        const answer=wahaAnswer;wahaAnswer=null;
+        // The copy shows up in the destination chat, as on WhatsApp.
+        if(copyInChat){const {chatId}=JSON.parse(data);chatCopies.set(chatId,[...(chatCopies.get(chatId)??[]),copyInChat(chatId)]);copyInChat=null;}
+        return res.end(JSON.stringify(answer));
+      }
       return res.end(JSON.stringify({id:'true_'+JSON.parse(data).chatId+'_FWD'+forwarded.length,fromMe:true,timestamp:1765000000+forwarded.length,body:'copy'}));
+    }
+    const listed=/^\/api\/fwd-test\/chats\/([^/]+)\/messages$/.exec(path);
+    if(req.method==='GET' && listed){
+      const query=new URL(req.url,'http://x').searchParams;
+      assert.equal(query.get('filter.fromMe'),'true');
+      const since=Number(query.get('filter.timestamp.gte'));
+      return res.end(JSON.stringify((chatCopies.get(decodeURIComponent(listed[1]))??[]).filter(m=>m.timestamp>=since).sort((a,b)=>b.timestamp-a.timestamp)));
     }
     // One group and one customer: the Forward dialog's groups come from this list.
     if(path.endsWith('/chats/overview'))return res.end(Number(new URL(req.url,'http://x').searchParams.get('offset')||0)>0?'[]':JSON.stringify([
@@ -158,6 +171,31 @@ test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
     assert.deepEqual(forwarded.at(-1),{session:'fwd-test',chatId:target,messageId});
   }
   assert.equal(forwarded.length,before+5);
+  // WEBJS: the answer has no ID, so the copy is found in the chat and becomes the sender's,
+  // to delete like any message they sent. An older message, one sent from the phone
+  // (not forwarded) and one already someone's are passed over.
+  const now=Math.floor(Date.now()/1000);
+  chatCopies.set(A2+'@c.us',[
+    {id:'true_'+A2+'@c.us_OLD',fromMe:true,timestamp:now-600,_data:{isForwarded:true}},
+    {id:'true_'+A2+'@c.us_TYPED',fromMe:true,timestamp:now+1,_data:{isForwarded:false}}]);
+  wahaAnswer={sent:true};
+  copyInChat=chatId=>({id:'true_'+chatId+'_WEBJS1',fromMe:true,timestamp:now,body:'copy',_data:{isForwarded:true}});
+  const webjs=await forward(alice,A2+'@c.us','false_'+A1+'@c.us_3EB0TEXT01');
+  assert.equal(webjs.status,200);
+  assert.deepEqual(webjs.body,{id:'true_'+A2+'@c.us_WEBJS1',chatId:A2+'@c.us'});
+  assert.equal(await state(alice,'true_'+A2+'@c.us_WEBJS1'),true);
+  assert.equal(await state(admin,'true_'+A2+'@c.us_WEBJS1'),false);
+  assert.equal(await state(alice,'true_'+A2+'@c.us_OLD'),false);
+  assert.equal(await state(alice,'true_'+A2+'@c.us_TYPED'),false);
+  // The same chat again: the first copy is Alice's already, so only the new one is taken.
+  wahaAnswer={sent:true};
+  copyInChat=chatId=>({id:'true_'+chatId+'_WEBJS2',fromMe:true,timestamp:now+1,body:'copy',_data:{isForwarded:true}});
+  assert.equal((await forward(admin,A2+'@c.us','false_'+A1+'@c.us_3EB0TEXT02')).body.id,'true_'+A2+'@c.us_WEBJS2');
+  assert.equal(await state(admin,'true_'+A2+'@c.us_WEBJS2'),true);
+  assert.equal(await state(alice,'true_'+A2+'@c.us_WEBJS1'),true);
+  // Not found (the engine was slow, or the copy never showed): still a success, with no ID.
+  wahaAnswer={sent:true};
+  assert.deepEqual((await forward(admin,B1+'@c.us','false_'+A1+'@c.us_3EB0TEXT03')).body,{id:null,chatId:B1+'@c.us'});
   // WAHA's WEBJS answer carries no message ID: still a success; the chat list looks for the copy.
   for(const answer of [{sent:false},{sent:true},{}]){
     wahaAnswer=answer;

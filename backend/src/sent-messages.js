@@ -20,6 +20,8 @@ export function sentMessages(store,session){
     return {mine,hidden:mine && entry.hidden,revocationRequested:entry?.revocationRequested??false};
   }
   return {
+    // Whether anyone sent this message through Whatix (a forward's copy is looked up by this).
+    async known(id){return !!await read(id);},
     async chatFor(id,userId){const row=await read(id);return row?.userId===userId?row.chatId:null;},
     record(id,chatId,userId){
       return change(id,async()=>{

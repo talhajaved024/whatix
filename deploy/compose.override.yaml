@@ -2,7 +2,7 @@ services:
   api:
     environment:
       WAHA_DASHBOARD_USERNAME: admin
-      WAHA_DASHBOARD_PASSWORD: ${DASH_PASSWORD}
+      WAHA_DASHBOARD_PASSWORD: ${DASH_PASSWORD:?DASH_PASSWORD must be set}
       # Sending API for another application (backend/src/external-api.js). Off while
       # EXTERNAL_API_SESSION or EXTERNAL_API_KEY_SHA256 is empty. Only the key's SHA-256
       # digest goes here (npm run api-key), never the key.
