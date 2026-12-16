@@ -51,6 +51,7 @@ import express from 'express';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { failureLimiter, knownNetworks, networkOf } from './login-trust.js';
+import { externalApi, externalApiConfig, wahaSender } from './external-api.js';
 import jwt from 'jsonwebtoken';
 import { WebSocket } from 'ws';
 
@@ -208,7 +209,15 @@ app.use(cookieParser());
 // base64 attachments. Those large bodies are only read for a signed-in user.
 const smallJson=express.json({limit:'1mb'}), largeJson=express.json({limit:'52mb'});
 const largeBodyRoute=/^(?:\/api\/inboxes\/[^/]+)?\/api\/(?:sendImage|sendVideo|sendFile|sendVoice|broadcasts)$/;
+// The sending API for another application (external-api.js): one WhatsApp number, an
+// API key instead of a sign-in. The key is checked before its body is read.
+const externalConfig=externalApiConfig();
+if(externalConfig.problems.length)console.error('Sending API is off: '+externalConfig.problems.join('; '));
+else if(externalConfig.enabled)console.log('Sending API is on for one WhatsApp number'+(externalConfig.allow?', from allowed addresses only':''));
+const external=externalApi({db,config:externalConfig,phoneOf:name=>phones.phone(name,{maxAgeMs:5000}),
+  send:wahaSender({base:WAHA,headers:()=>wahaHeaders()})});
 app.use((req,res,next)=>{
+  if(req.path==='/api/external' || req.path.startsWith('/api/external/'))return external.guard(req,res,next);
   if(req.method!=='POST' || !largeBodyRoute.test(req.path))return smallJson(req,res,next);
   if(!accessClaims(req))return res.status(401).json({error:'Authentication required',refreshable:false});
   largeJson(req,res,next);
@@ -1525,6 +1534,8 @@ numberState=await numberRetirement({store:records(db,'number-state'),campaigns:c
     await db.use(s=>s.run('DELETE FROM prime_managers WHERE session=?',[name]));
     primes.touch();
     await crm.forgetNumber(name);
+    // What the sending API kept for the number (external-api.js).
+    await external.forget(name);
   }});
 // Every WhatsApp number's health, for the Super Admin's warning banner
 // (number-health.js): a number that stopped working is reported within about
@@ -1723,6 +1734,8 @@ function inboxRouter(name){
   }
   return routers.get(name);
 }
+app.use('/api/external/v1',external.router);
+app.use('/api/external',(_req,res)=>res.status(404).json({error:'Not found.'}));
 app.use('/api/inboxes/:name',protectedRoute,async(req,res)=>{
   const name=req.params.name;
   if(!validInboxName(name))return res.sendStatus(404);

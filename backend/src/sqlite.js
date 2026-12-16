@@ -455,7 +455,18 @@ DROP TABLE prime_managers;
 ALTER TABLE prime_managers_v27 RENAME TO prime_managers;
 CREATE INDEX prime_managers_session ON prime_managers(session);
 `;
-export const SCHEMA_VERSION=27;
+// Schema version 28 (16 December 2026): the sending API for another application
+// (external-api.js). One row per message request: who sent it (a key's ID, never the key),
+// its Idempotency-Key, to whom, and the answer given. Never the texts or files. Rows go
+// after 30 days, and with the number when it is removed.
+export const externalApiSchema=`
+CREATE TABLE external_api_requests(key_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,id TEXT NOT NULL UNIQUE,session TEXT NOT NULL,
+ recipient TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('sending','done')),delivered INTEGER NOT NULL DEFAULT 0,
+ http_status INTEGER,response TEXT,network TEXT,created_at INTEGER NOT NULL,PRIMARY KEY(key_id,idempotency_key)) WITHOUT ROWID;
+CREATE INDEX external_api_requests_recent ON external_api_requests(session,created_at);
+CREATE INDEX external_api_requests_recipient ON external_api_requests(session,recipient,created_at);
+`;
+export const SCHEMA_VERSION=28;
 
 export function records(db,namespace){
   return {

@@ -31,6 +31,16 @@ services:
       WHATIX_PASSWORD_SECRET: ${WHATIX_PASSWORD_SECRET}
       AWAY_REPLIES_ENABLED: "false"
       BUSY_REPLIES_ENABLED: "false"
+      # Sending API for another application (backend/src/external-api.js). Off while
+      # EXTERNAL_API_SESSION or EXTERNAL_API_KEY_SHA256 is empty. Only the key's SHA-256
+      # digest goes here (npm run api-key), never the key.
+      EXTERNAL_API_SESSION: ${EXTERNAL_API_SESSION:-}
+      EXTERNAL_API_KEY_SHA256: ${EXTERNAL_API_KEY_SHA256:-}
+      EXTERNAL_API_PHONE: ${EXTERNAL_API_PHONE:-}
+      EXTERNAL_API_ALLOWED_IPS: ${EXTERNAL_API_ALLOWED_IPS:-}
+      EXTERNAL_API_DAILY_LIMIT: ${EXTERNAL_API_DAILY_LIMIT:-}
+      EXTERNAL_API_PER_MINUTE: ${EXTERNAL_API_PER_MINUTE:-}
+      EXTERNAL_API_PER_RECIPIENT_DAILY: ${EXTERNAL_API_PER_RECIPIENT_DAILY:-}
     volumes: ["./state/data:/app/data"]
     depends_on: [waha]
   waha:

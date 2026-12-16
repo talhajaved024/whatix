@@ -1421,3 +1421,67 @@ Sign-ins live in memory (`sessions` in `src/server.js`), so restarting the backe
 - An album may carry at most one media link.
 
 182 tests pass. Also checked in Chrome on 127.0.0.1 against a mock WAHA, with a 12-person campaign: 3 photos reached every person in order, with the caption only on the first, and a reload during the run kept the album's order, caption and progress.
+
+## Sending API for another application (16 December 2026, schema v28)
+
+Another server sends WhatsApp messages through **one** number, the session in `EXTERNAL_API_SESSION` (for the client, `Hope_club_ads`), with an API key instead of a Whatix sign-in. The integrator's guide is [EXTERNAL_API.md](EXTERNAL_API.md). The code is `src/external-api.js` and the tests are `tests/external-api.test.js`.
+
+**Endpoints.**
+- `POST /api/external/v1/messages`: a text, or up to 10 attachments (PDF, JPEG/PNG/WebP, MP4) with captions, to one phone number.
+- `GET /api/external/v1/status`: whether the number is connected, and the limits used.
+
+**Wiring in `server.js`.** For every `/api/external/` path, `external.guard` runs in place of the body parsers, before anything else reads the request. The router is mounted before `/api/inboxes`. Any other `/api/external` path answers 404.
+
+**Settings.**
+- **Required:**
+  - `EXTERNAL_API_SESSION`;
+  - `EXTERNAL_API_KEY_SHA256`: one to five SHA-256 hex digests, from `npm run api-key` (`scripts/external-api-key.mjs`).
+- **Recommended:**
+  - `EXTERNAL_API_PHONE`: sends only while the session is paired to that phone;
+  - `EXTERNAL_API_ALLOWED_IPS`: addresses or CIDR ranges, checked against `req.ip` (behind Caddy with `TRUST_PROXY=1`).
+- **Limits:** `EXTERNAL_API_DAILY_LIMIT` (distinct people per 24 h, 100, at most 1,000), `EXTERNAL_API_PER_RECIPIENT_DAILY` (5, at most 50) and `EXTERNAL_API_PER_MINUTE` (20, at most 120).
+- **Errors turn it off.** Any invalid value turns the API off and logs why. The key itself pasted in place of its digest is refused.
+- **Where they are set.** `deploy/compose.override.yaml` and `deploy/reference/compose.yaml` pass them from `/opt/whatix/.env`.
+
+**Security, in request order.**
+1. Every path answers 404 while the API is off.
+2. A request with an `Origin` header (a browser) gets 403.
+3. The address must be on the allowlist, when one is set.
+4. Wrong keys are limited per network (`failureLimiter`: 20 in 15 minutes, then everything from that network is refused, the right key included).
+5. The key is checked as `Bearer wxk_<43 base64url characters>`: its SHA-256 digest is compared in constant time against every stored digest. The key is never stored or logged. A key is named by the first 12 hex digits of its digest.
+6. **Only then** is the body read (`application/json`, at most 50 MB). At most 4 bodies are read at once, and at most 3 requests wait their turn, so memory stays bounded.
+7. The input is strict (`readMessage`):
+   - unknown fields are refused, including `session` and any URL, so the number cannot be changed and the server never downloads anything;
+   - `to` must be one phone number;
+   - each file is base64, and its first bytes must match its type (`%PDF-`, JPEG, PNG and WebP signatures, MP4 `ftyp`);
+   - size limits: photo 5 MB, video 16 MB, PDF 30 MB, 37 MB in all;
+   - file names are cleaned.
+8. **Idempotency-Key (required).** The same key and request body replay the stored answer; a different body gets 422; a request still sending gets 409. Two identical requests at once send once.
+9. Limits are checked, and the request recorded, in one transaction, and sends are made one request at a time. A request that delivered nothing does not count toward the limits.
+10. The number must be connected and, when `EXTERNAL_API_PHONE` is set, still on that phone. The recipient may not be the number itself.
+11. Each part's WAHA body is built field by field (`wahaSender`, `redirect:'error'`). Parts go in order, 0.8–2 s apart, and the first failure stops the rest (`partial`).
+12. Answers never carry WAHA errors, session names, the number's phone or file data. `Cache-Control: no-store` applies, and no CORS headers are sent for foreign origins.
+13. Nothing else of Whatix accepts the key. A Whatix sign-in cookie does not open this API.
+
+**Records** (`external_api_requests`, schema v28):
+- **What is kept:** the key's 12-digit ID, the Idempotency-Key, the session, the recipient, the request's digest, the state, whether anything was delivered, the answer, the caller's network and the time. Never the texts or files.
+- **How long:** 30 days (an hourly sweep).
+- **With the number:** erased when it is removed (number isolation, `external.forget` in the number retirement).
+- **After a restart:** a request still "sending" becomes `unconfirmed` (502) and is never sent again.
+
+**Not done.** The Super Admin has no screen for these records or for the keys; keys are managed through the server settings. API sends do not count toward the bulk daily limit of the Whatix screens (`BULK_DAILY_LIMIT_PER_NUMBER`), and the API has its own. Their messages show in the number's chats in Whatix like any message sent from the phone.
+
+**Tests:** `tests/external-api.test.js` (9):
+- settings;
+- strict input;
+- access: no key, a wrong key, a browser, the failed-key limit, the allowlist;
+- a PDF, photos and a video in order, from the configured number, with captions and no stored content;
+- idempotency, including two identical requests at once;
+- each limit;
+- a disconnected number, a re-paired number, the number itself as recipient, and a partial send;
+- restart recovery, and erasure with the number;
+- end to end with the real server and a mock WAHA with two numbers: only `Hope_club_ads` is sent from, a sign-in cookie is not a key, a 40 MB body without a key gets 401 before it is read, and other routes and versions refuse the key.
+
+191 tests pass.
+
+**Local database note:** while this was built, the development database `backend/data/whatix.db` was upgraded to v28 by an accidental start of the server. The v27 copy is beside it (`whatix.db.pre-v28-2026-12-16T08-30-56-057Z.bak`).
