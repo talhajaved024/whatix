@@ -43,7 +43,7 @@ import { SESSION, markAttended, sendFile, sendImage, sendSeen, sendText, sendVid
 import { isGroupChat, conversationKey, groupConversations, stanzaOf } from "./conversations.js";
 import { mergeHistory, useWahaHistory } from "./waha-history.js";
 import { businessLabels, labelAudience, labelColor, labelRecipients } from "./business-labels.js";
-import { ARCHIVED, useLabelChats } from "./label-chats.js";
+import { ARCHIVED, useArchivedChats, useLabelChats } from "./label-chats.js";
 import Dropdown from "./components/Dropdown.jsx";
 import AssignedList from "./components/AssignedList.jsx";
 import WaitingAlerts, {noticeSubject} from "./components/WaitingAlerts.jsx";
@@ -545,6 +545,9 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const nudgeReads = useRef(null);
   nudgeReads.current = reads.nudge;
   // A customer no one holds wrote: their assignment may have just changed (prime manager).
+  // A customer wrote into an archived chat: WhatsApp takes it out of Archived, so the archived
+  // list is read again in a moment and the chat comes back into the list.
+  const nudgeArchived = useRef(null);
   const nudgeAssignees = useRef(null);
   nudgeAssignees.current = sender => {
     const phone = String(sender || "").split("@")[0];
@@ -646,7 +649,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       persist("messages",item.id,{...item,time});
       setHistory(previous => previous.some(existing => existing.id === item.id)
         ? previous : [...previous, {...item, time}]);
-      if (item.sender) { nudgeReads.current?.(); nudgeAssignees.current?.(item.sender); }
+      if (item.sender) { nudgeReads.current?.(); nudgeAssignees.current?.(item.sender); nudgeArchived.current?.(item.sender); }
     };
     return () => {
       clearTimeout(statusRefresh);
@@ -696,6 +699,12 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   // The chat list under a campaign filter: the label's chats a page at a time, newest
   // first (label-chats.js), their rows taken into the list like its own pages.
   const labelList = useLabelChats(filterLabel, remote.take, revision);
+  // Chats archived on WhatsApp are left out of the list, except under the Archive filter;
+  // a campaign filter still lists its members (18 December 2026).
+  const archivedChats = useArchivedChats(revision);
+  const archivedKeys = useMemo(() => new Set(archivedChats.members.length ? conversationKey(archivedChats.members,contacts).split(",").filter(Boolean) : []), [archivedChats.members,contacts]);
+  const tuckedAway = id => !filterLabel && archivedKeys.has(id);
+  nudgeArchived.current = sender => { if (archivedKeys.size && archivedKeys.has(conversationKey([String(sender || "")],contacts))) archivedChats.nudge(); };
   const filterLoaded = !!filterLabel && labelList.loaded;
   const labelMembers = new Set(filterLoaded ? conversationKey(labelList.members,contacts).split(",").filter(Boolean) : []);
   // A regular user's label lists only their own customers; the server says how
@@ -899,15 +908,15 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     if (unreadOnly) {
       const rows = [];
       for (const [id] of unreadChats) {
-        if (id === key || !visibleToUser(id) || (split && bucketOf(id) !== listTab) || (filterLabel && !labelMembers.has(id))) continue;
+        if (id === key || !visibleToUser(id) || tuckedAway(id) || (split && bucketOf(id) !== listTab) || (filterLabel && !labelMembers.has(id))) continue;
         if (!threads.has(id) && (chatTimes.has(id) || personalTimes.has(id))) continue;
         rows.push([id,threads.get(id) || []]);
       }
       return rows.sort(compareRows);
     }
-    const rows = [...threads.entries()].filter(([id])=>!id.startsWith("label:") && visibleToUser(id) && (!filterLabel || labelMembers.has(id)));
+    const rows = [...threads.entries()].filter(([id])=>!id.startsWith("label:") && visibleToUser(id) && !tuckedAway(id) && (!filterLabel || labelMembers.has(id)));
     if (filterLabel) { for (const id of labelMembers) if (!threads.has(id) && visibleToUser(id)) rows.push([id,[]]); }
-    else { for (const id of pinnedKeys) if (id && !threads.has(id) && visibleToUser(id) && !chatTimes.has(id) && !personalTimes.has(id)) rows.push([id,[]]); }
+    else { for (const id of pinnedKeys) if (id && !threads.has(id) && visibleToUser(id) && !archivedKeys.has(id) && !chatTimes.has(id) && !personalTimes.has(id)) rows.push([id,[]]); }
     return (split ? rows.filter(([id]) => bucketOf(id) === listTab) : rows).sort(compareRows);
   })();
   function compareRows(a,b) {
@@ -927,8 +936,11 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     refreshLabels(value => value + 1);
     if (add.includes(filterLabel) || remove.includes(filterLabel)) labelList.adjust(id, add.includes(filterLabel));
     // A label that archives the chat on WhatsApp ("Needy"): say what WhatsApp did, and list it under Archive.
-    if (answer?.archived === true) { setNotice("Label added. The chat was moved to Archived on WhatsApp."); if (archiveFilter) labelList.adjust(id,true); }
+    if (answer?.archived === true) { setNotice("Label added. The chat was moved to Archived on WhatsApp. Find it under Archive in the campaign filter."); archivedChats.set(id,true); archivedChats.nudge(); if (archiveFilter) labelList.adjust(id,true); }
     else if (answer?.archived === false) setNotice("Label added, but WhatsApp did not move the chat to Archived. Remove the label and add it again, or archive the chat on the phone.");
+    // The archiving label was taken off, or another label given: the chat is back in the normal list.
+    if (answer?.unarchived === true) { setNotice("The chat was moved out of Archived on WhatsApp. It is back in the chat list."); archivedChats.set(id,false); archivedChats.nudge(); if (archiveFilter) labelList.adjust(id,false); }
+    else if (answer?.unarchived === false) setNotice("Labels changed, but WhatsApp did not move the chat out of Archived. Unarchive it on the phone.");
     setAudience(previous => {
       if (!previous || !Array.isArray(previous.members) || (!add.includes(previous.labelId) && !remove.includes(previous.labelId))) return previous;
       const had = previous.members.includes(id), has = add.includes(previous.labelId);
@@ -947,7 +959,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const tabUnread = (() => {
     if (!split) return null;
     const sum = {assigned:0,unassigned:0};
-    for (const [id,state] of unreadChats) if (id !== key) sum[bucketOf(id)] += state.count;
+    for (const [id,state] of unreadChats) if (id !== key && !tuckedAway(id)) sum[bucketOf(id)] += state.count;
     return sum;
   })();
   const moreRows = chatRows.length > rowLimit;

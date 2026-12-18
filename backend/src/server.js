@@ -2138,7 +2138,7 @@ async function createInboxRouter(SESSION){
   });
   // changed: a confirmed move shows on the CRM board at once, even while WhatsApp's label lists still lag.
   app.use('/api/business-labels',businessLabelRoutes(WAHA,SESSION,wahaHeaders,adminAccess,{idsFor:phone=>[...chats.idsFor(phone),...board.idsOf(phone)],
-    changed:(contact,add,remove)=>board.applied(contact,add,remove),archived:(id,flag)=>chats.setArchived(id,flag)}));
+    changed:(contact,add,remove)=>board.applied(contact,add,remove),archived:(id,flag)=>chats.setArchived(id,flag),archivedNow:id=>chats.archivedNow(id)}));
   app.put('/api/reaction',async(req,res)=>{
     const {messageId,reaction}=req.body || {};
     const chatId=typeof messageId==='string' && /^(?:true|false)_(\d+@(?:c\.us|lid|s\.whatsapp\.net))_/.exec(messageId)?.[1];
@@ -2485,10 +2485,13 @@ async function createInboxRouter(SESSION){
   // - A chat archived on the phone shows at the list's next check (within about a minute), or
   //   at once when WAHA sends its `chat.archive` event; one archived here (the Needy label) at once.
   // - Direct chats only. A regular user (req.campaign) gets only their own customers.
+  // - ?all=1: {members, total}: every archived customer's key, so the browser can leave them
+  //   out of the normal chat list (they show only under the Archive filter).
   app.get('/api/archived-chats',async(req,res)=>{
     res.set('Cache-Control','no-store');
+    const all=req.query.all==='1';
     const limit=Number(req.query.limit??20),offset=Number(req.query.offset??0);
-    if(!(Number.isInteger(limit) && limit>=1 && limit<=50 && Number.isInteger(offset) && offset>=0 && offset<=100000))
+    if(!all && !(Number.isInteger(limit) && limit>=1 && limit<=50 && Number.isInteger(offset) && offset>=0 && offset<=100000))
       return res.status(400).json({error:'Expected limit 1 to 50 and offset 0 or more.'});
     try{
       const account=await access.identity({maxAgeMs:AVAILABILITY_MAX_AGE_MS});
@@ -2507,6 +2510,7 @@ async function createInboxRouter(SESSION){
         if(req.campaign && !(phone && req.campaign.numbers.has(String(phone))))continue;
         members.push({key,id,phone:phone?String(phone):null});
       }
+      if(all)return res.json({members:members.map(member=>member.key),total:members.length,...(chats.has(account)?{}:{activityPending:true})});
       const page=members.slice(offset,offset+limit);
       const rows=chats.rowsOf(page.map(member=>member.id),account);
       for(const member of page){const lid=/^(\d+)@lid$/.exec(member.id)?.[1];if(lid && member.phone)rows.phones[lid]=member.phone;}

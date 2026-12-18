@@ -1583,3 +1583,32 @@ The label match is now the word at the start of the name (`archivesChat`: "Needy
 **Limits.** If WAHA's `_chat` is missing from the overview (its issue #1744 says this can happen), nothing is listed and archiving is reported as accepted, not confirmed. WhatsApp itself un-archives a chat on a new message unless "Keep chats archived" is on in the phone. WAHA issue #1128 reports archives made through WhatsApp Web not showing on the phone for some accounts; if the log line says the read-back was `true` and the phone still shows the chat, that is this, and no code here changes it.
 
 **Tests:** `tests/chat-labels.test.js` (the chat under a linked ID is the one archived; accepted but not done is retried; never done is `archived:false`; already archived sends nothing; which names archive) and `tests/label-chats.test.js` (the archived list: order, paging, linked ID under its phone, no group, WhatsApp not asked, bad input 400, a regular user's own only, 401 signed out). 194 tests pass. **Not run against the real WAHA.**
+
+## Archived chats leave the normal chat list (18 December 2026, later still)
+
+**The request.** Archiving now works on the live number. An archived contact must no longer show in the normal chat list, only when "Archive" is chosen in the campaign filter.
+
+**Server.**
+- `chat-list.js` `pageOf` (the pages of `GET /api/chat-list`) skips a chat WhatsApp keeps under Archived, and so does the first page's phone-pinned extra. `rowsOf` does not, so `/api/archived-chats` and `/api/label-chats` still answer those rows. `get()` (the whole list, for Assign Contacts and Unassigned contacts) is unchanged: those are lists of contacts, not of chats.
+- `GET /api/archived-chats?all=1` answers `{members, total}`: every archived customer's key (a regular user's own only). The browser needs it because a chat can also be listed from the browser's own history or a live message, not only from the server's pages.
+- A customer's message into an archived chat asks for a check of the list in a moment (`place` → `settle`), since WhatsApp takes such a chat out of Archived.
+
+**Decisions.** A campaign filter still lists its members when their chat is archived (choosing "Needy" would otherwise always be empty); only the unfiltered list hides them. If the phone has "Keep chats archived" on, a new message does not bring the chat back, here as on WhatsApp.
+
+**Tests:** `tests/label-chats.test.js`: `?all=1` (admin and regular user), and the chat list's pages hold none of the archived chats. 194 tests pass. Not run against the real WAHA.
+
+## "Waste" archives too; labels bring a chat back out of Archived (18 December 2026, last)
+
+**The request.** The "Waste" label archives the chat as "Needy" does. Taking the Needy / Waste label off a contact, or giving the contact another label, moves the chat out of Archived automatically, so it shows in the normal chat list again.
+
+**Rules (`src/business-labels.js`, both label routes).** `archivesChat` matches a name starting with the word "needy" or "waste". After a label change WhatsApp confirmed:
+1. An archiving label was newly put on: the chat is archived (as before), whatever else changed.
+2. Otherwise, another label was newly put on: the chat is unarchived, **also when Needy / Waste is still on it** (the owner's wording: a contact assigned another label moves out of the archive). The Needy / Waste label itself is left on.
+3. Otherwise, an archiving label was taken off and none is left on any of the customer's chat IDs: the chat is unarchived. Taking one of two off keeps it archived.
+4. Taking off an ordinary label changes nothing.
+
+Rule 2 applies to any archived chat, including one archived on the phone without such a label. `POST /:id/contacts` follows rules 1 and 2.
+
+**How (`src/chat-archive.js`, `archive(chatId, false)`).** The same lookup and read-back as archiving, with `POST …/unarchive`. Only chats WhatsApp shows archived are sent the call; when none is, or the chat cannot be read, nothing is sent and the answer carries no field. The chat list in memory is asked first (`chats.archivedNow`). For rule 2 WhatsApp is asked only when that list shows one of the customer's chats archived, so an ordinary label change (and a label import) never costs a gateway request; a chat archived on the phone in the last minute, or a change made before the list is built after a restart, is therefore not brought out by rule 2. For rule 3 WhatsApp is asked unless the list knows the chat is not archived. The answer gains `unarchived: true|false` only when it was tried. The chat list's copy is marked (`setArchived(id,false)`), so the chat is back in `GET /api/chat-list` pages at once.
+
+**Tests:** `tests/chat-labels.test.js`, "Waste archives; removing it or giving another label unarchives": each rule above, the phone-archived case, an unarchive WhatsApp ignores (`unarchived:false`), the single-label route, and when WhatsApp is and is not asked. 196 tests pass. Not run against the real WAHA.

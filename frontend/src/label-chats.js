@@ -28,6 +28,46 @@ const REFRESH = 60000, SOON = 2000, SOON_MAX = 5;
 // it started), so its order may be off: the next read of the first page replaces it.
 const empty = {labelId:"",members:[],next:null,total:null,count:null,loaded:false,guessed:false,loadingMore:false,moreError:"",error:""};
 
+// Every customer whose chat is archived on WhatsApp (their keys, as `members` above), so the
+// normal chat list can leave them out: they are listed only under the Archive filter
+// (18 December 2026). Read once a minute while the tab is visible, and soon after nudge()
+// (a customer wrote into an archived chat, which takes it out of Archived on WhatsApp;
+// a label just archived one). set(key, archived): a change made in this tab, shown at once.
+// A failed read keeps the last answer.
+export function useArchivedChats(revision = 0) {
+  const [members,setMembers] = useState([]);
+  const reader = useRef(null), soon = useRef(0);
+  useEffect(() => {
+    const controller = new AbortController(), {signal} = controller;
+    let timer = null;
+    async function read() {
+      try {
+        const response = await authorizedFetch("/api/archived-chats?all=1", {cache:"no-store",signal});
+        const body = response.ok ? await response.json().catch(() => null) : null;
+        if (!signal.aborted && Array.isArray(body?.members)) setMembers(previous => {
+          const next = body.members.filter(key => typeof key === "string");
+          return next.length === previous.length && next.every((key,index) => key === previous[index]) ? previous : next;
+        });
+        return !!body?.activityPending;
+      } catch { return false; }
+    }
+    async function loop() {
+      clearTimeout(timer);
+      const pending = document.visibilityState === "visible" ? await read() : false;
+      if (!signal.aborted) timer = setTimeout(loop, pending ? SOON : REFRESH);
+    }
+    const shown = () => { if (document.visibilityState === "visible") loop(); };
+    reader.current = loop;
+    setMembers([]);
+    loop();
+    document.addEventListener("visibilitychange",shown);
+    return () => { controller.abort(); clearTimeout(timer); clearTimeout(soon.current); reader.current = null; document.removeEventListener("visibilitychange",shown); };
+  }, [revision]);
+  const nudge = useCallback((wait = 3000) => { clearTimeout(soon.current); soon.current = setTimeout(() => reader.current?.(), wait); }, []);
+  const set = useCallback((key,archived) => setMembers(previous => previous.includes(key) === archived ? previous : archived ? [key,...previous] : previous.filter(member => member !== key)), []);
+  return {members,nudge,set};
+}
+
 export function useLabelChats(labelId, take, revision = 0) {
   const [state,setState] = useState(empty);
   const pager = useRef(null);

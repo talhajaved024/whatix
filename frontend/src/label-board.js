@@ -80,8 +80,9 @@ export function useLabelBoard(session){
         const body=await response.json().catch(()=>null);
         throw new Error(typeof body?.error==='string'?body.error:response.status===403?'You cannot change the labels of this customer.':'The labels could not be changed (HTTP '+response.status+').');
       }
-      // The answer: {status, archived?}. archived is there only when the label also archives
-      // the chat on WhatsApp ("Needy"): true when WhatsApp did, false when it did not.
+      // The answer: {status, archived?, unarchived?}. archived: the label also archives the chat on
+      // WhatsApp ("Needy", "Waste"). unarchived: the change brought the chat back out of Archived.
+      // Each is there only when it was tried: true when WhatsApp did it, false when it did not.
       return await response.json().catch(()=>null);
     }finally{
       saving.current--;

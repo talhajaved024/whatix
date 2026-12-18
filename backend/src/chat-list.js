@@ -360,6 +360,9 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
     // A new chat, or a notice (whose chat may be notice-only): WAHA says how to list it.
     if(!known || !messageKey(msg) || isSystemRow(msg)){settle();return;}
     const seconds=Number(msg.timestamp)||Math.floor(now()/1000);
+    // A customer wrote into an archived chat: WhatsApp takes it out of Archived (unless the
+    // phone keeps chats archived), so the list is checked again in a moment.
+    if(isArchived(known) && !msg.fromMe)settle();
     const row={...known,lastMessage:slimMessage(msg),_chat:{...known._chat,t:Math.max(seconds,Number(known._chat?.t)||0)}};
     current.rows=[row,...current.rows.filter(item=>item!==known)];
     current.index.set(chatId,row);
@@ -437,6 +440,9 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
     let position=offset;
     while(position<rows.length && chats.length<limit && position-offset<scan){
       const chat=rows[position++];
+      // A chat WhatsApp keeps under Archived is not in the chat list's pages (18 December
+      // 2026): it is listed only under the Archive filter (/api/archived-chats, rowsOf).
+      if(isArchived(chat))continue;
       const notice=isSystemRow(chat.lastMessage)?noticeFor(chat):null;
       if(!shown(chat,notice))continue;
       chats.push(chat);
@@ -470,7 +476,7 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
       const on=new Set(data.chats.map(idOf)),pinned=[];
       for(const chat of current?current.rows:[]){
         if(pinned.length>=PHONE_PINS)break;
-        if(!phonePin(chat) || on.has(idOf(chat)))continue;
+        if(!phonePin(chat) || on.has(idOf(chat)) || isArchived(chat))continue;
         const notice=isSystemRow(chat.lastMessage)?noticeFor(chat):null;
         if(!shown(chat,notice))continue;
         pinned.push(chat);
@@ -573,5 +579,7 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
     }
     return out.sort((a,b)=>b.at-a.at);
   }
-  return {get,groups,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor,lastActive,lastActiveChat,has,rowsOf,archived,setArchived,version:()=>version};
+  // What the list in memory says of one chat: true, false, or undefined when it does not hold it.
+  const archivedNow=chatId=>{const row=list?.index.get(chatId);return row?isArchived(row):undefined;};
+  return {get,groups,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor,lastActive,lastActiveChat,has,rowsOf,archived,setArchived,archivedNow,version:()=>version};
 }

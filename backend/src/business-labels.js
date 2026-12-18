@@ -19,7 +19,9 @@ export const isBusinessLabel=label=>label?.id!=null && label.isActive!==false &&
 // 18 December 2026: "Needy"). Matched by the label's name, any letter case.
 // The word itself, also with something after it ("Needy", "NEEDY 🙏", "Needy clients"); never
 // inside another word or after one ("Not needy").
-export const archivesChat=label=>/^needy(?![a-z0-9])/i.test(String(label?.name??'').trim());
+// "Waste" too (18 December 2026, later). Taking the last such label off a customer, or giving
+// them any other label, brings the chat back out of Archived (the routes below).
+export const archivesChat=label=>/^(?:needy|waste)(?![a-z0-9])/i.test(String(label?.name??'').trim());
 
 // idsFor(phone): every chat ID that customer's labels may be under (the phone's own and
 // linked IDs known to be the same customer), read from memory; the phone's own when not given.
@@ -28,7 +30,9 @@ export const archivesChat=label=>/^needy(?![a-z0-9])/i.test(String(label?.name??
 // for that confirmation (ms between reads; tests shorten it).
 // archived(id, flag): a chat WhatsApp now shows archived (the chat list's copy). archiveWaits: as
 // confirmWaits, for reading the archive back (chat-archive.js).
-export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,changed,archived,archiveWaits,confirmWaits=[0,300,700,1500]}={}){
+// archivedNow(chatId): what the chat list in memory says (true, false, or undefined when it does not
+// know), so a label given to a chat that is not archived asks WhatsApp nothing more.
+export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,changed,archived,archivedNow,archiveWaits,confirmWaits=[0,300,700,1500]}={}){
   const router=express.Router();
   const endpoint=base+'/api/'+encodeURIComponent(session)+'/labels';
   const pending=new Map();
@@ -52,6 +56,18 @@ export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,cha
   // now, so a failure here never fails the label change: the answer says archived:false.
   const archiver=chatArchiver({base,session,headers,idsFor,marked:archived,...(archiveWaits?{waits:archiveWaits}:{})});
   const archive=chatId=>archiver(chatId).catch(()=>false);
+  // Out of Archived again (null: nothing to do). The chat list in memory is asked first:
+  // - sure (an archiving label was taken off): WhatsApp is asked unless the list knows that none
+  //   of the customer's chats is archived.
+  // - not sure (some other label was given, which happens all the time, also in imports):
+  //   WhatsApp is asked only when the list shows one of them archived, so an ordinary label
+  //   change never costs a gateway request.
+  async function unarchive(chatId,ids=[chatId],sure=false){
+    const known=ids.map(id=>{try{return archivedNow?.(id);}catch{return undefined;}});
+    const yes=known.some(state=>state===true),no=known.some(state=>state===false);
+    if(sure?(archivedNow && no && !yes):(!!archivedNow && !yes))return null;
+    return archiver(chatId,false).catch(()=>false);   // null: WhatsApp shows no archived chat of theirs
+  }
   function failure(res,error){
     res.status(error.status||502).json({error:error.status?error.message:'WAHA label service unavailable'});
   }
@@ -88,7 +104,7 @@ export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,cha
       }catch(error){return failure(res,error);}
     }
     // WAHA replaces the entire set. Serialize local additions to the same chat.
-    let archiving=false;
+    let archiving=false,other=false;
     const prior=pending.get(chatId)??Promise.resolve();
     const update=prior.catch(()=>{}).then(async()=>{
       const labels=await request();
@@ -106,6 +122,7 @@ export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,cha
       if(ids.includes(id))return 'already_added';
       await request(path,'PUT',{labels:[...new Set([...ids,id])].map(id=>({id}))});
       archiving=archivesChat(target);
+      other=!archiving;
       for(const wait of [0,250,750]){
         if(wait)await delay(wait);
         if((await readIds()).includes(id))return 'added';
@@ -122,7 +139,9 @@ export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,cha
     try{
       const status=await update;
       const archived=status==='added' && archiving?{archived:await archive(chatId)}:{};
-      res.json({labelId:id,chatId,status,...archived});
+      // Another label: the chat comes out of Archived.
+      const back=status==='added' && other?await unarchive(chatId):null;
+      res.json({labelId:id,chatId,status,...archived,...(back===null?{}:{unarchived:back})});
     }
     catch(error){failure(res,error);}
     finally{if(pending.get(chatId)===update)pending.delete(chatId);}
@@ -167,18 +186,18 @@ export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,cha
     const known=chat.endsWith('@c.us')?(idsFor?.(chat.split('@')[0])??[]):[];
     const ids=[...new Set([target,chat,...known.filter(id=>typeof id==='string' && /^\d{1,20}@(lid|c\.us)$/.test(id))])].slice(0,4);
     // The chat to archive: the one that was just given an archiving label it did not carry.
-    let toArchive=null;
+    // toUnarchive: the chat to bring back out: another label was put on, or the last archiving
+    // label was taken off (and none put on).
+    let toArchive=null,toUnarchive=null,sureUnarchive=false;
     const prior=pending.get(chat)??Promise.resolve();
     const update=prior.catch(()=>{}).then(async()=>{
-      const archiving=[];
-      if(add.length){
-        const labels=await request();
-        for(const id of add){
-          const label=labels.find(row=>String(row.id)===id);
-          if(!label)throw Object.assign(new Error('Label no longer exists'),{status:404});
-          if(!isBusinessLabel(label))throw Object.assign(new Error('Choose an active business label'),{status:422});
-          if(archivesChat(label))archiving.push(id);
-        }
+      const labels=await request();
+      // Every label of this number that archives (to tell whether one is left on the customer).
+      const archiving=Array.isArray(labels)?labels.filter(archivesChat).map(row=>String(row.id)):[];
+      for(const id of add){
+        const label=labels.find(row=>String(row.id)===id);
+        if(!label)throw Object.assign(new Error('Label no longer exists'),{status:404});
+        if(!isBusinessLabel(label))throw Object.assign(new Error('Choose an active business label'),{status:422});
       }
       // Every chat ID of this customer, with the labels it carries now.
       const found=[];
@@ -193,9 +212,12 @@ export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,cha
       const holder=(remove.length && found.find(entry=>entry.current.some(label=>remove.includes(label)))?.id) || target;
       if(add.length && !found.some(entry=>entry.id===holder))throw Object.assign(new Error('This customer’s chat could not be read. Try again.'),{status:409});
       const written=[];
+      let otherAdded=null,archivingRemoved=null,archivingLeft=false;
       for(const {id,current} of found){
         const next=current.filter(label=>!remove.includes(label));
-        if(id===holder)for(const label of add)if(!next.includes(label)){next.push(label);if(archiving.includes(label))toArchive=id;}
+        if(current.some(label=>remove.includes(label) && archiving.includes(label)))archivingRemoved??=id;
+        if(id===holder)for(const label of add)if(!next.includes(label)){next.push(label);if(archiving.includes(label))toArchive=id;else otherAdded=id;}
+        if(next.some(label=>archiving.includes(label)))archivingLeft=true;
         if(next.length===current.length && next.every(label=>current.includes(label)))continue;
         await request(endpoint+'/chats/'+encodeURIComponent(id),'PUT',{labels:next.map(label=>({id:label}))});
         written.push(id);
@@ -209,6 +231,7 @@ export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,cha
         }
         if(!confirmed)throw Object.assign(new Error('WhatsApp has not confirmed the label change yet. Check the board again in a moment.'),{status:409});
       }
+      if(!toArchive){toUnarchive=otherAdded || (archivingLeft?null:archivingRemoved);sureUnarchive=!archivingLeft && !!archivingRemoved;}
       return written.length?'changed':'unchanged';
     });
     pending.set(chat,update);
@@ -216,7 +239,8 @@ export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,cha
       const status=await update;
       if(status==='changed')try{changed?.(chat,add,remove);}catch{ /* the board reads it again anyway */ }
       const archived=status==='changed' && toArchive?{archived:await archive(toArchive)}:{};
-      res.json({chatId:target,status,...archived});
+      const back=status==='changed' && toUnarchive?await unarchive(toUnarchive,ids,sureUnarchive):null;
+      res.json({chatId:target,status,...archived,...(back===null?{}:{unarchived:back})});
     }
     catch(error){failure(res,error);}
     finally{if(pending.get(chat)===update)pending.delete(chat);}

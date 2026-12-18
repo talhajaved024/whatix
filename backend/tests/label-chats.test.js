@@ -127,10 +127,18 @@ test('a campaign\'s chats come 20 at a time, newest first, without asking WhatsA
   const paged=await call(boss,'GET','/archived-chats?limit=2&offset=2');
   assert.deepEqual([paged.body.members,paged.body.next],[['923001000030'],null]);
   assert.equal((await call(boss,'GET','/archived-chats?limit=2')).body.next,2);
+  // Every archived customer at once (the browser leaves them out of the normal list), and
+  // the chat list's own pages no longer carry them.
+  assert.deepEqual((await call(boss,'GET','/archived-chats?all=1')).body,{members:['923009990001','923001000003','923001000030'],total:3});
+  const normal=[];
+  for(let offset=0;offset!==null;){const page=(await call(boss,'GET','/chat-list?limit=50&offset='+offset)).body;normal.push(...page.chats.map(c=>c.id));offset=page.next;}
+  assert.equal(normal.length,40);
+  for(const id of ['7001@lid','923001000003@c.us','923001000030@c.us','120363000000000009@g.us'])assert.equal(normal.includes(id),false,id);
   assert.equal(asked.length,asks,'the archived list asks WhatsApp nothing');
   for(const query of ['?limit=0','?limit=51','?offset=-1','?limit=x'])assert.equal((await call(boss,'GET','/archived-chats'+query)).status,400,query);
   // A regular user: only their own customers' archived chats. Signed out: refused.
   const own=await call(ali,'GET','/archived-chats');
   assert.deepEqual([own.status,own.body.members,own.body.total],[200,['923001000030'],1]);
+  assert.deepEqual((await call(ali,'GET','/archived-chats?all=1')).body.members,['923001000030']);
   assert.equal((await call('','GET','/archived-chats')).status,401);
 });

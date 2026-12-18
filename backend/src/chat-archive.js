@@ -14,7 +14,11 @@
 // 3. The answer is true only when WhatsApp shows the chat archived, or when it could not be
 //    read back and WAHA accepted the call. Every outcome that is not a confirmed archive is
 //    logged with what was tried, so a failure on the server can be told apart.
-// marked(id, true): told for each chat confirmed or accepted (the chat list's own copy).
+// marked(id, flag): told for each chat confirmed or accepted (the chat list's own copy).
+//
+// The same in reverse (archive(chatId, false)): the label that archived the chat was taken off,
+// or the customer was given another label, so the chat comes back out of Archived. Only chats
+// WhatsApp shows archived are sent the call; one that is not archived counts as done.
 const direct=/^\d{1,20}@(?:c\.us|lid)$/;
 const idOf=chat=>typeof chat?.id==='string'?chat.id:chat?.id?._serialized || '';
 
@@ -46,8 +50,9 @@ export function chatArchiver({base,session,headers,idsFor,marked,waits=[400,1200
       return /^\d{1,20}$/.test(lid)?lid+'@lid':null;
     }catch{return null;}
   }
-  return async function archive(chatId){
+  return async function archive(chatId,want=true){
     if(typeof chatId!=='string' || !direct.test(chatId))return false;
+    const is=id=>seen?.get(id)===want;
     const ids=[chatId];
     if(chatId.endsWith('@c.us')){
       const phone=chatId.split('@')[0];
@@ -55,14 +60,19 @@ export function chatArchiver({base,session,headers,idsFor,marked,waits=[400,1200
     }
     const candidates=ids.slice(0,5);
     const before=await read(candidates);
+    // Out of Archived: only a chat WhatsApp shows archived is touched. Not readable, no chat, or
+    // none archived: nothing to do (null), so an ordinary label change says and costs nothing.
+    if(!want && !(before && [...before.values()].some(Boolean)))return null;
     const targets=before?.size?[...before.keys()]:[chatId];
     let accepted=false,seen=before,statuses=[];
+    // Out of Archived: every chat of the customer must be out. Into it: one is enough.
+    const reached=()=>!!seen && (want?targets.some(is):targets.every(id=>!seen.has(id) || is(id)) && targets.some(id=>seen.has(id)));
     for(let round=0;round<2;round++){
-      const open=targets.filter(id=>seen?.get(id)!==true);
+      const open=targets.filter(id=>!is(id));
       if(!open.length)break;
       for(const id of open){
         try{
-          const {status}=await call('/chats/'+encodeURIComponent(id)+'/archive','POST');
+          const {status}=await call('/chats/'+encodeURIComponent(id)+'/'+(want?'archive':'unarchive'),'POST');
           statuses.push(status);
           if(status>=200 && status<300)accepted=true;
         }catch{statuses.push(0);}
@@ -71,16 +81,16 @@ export function chatArchiver({base,session,headers,idsFor,marked,waits=[400,1200
       for(const wait of waits){
         await new Promise(resolve=>setTimeout(resolve,wait));
         seen=await read(targets);
-        if(!seen || !seen.size || targets.some(id=>seen.get(id)===true))break;
+        if(!seen || !seen.size || reached())break;
       }
       // Not readable: nothing more can be learnt by asking again.
-      if(!seen || !seen.size || targets.some(id=>seen.get(id)===true))break;
+      if(!seen || !seen.size || reached())break;
     }
-    const confirmed=!!seen && targets.some(id=>seen.get(id)===true);
+    const confirmed=reached();
     const unknown=!seen || !targets.some(id=>seen.has(id));
     const done=confirmed || (accepted && unknown);
-    if(done)for(const id of targets)if(confirmed?seen.get(id)===true:true)try{marked?.(id,true);}catch{ /* the list reads it again anyway */ }
-    if(!confirmed)log('Archiving a labelled chat: '+(done?'accepted, not confirmed':'NOT archived')+
+    if(done)for(const id of targets)if(confirmed?is(id):true)try{marked?.(id,want);}catch{ /* the list reads it again anyway */ }
+    if(!confirmed)log((want?'Archiving':'Unarchiving')+' a labelled chat: '+(done?'accepted, not confirmed':'NOT '+(want?'archived':'unarchived'))+
       ' (chat IDs tried '+targets.length+' of '+candidates.length+' known, chat found '+(before?before.size>0:'unreadable')+
       ', WAHA HTTP '+(statuses.join(',')||'none')+', read back '+(seen?JSON.stringify([...seen.values()]):'unreadable')+')');
     return done;
