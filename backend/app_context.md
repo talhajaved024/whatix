@@ -1535,3 +1535,23 @@ Unchanged: only a copy marked forwarded (not `isForwarded:false`), sent by this 
 **Deleting it** is the existing `DELETE /api/messages/:id` with `scope:'everyone'`, which revokes the forwarded copy on WhatsApp like any sent message.
 
 **Tests:** `tests/forward-pins.test.js` adds: a copy whose ID is under a linked ID, a gateway that refuses the filters (the copy has only `_data.t`), and a copy that appears after the answer and becomes the forwarder's. 191 tests pass. **Still not run against the real WAHA.** If Delete is still missing after this is deployed, `GET /api/<session>/chats/<chat>/messages?limit=5&filter.fromMe=true` on the server right after a forward will show what the gateway returns for the copy.
+
+## The "Needy" label archives the chat on WhatsApp (18 December 2026)
+
+**The request.** Applying the "Needy" label to a chat also moves that chat to WhatsApp's Archived chats.
+
+**How (`src/business-labels.js`).** `archivesChat(label)` matches the label's name against `ARCHIVING_LABELS` (`['needy']`, trimmed, any letter case), on every number; a number with no label of that name is unaffected. Both routes that put a label on a customer do it, so the chat header's and the chat row's label pickers, the CRM board and a label import are all covered:
+- `POST /api/business-labels/chat-labels`: after WhatsApp confirms the change, when a Needy label was newly put on a chat, that chat (the one the label went on, which may be the linked-ID chat) is archived.
+- `POST /api/business-labels/:id/contacts`: when the status is `added`.
+
+The call is `POST /api/<session>/chats/<chatId>/archive` on WAHA (10 s limit). The answer gains `archived: true|false` only when archiving was tried. The label is already on by then, so a failed archive never fails the label change; it is logged and reported as `archived:false`.
+
+**What it does not do.**
+- A chat that already carried Needy is not archived again; removing Needy does not unarchive.
+- A label applied on the phone itself is not seen by the server, so nothing is archived (the phone user can archive there).
+- WhatsApp itself brings an archived chat back when a new message arrives, unless "Keep chats archived" is on in the phone's settings.
+- Whatix's own chat list has no Archived section: the chat stays in the list here.
+
+**Security and cost.** No new route and no new input: the chat ID is the one the label change already validated and that the caller was already allowed to label (the number gate and, for regular users, their own customers and the 60-a-minute label limit). One extra gateway call, only for this label.
+
+**Tests:** `tests/chat-labels.test.js`, "the Needy label archives the chat on WhatsApp": other labels archive nothing; Needy archives once; already-Needy and removal do not; a move on the linked-ID chat archives that chat; the single-label route; a refused archive still labels (`archived:false`); an unconfirmed label change archives nothing. 192 tests pass. **Not run against the real WAHA**; the archive path is WAHA's documented one and was not observed on the WEBJS engine here.
