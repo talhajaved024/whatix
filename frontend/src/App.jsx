@@ -716,7 +716,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const merged=useMemo(()=>{
     const apply=item=>applyHistoryChange(item,historyChanges,chatTimes,contacts);
     const local=history.map(apply).filter(Boolean);
-    return mergeHistory(local,remote.messages).filter(item=>apply(item));
+    return mergeHistory(local,remote.messages,contacts).filter(item=>apply(item));
   },[history,remote.messages,historyChanges,chatTimes,contacts]);
   const deletion=useMessageDeletion(merged,view,!!panel);
   // Calendar reminders that have come due, for the bell.
@@ -1230,6 +1230,9 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
     setSending(true);
     setMenu(false);
     setError("");
+    // Set once the message is on its way: a manager's message to a customer nobody holds
+    // makes that customer theirs on the server, so the assignments are read again after it.
+    let dispatched = false;
     try {
       if (labelId) {
         const list = await businessLabels();
@@ -1276,6 +1279,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
         return {filename:attachment.name.trim() || attachment.kind+"."+ext,mimetype:attachment.mime,url};
       };
       const everyone = [...new Set(numbers)];
+      dispatched = true;
       // From QUEUED_FROM people the server sends it, 10-15 at a time. Every photo, video
       // and file of the message is one job (backend broadcasts.js `parts`): each person
       // gets the whole album together. Before 16 December 2026 each attachment was its own
@@ -1358,7 +1362,10 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       }
       drafts.current.delete(key); setView(key); setMessage(""); if (reply) setReplyTo(null);
     } catch (err) { setError(err.message); }
-    finally { currentBatch.current = null; lock.current = false; setSending(false); }
+    finally {
+      currentBatch.current = null; lock.current = false; setSending(false);
+      if (dispatched && hasAdminAccess && assignees.ready && numbers.some(number => /^\d+$/.test(number) && !assignees.assigneesOf(number).length)) assignees.nudge();
+    }
   }
 
   function messageBody(item) {
@@ -1561,7 +1568,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
           {activeKey && <div className="chat-tools">
             <DateRangeChip about="messages"/>
             {/^[1-9]\d{6,14}$/.test(activeKey) && !groupId && !isBroadcast ? <ChatCrm session={inboxSession} phone={activeKey} admin={hasAdminAccess} alias={aliases?.get?.(activeKey)}
-              labels={headLabels} labelsDisabled={sending}/>
+              labels={headLabels} labelsDisabled={sending} holders={assignees.ready ? activeKey+":"+assignees.assigneesOf(activeKey).map(a => a?.username ?? a?.id ?? String(a)).join(",") : ""}/>
               : headLabels && <ChatLabelPicker customer={/^\d+$/.test(activeKey) ? "+"+activeKey : "this chat"} labels={headLabels} disabled={sending}/>}
           </div>}
         </header>
@@ -1685,7 +1692,10 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
       chats={chatRows.filter(([id]) => !id.includes(",") && (/^\d+(?:@lid)?$/.test(id) || isGroupChat(id))).map(([id]) => ({id,
         search:[id,remote.directory.get(id),remote.directory.get(photoIds.get(id)),aliases?.get(id)].filter(Boolean).join(" ").toLowerCase()}))}
       groups={!restricted} renderName={id => isGroupChat(id) ? label(id) : directLabel(id)} onClose={() => setForwarding(null)}
-      onDone={(sentTo,withMessage) => { setForwarding(null); setNotice("Forwarded to " + sentTo.length + (sentTo.length === 1 ? " chat" : " chats") + (withMessage ? ", with your message." : ".")); remote.refresh?.(); }}/>}
+      onDone={(sentTo,withMessage) => { setForwarding(null); setNotice("Forwarded to " + sentTo.length + (sentTo.length === 1 ? " chat" : " chats") + (withMessage ? ", with your message." : ".")); remote.refresh?.();
+        // WhatsApp may show the forwarded copy a moment after it accepts the forward; the server
+        // makes it the sender's when it appears, so Delete is asked about again shortly.
+        for (const wait of [3000,15000,35000]) setTimeout(() => deletion.refresh(),wait); }}/>}
     {deleteTarget&&<DeleteMessageDialog {...deleteTarget} states={deletion.states} remove={deletion.remove} onClose={()=>setDeleteTarget(null)}/>}
     {renaming && aliases && <RenameContact key={renaming} phone={renaming} current={aliases.get(renaming) || ""} onClose={() => setRenaming("")}/>}
   </LabelHighlights></AliasContext.Provider>;

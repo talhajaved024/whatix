@@ -81,12 +81,14 @@ export function campaignStore(db){
     // the realm's prime manager (prime-managers.js), as if taken themselves. Checked
     // and assigned in one transaction, so an assignment made meanwhile is never
     // undone. Resolves to the assignment, or null when someone already holds them.
-    claimIfFree:(name,phone,phoneNumber,userId)=>db.transaction(async s=>{
+    // actor: who assigned it (null: automatic, the prime manager; the sender's own ID when
+    // a manager took the customer by messaging them first).
+    claimIfFree:(name,phone,phoneNumber,userId,actor=null)=>db.transaction(async s=>{
       if(!validPhone(phoneNumber))return null;
       if(await s.get(`SELECT 1 FROM campaign_contacts c JOIN campaign_grants g ON g.ID=c.grant_id
         WHERE g.session=? AND g.campaign_phone=? AND c.phone_number=? LIMIT 1`,[name,phone,phoneNumber]))return null;
       const {id,username}=await adminGrant(s,name,phone,userId);
-      return moveTo(s,name,phone,phoneNumber,id,username,null);
+      return moveTo(s,name,phone,phoneNumber,id,username,actor);
     }),
     // The account is no longer an admin: what they took themselves is released
     // (the clients' progress is kept for their next assignment, crm_progress), so

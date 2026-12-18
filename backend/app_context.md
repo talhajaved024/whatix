@@ -1,6 +1,6 @@
 # WAHA backend application context
 
-Updated 10 December 2026.
+Updated 18 December 2026.
 
 This Node.js service connects a browser frontend to WhatsApp through WAHA (WhatsApp HTTP API). WAHA can hold several sessions, each paired to one of the business's WhatsApp numbers. The **main number** is the session named by `WAHA_SESSION`; every other connected session is a further inbox the frontend can switch to. The backend authenticates a configured super user, delegated admins and regular chat users, forwards selected requests with a server-held WAHA API key, and converts live WAHA events into a browser-readable stream. WAHA owns the WhatsApp sessions, messages, labels and files. The backend stores accounts, number assignments, requirements and large outbound broadcasts in SQLite, and runs a single background broadcast worker per process.
 
@@ -77,7 +77,9 @@ For a VPS cutover, stop the old Whatix backend before taking the final copy of `
 | 26 | Several photos and videos per quick reply (`quickMediaFilesSchema`): `quick_reply_media` is rebuilt with `file_id` and `position`, key `(namespace, reply_id, file_id)`. Each existing file keeps `file_id = reply_id` at position 0. See [Several photos and videos per quick reply](#several-photos-and-videos-per-quick-reply-9-december-2026). |
 | 27 | A prime manager per number (`primePerNumberSchema`): `prime_managers` rebuilt with key `(realm, session)` and an index on `session`. A realm-wide choice made before becomes the choice of every number the chosen manager had (`admin_numbers`). See [Per-number prime managers…](#per-number-prime-managers-assigning-to-managers-groups-in-forward-phone-pins-own-realm-dashboard-10-december-2026). |
 
-`SCHEMA_VERSION` in `src/sqlite.js` is currently **27**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
+| 28 | Sending API records (`external_api_requests`). See [Sending API for another application](#sending-api-for-another-application-16-december-2026-schema-v28). |
+
+`SCHEMA_VERSION` in `src/sqlite.js` is currently **28**. `tests/test-database.js` builds its in-memory database from the same list of schema steps: add every new step there too.
 
 **Other per-user and per-number state in `app_records`** (key-value rows, `namespace` + `record_key`; no schema change):
 
@@ -1502,3 +1504,34 @@ That copy is recorded as the forwarder's, put in the chat list and message store
 **Not fixed retroactively.** Forwards made before this change stay undeletable, because nothing recorded who made them.
 
 **Tests:** `tests/forward-pins.test.js` covers a WEBJS-style answer. The copy becomes the forwarder's only. Passed over are an older forwarded message, a message typed on the phone, and a copy someone else already owns. A forward whose copy never appears still succeeds with no ID. 191 tests pass.
+
+## A manager's first message takes an unassigned customer (18 December 2026)
+
+**The request.** When a Manager (an Outsider's realm) or an Admin (the main realm) messages a customer nobody holds, for example from New chat, that customer becomes theirs. Before, the customer stayed unassigned until they replied, and then went to the number's prime manager, whoever had written to them.
+
+**Rule (`senderClaim` in the inbox router, `src/server.js`).** After WhatsApp accepts a message, the sender takes the customer when all of these hold:
+- the sender is an admin who is **not the head of the realm**: the Super Admin's admins at home, an Outsider's Managers. The Super Admin's and an Outsider's own messages leave the customer unassigned (the owner's choice, 18 December 2026); the prime manager still gets them if they reply;
+- the sender is not barred and may open the number (`opens`);
+- the chat is one customer (`@c.us`, `@s.whatsapp.net`, or `@lid` resolved to a phone), never a group;
+- nobody on that number holds the customer. `campaigns.claimIfFree(session, phone, customer, userId, actor)` checks and assigns in one transaction, so a customer somebody holds is never taken. `actor` (new, optional) is recorded as `assigned_by`: the sender's own ID here, still NULL for the prime manager's automatic pick-up.
+
+**Where it runs.** Every way a person sends: the send proxy (`sendText`, `sendImage`, `sendVideo`, `sendVoice`, `sendFile`; not `sendSeen`), `POST /api/forwardMessage`, and each person reached by a bulk message (the broadcast worker, for the job's owner). Not the sending API for other applications, which has no person behind it.
+
+**What it does not change.** A regular user can only message their own customers, so nothing applies to them. A customer's own first message still goes to the prime manager when nobody holds them. The assignment is the sender's own grant (`adminGrant`), like "take it myself", so CRM progress filed for that customer comes back with it. No bell notice is written for one's own pick-up.
+
+**Cost and safety.** It runs after the send and is never awaited by it, so a failure changes nothing for the message. A chat already decided is skipped from memory until an assignment or account changes (`senderChecked`, at most 5,000 chats per number). The account comes from the cached account list. It can never cross realms: the sender has already passed the number gate, and `opens` is checked again.
+
+**Tests:** `tests/prime-manager.test.js`, end to end with a mock WAHA: a manager's message takes a free customer; the Super Admin's does not; a customer another manager holds stays theirs; a manager without the number is refused the send (403); the manager who writes after the head takes the customer; a second manager's message changes nothing; no bell notice. 191 tests pass. Not checked in a browser or against the real WAHA.
+
+## Forwarded messages still had no Delete on the real gateway (18 December 2026)
+
+**The report.** After the 16 December fix was live, a message forwarded from Whatix into a contact's chat still had no Delete, while a plain message did. The fix had only ever run against the mock. The real WAHA was not reachable from the development machine, so the cause was not observed; `forwardedCopy` in `src/server.js` was hardened against the three ways it can miss:
+- **The copy's ID names the chat in its other form.** The lookup required `true_<chatId>_…`. WhatsApp keeps many customers' chats under a linked ID, so a forward addressed to `<phone>@c.us` gets a copy whose ID is `true_<lid>@lid_…` (and the reverse). The messages read are that chat's own, so any one-to-one ID (`true_<digits>@c.us|lid|s.whatsapp.net_…`) is now accepted. This is the likeliest cause.
+- **The filters.** If WAHA refuses `filter.fromMe` / `filter.timestamp.gte`, or (after the first try) answers them with nothing, the chat's newest 20 messages are read without filters and checked here. A message's time is `timestamp`, else `_data.t`.
+- **The copy shows late.** In the request it is looked for 3 times over about 1.4 s (`forwardWaits`), so a forward is not held up. If it is not there, the forward answers `id:null` as before and the lookup goes on behind the answer for about 30 s (`forwardLate`: after 2, 5, 10, 18 and 30 s). A copy found then is recorded as the forwarder's (`sent.record`) and put in the chat list and message store. The window now starts 20 s before the forward (was 5).
+
+Unchanged: only a copy marked forwarded (not `isForwarded:false`), sent by this number, in the window and not yet anyone's is taken; forwards to one chat run one at a time in the request. The late lookup runs outside that turn; two people forwarding to the same chat within seconds, both late, could get each other's copy (each still gets one).
+
+**Deleting it** is the existing `DELETE /api/messages/:id` with `scope:'everyone'`, which revokes the forwarded copy on WhatsApp like any sent message.
+
+**Tests:** `tests/forward-pins.test.js` adds: a copy whose ID is under a linked ID, a gateway that refuses the filters (the copy has only `_data.t`), and a copy that appears after the answer and becomes the forwarder's. 191 tests pass. **Still not run against the real WAHA.** If Delete is still missing after this is deployed, `GET /api/<session>/chats/<chat>/messages?limit=5&filter.fromMe=true` on the server right after a forward will show what the gateway returns for the copy.

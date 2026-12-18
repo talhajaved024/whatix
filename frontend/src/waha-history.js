@@ -4,7 +4,7 @@ import { authorizedFetch } from "./auth.js";
 import { receivedMedia } from "./media.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SESSION } from "./sender.js";
-import { isGroupChat, quotedMessageId, quotedText } from "./conversations.js";
+import { isGroupChat, conversationKey, quotedMessageId, quotedText } from "./conversations.js";
 import { receipt } from "./receipts.js";
 import { whenIdle } from "./lazy.js";
 import { rangeQuery } from "./date-range.js";
@@ -117,9 +117,17 @@ export function historicalMessage(chatId, msg, fallback = null, mediaUrl) {
 // A non-numeric time must never reach the comparator: NaN leaves items unsorted.
 export const byTime = (a, b) => (Number.isFinite(a.timestamp) ? a.timestamp : 0) - (Number.isFinite(b.timestamp) ? b.timestamp : 0);
 
-export function mergeHistory(local, remote) {
+// A message this browser sent is already in `local`, so WhatsApp's row for the same
+// message is left out. Not for a message sent to several people or to a campaign: that
+// one shows in the broadcast's or campaign's own thread only, so each person's copy must
+// still come from WhatsApp, or their own chat would not show what they were sent.
+export function mergeHistory(local, remote, contacts = new Map()) {
   const ids = new Set(local.map(item=>item.id));
-  for (const item of local) for (const r of item.results || []) if (r.id && !(item.formerLabel && item.recipients?.length>1)) ids.add("remote:"+r.id);
+  const shared = item => !!item.labelId || (item.recipients?.length > 1 && conversationKey(item.recipients,contacts).includes(","));
+  for (const item of local) {
+    if (shared(item)) continue;
+    for (const r of item.results || []) if (r.id) ids.add("remote:"+r.id);
+  }
   const enriched = local.map(item => {
     const quote = !item.quotedId && item.sender && remote.get(item.id)?.quotedId;
     const quoteText = item.quoteText || remote.get(item.id)?.quoteText;

@@ -95,6 +95,11 @@ test('new customer chats go to the prime manager; only the owner sees and moves 
     if(url.pathname==='/api/sessions/'+SESSION)return res.end(JSON.stringify({name:SESSION,status:'WORKING',me:{id:OWN+'@c.us'}}));
     if(url.pathname==='/api/sessions')return res.end(JSON.stringify([{name:SESSION,status:'WORKING',me:{id:OWN+'@c.us'}}]));
     if(url.pathname.endsWith('/chats/overview') || url.pathname.endsWith('/labels'))return res.end('[]');
+    // A send is accepted, with a receipt for the chat it went to.
+    if(req.method==='POST' && url.pathname==='/api/sendText'){
+      let raw='';req.on('data',chunk=>raw+=chunk);
+      return req.on('end',()=>{const chatId=JSON.parse(raw).chatId;res.end(JSON.stringify({id:'true_'+chatId+'_'+randomUUID().replaceAll('-',''),fromMe:true,timestamp:Math.floor(Date.now()/1000)}));});
+    }
     res.writeHead(404);res.end('{}');
   });
   const waha=new WebSocketServer({server:http});
@@ -183,4 +188,25 @@ test('new customer chats go to the prime manager; only the owner sees and moves 
   // The manager given the customer is told in the bell.
   const bell=(await call(secondIn,'GET','/assignment-notices')).body.notices;
   assert.ok(bell.some(n=>n.phoneNumber==='923007770001' && n.assignedBy?.username==='firstmgr'),JSON.stringify(bell));
+
+  // A manager who messages a customer nobody holds takes them (18 December 2026). The head
+  // of the realm does not, a customer somebody holds stays theirs, and a manager without
+  // the number cannot send at all.
+  const text=(Cookie,phone)=>call(Cookie,'POST','/sendText',{session:SESSION,chatId:phone+'@c.us',text:'hello'});
+  assert.equal((await text(manager,923007770010)).status,200);
+  assert.equal((await until(v=>v[923007770010]))[923007770010],'firstmgr');
+  assert.equal((await text(boss,923007770011)).status,200);
+  assert.equal((await text(manager,923007770001)).status,200);         // secondmgr's customer
+  assert.equal((await text(await signIn('thirdmgr'),923007770012)).status,403);
+  await new Promise(r=>setTimeout(r,600));
+  let now=await holders();
+  assert.deepEqual([now[923007770011],now[923007770001],now[923007770012]],[undefined,'secondmgr',undefined]);
+  // The head's message left the customer free, so the manager who writes next takes them;
+  // a second message changes nothing, and nobody is told in the bell about their own pick-up.
+  assert.equal((await text(manager,923007770011)).status,200);
+  assert.equal((await until(v=>v[923007770011]))[923007770011],'firstmgr');
+  assert.equal((await text(secondIn,923007770011)).status,200);
+  await new Promise(r=>setTimeout(r,600));
+  assert.equal((await holders())[923007770011],'firstmgr');
+  assert.equal((await call(manager,'GET','/assignment-notices')).body.notices.some(n=>n.phoneNumber==='923007770011'),false);
 });

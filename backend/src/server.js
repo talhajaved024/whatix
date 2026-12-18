@@ -2032,20 +2032,33 @@ async function createInboxRouter(SESSION){
   // since the forward began, marked forwarded and not yet anyone's. Forwards to one chat
   // run one at a time (forwardTurn) so two copies are never mistaken for each other.
   // Without this, a forwarded message could not be deleted (it was nobody's).
-  async function forwardedCopy(chatId,since){
-    const path='/api/'+encodeURIComponent(SESSION)+'/chats/'+encodeURIComponent(chatId)+
-      '/messages?limit=10&downloadMedia=false&filter.fromMe=true&filter.timestamp.gte='+since;
-    for(let attempt=0;attempt<4;attempt++){
-      if(attempt)await new Promise(resolve=>setTimeout(resolve,700));
+  // Hardened 18 December 2026, after the real gateway still left forwards without Delete:
+  // - The copy's ID may name the chat in its other form (a customer forwarded to by phone
+  //   whose chat WhatsApp keeps under a linked ID, or the reverse). The list read is this
+  //   chat's own, so any one-to-one ID in it is accepted, not only "true_<chatId>_".
+  // - A gateway that refuses the filters, or answers them with nothing, is read without them.
+  // - A copy that shows late is still looked for behind the answer (forwardLate), so the
+  //   forward is not held up and the copy becomes the sender's when it appears.
+  const forwardWaits=[0,500,900],forwardLate=[2000,3000,5000,8000,12000];
+  async function forwardedCopy(chatId,since,waits=forwardWaits){
+    const path='/api/'+encodeURIComponent(SESSION)+'/chats/'+encodeURIComponent(chatId)+'/messages?downloadMedia=false&limit=';
+    const read=async query=>{
+      const upstream=await fetch(WAHA+path+query,{headers:wahaHeaders(),redirect:'error',signal:AbortSignal.timeout(8000)});
+      if(!upstream.ok){await upstream.body?.cancel();return null;}
+      const list=await upstream.json().catch(()=>null);
+      return Array.isArray(list)?list:null;
+    };
+    const at=m=>Number(m?.timestamp)||Number(m?._data?.t)||0;
+    for(const [attempt,wait] of waits.entries()){
+      if(wait)await new Promise(resolve=>setTimeout(resolve,wait));
       try{
-        const upstream=await fetch(WAHA+path,{headers:wahaHeaders(),redirect:'error',signal:AbortSignal.timeout(8000)});
-        if(!upstream.ok){await upstream.body?.cancel();continue;}
-        const list=await upstream.json();
-        if(!Array.isArray(list))continue;
+        let list=await read('10&filter.fromMe=true&filter.timestamp.gte='+since);
+        if(!list || (!list.length && (attempt || waits!==forwardWaits)))list=await read('20') ?? list;
+        if(!list)continue;
         const copies=list.map(m=>({m,id:typeof m?.id==='string'?m.id:m?.id?._serialized}))
-          .filter(({m,id})=>validMessageId(id) && m.fromMe!==false && Number(m.timestamp)>=since &&
-            m.isForwarded!==false && m._data?.isForwarded!==false && id.startsWith('true_'+chatId+'_'))
-          .sort((a,b)=>Number(b.m.timestamp)-Number(a.m.timestamp));
+          .filter(({m,id})=>validMessageId(id) && m.fromMe!==false && at(m)>=since &&
+            m.isForwarded!==false && m._data?.isForwarded!==false && /^true_\d+@(?:c\.us|lid|s\.whatsapp\.net)_/.test(id))
+          .sort((a,b)=>at(b.m)-at(a.m));
         for(const copy of copies)if(!await sent.known(copy.id))return {...copy.m,id:copy.id};
       }catch{}
     }
@@ -2070,7 +2083,7 @@ async function createInboxRouter(SESSION){
     const target=chatId.replace(/@s\.whatsapp\.net$/,'@c.us');
     await forwardTurn(target,async()=>{
       // WhatsApp times are whole seconds and may run a little behind this server's clock.
-      const since=Math.floor(Date.now()/1000)-5;
+      const since=Math.floor(Date.now()/1000)-20;
       try{
         const upstream=await fetch(WAHA+'/api/forwardMessage',{method:'POST',headers:{...wahaHeaders(),'Content-Type':'application/json'},
           body:JSON.stringify({session:SESSION,chatId:target,messageId}),redirect:'error',signal:AbortSignal.timeout(60000)});
@@ -2086,6 +2099,15 @@ async function createInboxRouter(SESSION){
         if(!validMessageId(id) && /^\d+@(c\.us|lid)$/.test(target)){
           const copy=await forwardedCopy(target,since);
           if(copy){receipt=copy;id=copy.id;}
+          // Not there yet: looked for behind the answer, and made the sender's when it shows.
+          else{
+            const userId=req.userId;
+            forwardedCopy(target,since,forwardLate).then(async late=>{
+              if(!late)return;
+              await sent.record(late.id,target,userId);
+              chats.sent(target,late);store.saw(target,late);
+            }).catch(()=>{});
+          }
         }
         try{
           // The copy is the sender's own message: they may delete it like any other they sent.
@@ -2094,6 +2116,7 @@ async function createInboxRouter(SESSION){
           // Some WhatsApp engines confirm a forward without returning the new message: the chat list checks for it.
           else chats.recheck();
         }catch{console.warn('A forwarded message could not be recorded');}
+        senderClaim(req.userId,target);
         res.json({id:validMessageId(id)?id:null,chatId:target});
       }catch{res.status(502).json({error:'Could not reach WhatsApp'});}
     });
@@ -2133,7 +2156,9 @@ async function createInboxRouter(SESSION){
     send:async(job,number,body,kind)=>{
       const owner=await accounts.get(job.owner);
       if(!owner || barred(owner) || !opens(owner,SESSION) || (!owner.isAdmin && !await access.allowed(await access.load(job.owner),number)))return {ok:false,error:'Recipient is no longer assigned'};
-      return broadcastSender(WAHA,SESSION,wahaHeaders,sent)(job,number,body,kind);
+      const result=await broadcastSender(WAHA,SESSION,wahaHeaders,sent)(job,number,body,kind);
+      if(result?.ok)senderClaim(owner.id,number);
+      return result;
     },
     canSend:async id=>{const account=await accounts.get(id);return !barred(account) && !!account;},
     dailyLimit:BULK_DAILY_LIMIT
@@ -2240,6 +2265,33 @@ async function createInboxRouter(SESSION){
       if(!line)return primeChecked.delete(chatId);
       await campaignStoreDb.claimIfFree(SESSION,String(line),Number(phone),prime.id);
     }catch{primeChecked.delete(chatId);}
+  }
+  // A manager who messages a customer nobody on this number holds takes that customer
+  // (18 December 2026): the Super Admin's admins at home, an Outsider's Managers in theirs.
+  // Never the head of the realm (the Super Admin, an Outsider), whose messages leave the
+  // customer unassigned, and never a regular user, who can only message their own
+  // customers. Called after WhatsApp accepted a send (a direct send, a forward, a bulk
+  // message), never before, and never awaited by the send: a failure here changes nothing
+  // for the message. Checked and assigned in one transaction (claimIfFree), so a customer
+  // somebody holds is never taken. A chat already decided is not looked at again until an
+  // assignment or account changes.
+  const senderChecked=new Map();
+  async function senderClaim(userId,chatId){
+    const id=typeof chatId==='string' && /^\d+$/.test(chatId)?chatId+'@c.us':chatId;
+    if(typeof id!=='string' || !/^[1-9]\d{5,19}@(c\.us|s\.whatsapp\.net|lid)$/.test(id))return;
+    const mark=()=>campaignStoreDb.version()+'|'+accounts.version();
+    if(senderChecked.get(id)===mark())return;
+    try{
+      const account=(await accounts.list()).find(row=>row.id===userId);
+      if(!account || !account.isAdmin || account.username===USERNAME || account.realm===account.id || barred(account) || !opens(account,SESSION))return;
+      const phone=id.endsWith('@lid')?await lidPhoneOf(id):Number(id.split('@')[0]);
+      const line=phone && await access.identity({maxAgeMs:60000}).catch(()=>null);
+      if(!line)return;
+      await campaignStoreDb.claimIfFree(SESSION,String(line),Number(phone),account.id,account.id);
+      // Somebody holds the customer now, the sender or whoever had them already.
+      senderChecked.delete(id);senderChecked.set(id,mark());
+      if(senderChecked.size>5000)senderChecked.delete(senderChecked.keys().next().value);
+    }catch{ /* the message was sent; the customer stays as they were */ }
   }
   app.get('/api/chat-list',adminAccess,async(req,res)=>{
     res.set('Cache-Control','no-store');
@@ -2526,6 +2578,8 @@ async function createInboxRouter(SESSION){
           // The chat moves to the top of the shared chat list for every admin.
           if(typeof chatId==='string' && receipt && typeof receipt==='object'){chats.sent(chatId,receipt);store.saw(chatId,receipt);}
         }catch{console.warn('Sent message ownership could not be recorded');}
+        // A manager's message to a customer nobody holds makes that customer theirs.
+        senderClaim(req.userId,req.body.chatId);
         // Preserve the successful send response even if deletion metadata is unavailable.
         return res.end(bytes);
       }

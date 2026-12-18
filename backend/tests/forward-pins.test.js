@@ -45,7 +45,7 @@ test('pinned chats are kept per person, newest first, and capped',async t=>{
 // Real server, mock WAHA: forwarding and pinning for an admin and for regular users.
 test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
   const forwarded=[];
-  let failNext=0,wahaAnswer=null,copyInChat=null;
+  let failNext=0,wahaAnswer=null,copyInChat=null,noFilters=false;
   const chatCopies=new Map();   // chat id -> its messages, as WAHA lists them
   const row={name:'fwd-test',status:'WORKING',me:{id:'15550003333@c.us'}};
   const waha=createServer(async(req,res)=>{
@@ -69,9 +69,11 @@ test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
     const listed=/^\/api\/fwd-test\/chats\/([^/]+)\/messages$/.exec(path);
     if(req.method==='GET' && listed){
       const query=new URL(req.url,'http://x').searchParams;
-      assert.equal(query.get('filter.fromMe'),'true');
-      const since=Number(query.get('filter.timestamp.gte'));
-      return res.end(JSON.stringify((chatCopies.get(decodeURIComponent(listed[1]))??[]).filter(m=>m.timestamp>=since).sort((a,b)=>b.timestamp-a.timestamp)));
+      const filtered=query.get('filter.fromMe')==='true';
+      // A gateway that does not take the filters (noFilters) refuses them; the server then reads without.
+      if(filtered && noFilters){res.writeHead(500);return res.end('{}');}
+      const since=filtered?Number(query.get('filter.timestamp.gte')):0;
+      return res.end(JSON.stringify((chatCopies.get(decodeURIComponent(listed[1]))??[]).filter(m=>(m.timestamp??m._data?.t)>=since).sort((a,b)=>(b.timestamp??b._data?.t)-(a.timestamp??a._data?.t))));
     }
     // One group and one customer: the Forward dialog's groups come from this list.
     if(path.endsWith('/chats/overview'))return res.end(Number(new URL(req.url,'http://x').searchParams.get('offset')||0)>0?'[]':JSON.stringify([
@@ -193,6 +195,29 @@ test('forwarding and pinning follow the number gate',{timeout:60000},async t=>{
   assert.equal((await forward(admin,A2+'@c.us','false_'+A1+'@c.us_3EB0TEXT02')).body.id,'true_'+A2+'@c.us_WEBJS2');
   assert.equal(await state(admin,'true_'+A2+'@c.us_WEBJS2'),true);
   assert.equal(await state(alice,'true_'+A2+'@c.us_WEBJS1'),true);
+  // The customer was forwarded to by phone, but WhatsApp keeps the chat under a linked ID,
+  // so the copy's ID names that linked ID: still found, and deletable by the forwarder.
+  wahaAnswer={sent:true};
+  copyInChat=()=>({id:'true_88888@lid_WEBJS3',fromMe:true,timestamp:now+2,body:'copy',_data:{isForwarded:true}});
+  assert.equal((await forward(alice,A2+'@c.us','false_'+A1+'@c.us_3EB0TEXT04')).body.id,'true_88888@lid_WEBJS3');
+  assert.equal(await state(alice,'true_88888@lid_WEBJS3'),true);
+  // A gateway that refuses the filters is read without them; only the new copy is taken
+  // (the old one is too old, the typed one is not a forward).
+  noFilters=true;
+  wahaAnswer={sent:true};
+  copyInChat=chatId=>({id:'true_'+chatId+'_WEBJS4',fromMe:true,_data:{isForwarded:true,t:now+3}});
+  assert.equal((await forward(alice,A2+'@c.us','false_'+A1+'@c.us_3EB0TEXT05')).body.id,'true_'+A2+'@c.us_WEBJS4');
+  assert.equal(await state(alice,'true_'+A2+'@c.us_OLD'),false);
+  noFilters=false;
+  // A copy that shows only after the answer: the forward answers with no ID, and the copy
+  // still becomes the forwarder's a moment later.
+  wahaAnswer={sent:true};
+  const slow=await forward(alice,A1+'@c.us','false_'+A2+'@c.us_3EB0TEXT06');
+  assert.deepEqual(slow.body,{id:null,chatId:A1+'@c.us'});
+  chatCopies.set(A1+'@c.us',[{id:'true_'+A1+'@c.us_LATE1',fromMe:true,timestamp:now+4,_data:{isForwarded:true}}]);
+  let late=false;
+  for(let i=0;i<40 && !late;i++){await new Promise(r=>setTimeout(r,250));late=await state(alice,'true_'+A1+'@c.us_LATE1');}
+  assert.equal(late,true);
   // Not found (the engine was slow, or the copy never showed): still a success, with no ID.
   wahaAnswer={sent:true};
   assert.deepEqual((await forward(admin,B1+'@c.us','false_'+A1+'@c.us_3EB0TEXT03')).body,{id:null,chatId:B1+'@c.us'});

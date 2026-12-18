@@ -3,6 +3,7 @@ import ChatLabelPicker from './ChatLabelPicker.jsx';
 import Dropdown from './Dropdown.jsx';
 import Icon from './Icon.jsx';
 import {lazyComponent} from '../lazy.js';
+import {onAssignmentsChanged} from '../campaign-directory.js';
 import {CLIENTS_CHANGED,LIST_KINDS,STAGES,announceClients,announceReminders,crmApi,crmPath,fromDate,lastAnswer,localDate,pickOptions,stageOf,useCrmLists} from '../crm.js';
 // crm.css (the reminder window's look) comes with the reminder window's own code: in the
 // main stylesheet it would sit before styles.css and change other dialogs. The row's
@@ -26,12 +27,16 @@ const ReminderDialog=lazyComponent(()=>import('./ReminderDialog.jsx'));
 //   one user's client). When they differ, the picker says "Several" and no stage dot is lit.
 // - A customer nobody holds is not a CRM client yet: the controls stay disabled and say why.
 // The Board, the Dashboard and this row tell each other at once (CLIENTS_CHANGED).
+// - Assigning the customer while their chat is open enables the row at once (18 December
+//   2026): it reads again when an assignment is saved in this browser (onAssignmentsChanged)
+//   and when `holders` changes (who holds the customer, from the chat list's own data, which
+//   also follows an assignment the server made: a manager's first message, the prime manager).
 // - Labels: the customer's WhatsApp labels (ChatLabelPicker.jsx), the chat-list row menu's tick list.
 //   `labels` comes from App.jsx (null: none). Labels are not CRM rows, so they stay usable when
 //   nobody holds the customer; the server decides who may change them.
 const KINDS=['campaigns','projects'];
 const MIXED='__several';
-export default function ChatCrm({session,phone,admin,alias,labels=null,labelsDisabled=false}){
+export default function ChatCrm({session,phone,admin,alias,labels=null,labelsDisabled=false,holders=''}){
   const lists=useCrmLists();
   const path=crmPath('/clients',{session,phone});
   const [rows,setRows]=useState(()=>lastAnswer(path)?.clients??null);
@@ -39,6 +44,8 @@ export default function ChatCrm({session,phone,admin,alias,labels=null,labelsDis
   // The reminder window while open, and the reminder just saved (a short toast).
   const [reminder,setReminder]=useState(null);const[saved,setSaved]=useState(null);
   const seq=useRef(0),busy=useRef(0);
+  const held=useRef(holders),holdersNow=useRef(holders);
+  holdersNow.current=holders;
   const load=useCallback(async()=>{
     const mine=++seq.current;
     try{
@@ -49,13 +56,17 @@ export default function ChatCrm({session,phone,admin,alias,labels=null,labelsDis
   },[path]);
   useEffect(()=>{
     setRows(lastAnswer(path)?.clients??null);setError('');
+    held.current=holdersNow.current;   // this read is the fresh one for these holders
     load();
     const again=()=>{if(document.visibilityState==='visible')load();};
     const poll=setInterval(again,60000);
     window.addEventListener(CLIENTS_CHANGED,load);
+    const stop=onAssignmentsChanged(load);
     document.addEventListener('visibilitychange',again);
-    return ()=>{clearInterval(poll);window.removeEventListener(CLIENTS_CHANGED,load);document.removeEventListener('visibilitychange',again);};
+    return ()=>{clearInterval(poll);stop();window.removeEventListener(CLIENTS_CHANGED,load);document.removeEventListener('visibilitychange',again);};
   },[path,load]);
+  // Who holds the customer changed (assigned, moved or unassigned): the client rows did too.
+  useEffect(()=>{if(held.current!==holders){held.current=holders;load();}},[holders,load]);
   useEffect(()=>{if(!error)return;const timer=setTimeout(()=>setError(''),8000);return ()=>clearTimeout(timer);},[error]);
   useEffect(()=>{if(!saved)return;const timer=setTimeout(()=>setSaved(null),5000);return ()=>clearTimeout(timer);},[saved]);
   useEffect(()=>{setReminder(null);setSaved(null);},[phone]);
