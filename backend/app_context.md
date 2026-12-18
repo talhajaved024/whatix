@@ -1555,3 +1555,31 @@ The call is `POST /api/<session>/chats/<chatId>/archive` on WAHA (10 s limit). T
 **Security and cost.** No new route and no new input: the chat ID is the one the label change already validated and that the caller was already allowed to label (the number gate and, for regular users, their own customers and the 60-a-minute label limit). One extra gateway call, only for this label.
 
 **Tests:** `tests/chat-labels.test.js`, "the Needy label archives the chat on WhatsApp": other labels archive nothing; Needy archives once; already-Needy and removal do not; a move on the linked-ID chat archives that chat; the single-label route; a refused archive still labels (`archived:false`); an unconfirmed label change archives nothing. 192 tests pass. **Not run against the real WAHA**; the archive path is WAHA's documented one and was not observed on the WEBJS engine here.
+
+## "Needy" did not archive on the live number; the Archive filter (18 December 2026, later)
+
+**The report.** With the section above deployed, a chat given the Needy label stayed out of WhatsApp's Archived chats. The owner also asked for an "Archive" choice in the Chat tab's campaign filter that lists the archived contacts.
+
+**What was checked.** The route the pickers call and the WAHA call (`POST /api/<session>/chats/<id>/archive`, no body) are right: read in WAHA's source at the deployed version. Two things in that source explain a silent failure, and the first version had no defence against either:
+- WAHA (WEBJS) answers `true` as soon as the command is handed to WhatsApp Web. It never looks whether the chat became archived.
+- It does not look the chat up either. Given an ID WhatsApp does not keep the chat under (the label goes on `<phone>@c.us`, the chat is under a linked ID), the command acts on no real chat.
+
+The real gateway was not reachable from the development machine, so which of these happened was not observed.
+
+**Archiving now (`src/chat-archive.js`, used by `business-labels.js`).**
+1. The customer's real chat is found first: the ID the label went on, the IDs `idsFor` knows and WhatsApp's own phone-to-linked-ID answer (`/lids/pn/<phone>`) are asked for in one `chats/overview?ids=` read. That read only filters existing chats; it never creates one. The chats found are archived; none found (or unreadable): the given ID.
+2. The result is read back (`_chat.archived`) after 0.4, 1.2 and 2.5 s, and the call is made once more if WhatsApp still shows the chat unarchived.
+3. `archived:true` is answered only when WhatsApp shows the chat archived, or when it could not be read back and WAHA accepted the call. A chat already archived counts as archived and nothing is sent.
+4. Anything short of a confirmed archive is logged in one line: `Archiving a labelled chat: NOT archived (chat IDs tried …, chat found …, WAHA HTTP …, read back …)`. No phone numbers are in it.
+
+The label match is now the word at the start of the name (`archivesChat`: "Needy", "NEEDY 🙏", "Needy clients"; not "Not needy").
+
+**The Archive filter: `GET /api/archived-chats?offset=&limit=`** (1-50, default 20), in the inbox router. The customers whose chat WhatsApp keeps under Archived, newest activity first, in the shape of `/api/label-chats` (`{members, chats, recent, phones, total, count, next, activityPending}`).
+- **Source:** the shared chat list in memory. `slimChat` now keeps `_chat.archived`, which WAHA's overview carries for every chat (`chat-list.js`: `isArchived`, `archived(account)`, `setArchived`). WhatsApp is not asked per request.
+- **Freshness:** a chat archived through Whatix is marked at once. One archived or unarchived on the phone shows when WAHA sends `chat.archive` (the upstream socket now subscribes to it), otherwise at the list's next check (about a minute for recently active chats, the 3-hourly rebuild for old ones).
+- **What is listed:** direct chats only, one entry per customer (a linked-ID chat under its phone when known, from the chat list or the label board, `board.phoneOf`).
+- **Who sees what:** a regular user gets only their own customers (`req.campaign.numbers`); `/archived-chats` is on the regular-user gate's list in `campaign-access.js`. The number gate applies as to every inbox route.
+
+**Limits.** If WAHA's `_chat` is missing from the overview (its issue #1744 says this can happen), nothing is listed and archiving is reported as accepted, not confirmed. WhatsApp itself un-archives a chat on a new message unless "Keep chats archived" is on in the phone. WAHA issue #1128 reports archives made through WhatsApp Web not showing on the phone for some accounts; if the log line says the read-back was `true` and the phone still shows the chat, that is this, and no code here changes it.
+
+**Tests:** `tests/chat-labels.test.js` (the chat under a linked ID is the one archived; accepted but not done is retried; never done is `archived:false`; already archived sends nothing; which names archive) and `tests/label-chats.test.js` (the archived list: order, paging, linked ID under its phone, no group, WhatsApp not asked, bad input 400, a regular user's own only, 401 signed out). 194 tests pass. **Not run against the real WAHA.**

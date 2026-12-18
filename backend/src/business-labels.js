@@ -1,6 +1,7 @@
 import express from 'express';
 import {setTimeout as delay} from 'node:timers/promises';
 import {previewLabelWorkbook} from './label-import.js';
+import {chatArchiver} from './chat-archive.js';
 
 function contactId(value){
   if(typeof value!=='string')return null;
@@ -16,15 +17,18 @@ export const isBusinessLabel=label=>label?.id!=null && label.isActive!==false &&
 
 // A chat given one of these labels is also moved to WhatsApp's Archived chats (the owner,
 // 18 December 2026: "Needy"). Matched by the label's name, any letter case.
-const ARCHIVING_LABELS=['needy'];
-export const archivesChat=label=>ARCHIVING_LABELS.includes(String(label?.name??'').trim().toLowerCase());
+// The word itself, also with something after it ("Needy", "NEEDY 🙏", "Needy clients"); never
+// inside another word or after one ("Not needy").
+export const archivesChat=label=>/^needy(?![a-z0-9])/i.test(String(label?.name??'').trim());
 
 // idsFor(phone): every chat ID that customer's labels may be under (the phone's own and
 // linked IDs known to be the same customer), read from memory; the phone's own when not given.
 // changed(contactId, add, remove): a customer's labels were changed and WhatsApp confirmed it
 // (the CRM board shows it at once, label-board.js applied). confirmWaits: how long to wait
 // for that confirmation (ms between reads; tests shorten it).
-export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,changed,confirmWaits=[0,300,700,1500]}={}){
+// archived(id, flag): a chat WhatsApp now shows archived (the chat list's copy). archiveWaits: as
+// confirmWaits, for reading the archive back (chat-archive.js).
+export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,changed,archived,archiveWaits,confirmWaits=[0,300,700,1500]}={}){
   const router=express.Router();
   const endpoint=base+'/api/'+encodeURIComponent(session)+'/labels';
   const pending=new Map();
@@ -43,17 +47,11 @@ export function businessLabelRoutes(base,session,headers,adminAccess,{idsFor,cha
     if(method==='PUT'){await response.body?.cancel();return;}
     return response.json();
   }
-  // Archive on WhatsApp the chat that was just given an archiving label. The label is already
-  // on by now, so a failure here never fails the label change: the answer says archived:false.
-  async function archive(chatId){
-    try{
-      const response=await fetch(base+'/api/'+encodeURIComponent(session)+'/chats/'+encodeURIComponent(chatId)+'/archive',
-        {method:'POST',headers:headers(),redirect:'error',signal:AbortSignal.timeout(10000)});
-      await response.body?.cancel();
-      if(!response.ok)console.warn('WhatsApp did not archive a labelled chat (HTTP '+response.status+')');
-      return response.ok;
-    }catch{console.warn('WhatsApp did not archive a labelled chat');return false;}
-  }
+  // Archive on WhatsApp the chat that was just given an archiving label (chat-archive.js: the
+  // customer's real chat is found first and the result read back). The label is already on by
+  // now, so a failure here never fails the label change: the answer says archived:false.
+  const archiver=chatArchiver({base,session,headers,idsFor,marked:archived,...(archiveWaits?{waits:archiveWaits}:{})});
+  const archive=chatId=>archiver(chatId).catch(()=>false);
   function failure(res,error){
     res.status(error.status||502).json({error:error.status?error.message:'WAHA label service unavailable'});
   }

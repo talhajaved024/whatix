@@ -213,6 +213,8 @@ export function labelBoard({read,knownPhone=()=>null,lidPhone=async()=>null,onLe
   return {get,
     // The linked-ID chats this board resolved to that phone: a label can sit on one
     // of them, so taking a label off a customer must look there too (business-labels.js).
+    // The phone this board resolved a linked ID to, or null (memory only).
+    phoneOf(lid){return lids.get(String(lid)) || null;},
     idsOf(phone){const ids=[];for(const [lid,known] of lids)if(known===String(phone))ids.push(lid+'@lid');return ids.slice(0,3);},
     // Something changed on WhatsApp (a label written through Whatix, a status event):
     // the next request reads again, in the background.

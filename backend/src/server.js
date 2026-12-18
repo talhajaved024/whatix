@@ -2138,7 +2138,7 @@ async function createInboxRouter(SESSION){
   });
   // changed: a confirmed move shows on the CRM board at once, even while WhatsApp's label lists still lag.
   app.use('/api/business-labels',businessLabelRoutes(WAHA,SESSION,wahaHeaders,adminAccess,{idsFor:phone=>[...chats.idsFor(phone),...board.idsOf(phone)],
-    changed:(contact,add,remove)=>board.applied(contact,add,remove)}));
+    changed:(contact,add,remove)=>board.applied(contact,add,remove),archived:(id,flag)=>chats.setArchived(id,flag)}));
   app.put('/api/reaction',async(req,res)=>{
     const {messageId,reaction}=req.body || {};
     const chatId=typeof messageId==='string' && /^(?:true|false)_(\d+@(?:c\.us|lid|s\.whatsapp\.net))_/.exec(messageId)?.[1];
@@ -2478,6 +2478,42 @@ async function createInboxRouter(SESSION){
         ...(chats.has(account)?{}:{activityPending:true})});
     }catch{res.status(502).json({error:'The campaign’s chats could not be loaded.'});}
   });
+  // The Chat tab's "Archive" filter (18 December 2026): the customers whose chat WhatsApp keeps
+  // under Archived, newest activity first, paged and answered in the shape of /api/label-chats
+  // so the browser lists them the same way. Read from the shared chat list in memory, which
+  // carries WhatsApp's own flag for each chat (chat-list.js `archived`): WhatsApp is not asked.
+  // - A chat archived on the phone shows at the list's next check (within about a minute), or
+  //   at once when WAHA sends its `chat.archive` event; one archived here (the Needy label) at once.
+  // - Direct chats only. A regular user (req.campaign) gets only their own customers.
+  app.get('/api/archived-chats',async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    const limit=Number(req.query.limit??20),offset=Number(req.query.offset??0);
+    if(!(Number.isInteger(limit) && limit>=1 && limit<=50 && Number.isInteger(offset) && offset>=0 && offset<=100000))
+      return res.status(400).json({error:'Expected limit 1 to 50 and offset 0 or more.'});
+    try{
+      const account=await access.identity({maxAgeMs:AVAILABILITY_MAX_AGE_MS});
+      if(!account)return res.status(409).json({error:'This WhatsApp number is not connected.'});
+      // As for a campaign: the chat list is started if it is not in memory, and waited for briefly.
+      if(!chats.has(account))await Promise.race([chats.get({stale:true,account}).catch(()=>null),new Promise(done=>setTimeout(done,600).unref?.())]);
+      if(await access.identity()!==account)return res.status(409).json({error:'This WhatsApp number changed. Try again.'});
+      // One entry per customer: a linked-ID chat is filed under its phone when that is known.
+      const seen=new Set(),members=[];
+      for(const {id} of chats.archived(account)){
+        const [digits,kind]=id.split('@');
+        const phone=kind==='lid'?(chats.phoneOfLid(digits) || board.phoneOf(digits)):digits;
+        const key=phone?String(phone):digits+'@lid';
+        if(seen.has(key))continue;
+        seen.add(key);
+        if(req.campaign && !(phone && req.campaign.numbers.has(String(phone))))continue;
+        members.push({key,id,phone:phone?String(phone):null});
+      }
+      const page=members.slice(offset,offset+limit);
+      const rows=chats.rowsOf(page.map(member=>member.id),account);
+      for(const member of page){const lid=/^(\d+)@lid$/.exec(member.id)?.[1];if(lid && member.phone)rows.phones[lid]=member.phone;}
+      res.json({members:page.map(member=>member.key),...rows,total:members.length,count:members.length,next:offset+limit<members.length?offset+limit:null,
+        ...(chats.has(account)?{}:{activityPending:true})});
+    }catch{res.status(502).json({error:'The archived chats could not be loaded.'});}
+  });
   app.get('/api/contacts/name',async(req,res)=>{
     const {contactId}=req.query;
     if(typeof contactId!=='string' || !/^\d{1,20}@(c\.us|lid)$/.test(contactId))
@@ -2644,6 +2680,8 @@ async function createInboxRouter(SESSION){
       for(const event of callEvents)url.searchParams.append('events',event);
       url.searchParams.append('events','message.reaction');
       url.searchParams.append('events','session.status');
+      // A chat moved into or out of WhatsApp's Archived chats (the Chat tab's Archive filter).
+      url.searchParams.append('events','chat.archive');
       url.searchParams.set('x-api-key',process.env.WAHA_API_KEY);
       return url;
     },
@@ -2653,6 +2691,7 @@ async function createInboxRouter(SESSION){
         // on this session is noticed by its account check and starts from nothing.
         phones.invalidate(SESSION);identityAnswer=null;directory.invalidate?.();chats.recheck();photos.reset();board.stale();
       }
+      if(event?.session===SESSION && event.event==='chat.archive')chats.observe(event);
       // Messages and receipts update the shared chat list in place (chat-list.js).
       if(event?.session===SESSION && (event.event==='message' || event.event==='message.ack')){
         chats.observe(event);

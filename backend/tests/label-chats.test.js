@@ -21,6 +21,9 @@ test('a campaign\'s chats come 20 at a time, newest first, without asking WhatsA
   // Chat activity: customer i was last active i minutes ago; linked ID 7001 most recently of all.
   const overview=[...phones.map((p,i)=>({id:p+'@c.us',name:'Customer '+i,_chat:{t:now-60*i},lastMessage:{id:'false_'+p+'@c.us_M'+i,body:'hello '+i,timestamp:now-60*i,fromMe:false,_data:{type:'chat'}}})),
     {id:'7001@lid',name:'Linked one',_chat:{t:now+30},lastMessage:{id:'false_7001@lid_L1',body:'from lid',timestamp:now+30,fromMe:false,_data:{type:'chat'}}}];
+  // WhatsApp keeps these under Archived: customers 3 and 30, the linked-ID chat, and a group.
+  for(const chat of overview)if(['923001000003@c.us','923001000030@c.us','7001@lid'].includes(chat.id))chat._chat.archived=true;
+  overview.push({id:'120363000000000009@g.us',name:'Old group',_chat:{t:now-5,archived:true},lastMessage:{id:'false_120363000000000009@g.us_G1_1@c.us',body:'g',timestamp:now-5,fromMe:false,_data:{type:'chat'}}});
   const asked=[];
   const waha=createServer((req,res)=>{
     const url=new URL(req.url,'http://x'),path=url.pathname;
@@ -111,4 +114,23 @@ test('a campaign\'s chats come 20 at a time, newest first, without asking WhatsA
   assert.deepEqual((await call(ali,'GET','/label-chats/1?all=1')).body.members,['923001000005','923001000030']);
   // A label not given to them: refused.
   assert.equal((await call(ali,'GET','/label-chats/2')).status,403);
+
+  // The Archive filter: the customers WhatsApp keeps under Archived, newest first, from the
+  // same copy (WhatsApp is not asked); the linked-ID chat under its phone; never a group.
+  const asks=asked.length;
+  const filed=await call(boss,'GET','/archived-chats');
+  assert.equal(filed.status,200);
+  assert.deepEqual(filed.body.members,['923009990001','923001000003','923001000030']);
+  assert.deepEqual(filed.body.chats.map(c=>c.id),['7001@lid','923001000003@c.us','923001000030@c.us']);
+  assert.deepEqual([filed.body.total,filed.body.count,filed.body.next,filed.body.phones],[3,3,null,{7001:'923009990001'}]);
+  assert.equal(filed.body.chats[1]._chat.archived,true);
+  const paged=await call(boss,'GET','/archived-chats?limit=2&offset=2');
+  assert.deepEqual([paged.body.members,paged.body.next],[['923001000030'],null]);
+  assert.equal((await call(boss,'GET','/archived-chats?limit=2')).body.next,2);
+  assert.equal(asked.length,asks,'the archived list asks WhatsApp nothing');
+  for(const query of ['?limit=0','?limit=51','?offset=-1','?limit=x'])assert.equal((await call(boss,'GET','/archived-chats'+query)).status,400,query);
+  // A regular user: only their own customers' archived chats. Signed out: refused.
+  const own=await call(ali,'GET','/archived-chats');
+  assert.deepEqual([own.status,own.body.members,own.body.total],[200,['923001000030'],1]);
+  assert.equal((await call('','GET','/archived-chats')).status,401);
 });

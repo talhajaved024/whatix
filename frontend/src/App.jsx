@@ -43,7 +43,7 @@ import { SESSION, markAttended, sendFile, sendImage, sendSeen, sendText, sendVid
 import { isGroupChat, conversationKey, groupConversations, stanzaOf } from "./conversations.js";
 import { mergeHistory, useWahaHistory } from "./waha-history.js";
 import { businessLabels, labelAudience, labelColor, labelRecipients } from "./business-labels.js";
-import { useLabelChats } from "./label-chats.js";
+import { ARCHIVED, useLabelChats } from "./label-chats.js";
 import Dropdown from "./components/Dropdown.jsx";
 import AssignedList from "./components/AssignedList.jsx";
 import WaitingAlerts, {noticeSubject} from "./components/WaitingAlerts.jsx";
@@ -380,6 +380,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const labelId = view.startsWith("label:") ? view.slice(6) : "";
   const [labelFilter,setLabelFilter] = useState("");
   const filterLabel = labelId || labelFilter;
+  // The filter's Archive choice: WhatsApp's archived chats, not a campaign (label-chats.js).
+  const archiveFilter = filterLabel === ARCHIVED;
   const [labels,setLabels] = useState(null);
   const [audience,setAudience] = useState(null);
   const [labelError,setLabelError] = useState("");
@@ -704,6 +706,7 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   const labelReach = restricted && labelTotal != null && labelShown < labelTotal
     ? (labelShown ? labelShown + " of " + chatsWord(labelTotal) + " in this campaign are assigned to you"
       : chatsWord(labelTotal) + (labelTotal === 1 ? " has" : " have") + " this campaign; none are assigned to you")
+    : archiveFilter ? (labelShown ? chatsWord(labelShown) + " archived on WhatsApp" : restricted ? "None of your customers’ chats are archived on WhatsApp" : "No chats are archived on WhatsApp")
     : labelShown + " individual chats";
   const emptyLabelReason = restricted && labelTotal
     ? chatsWord(labelTotal) + (labelTotal === 1 ? " has" : " have") + " this campaign, but none are assigned to you. An admin can assign them on the Assign Contacts tab."
@@ -919,10 +922,13 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
   }
   // Add and remove labels of one chat-list row (a customer by phone, or by linked ID).
   async function changeRowLabels(id,add,remove) {
-    await labelBoard.change(/^\d+$/.test(id) ? {phone:id} : {lid:id.split("@")[0]},add,remove);
+    const answer = await labelBoard.change(/^\d+$/.test(id) ? {phone:id} : {lid:id.split("@")[0]},add,remove);
     // The names' label colours are read again; the list filtered to a campaign follows at once.
     refreshLabels(value => value + 1);
     if (add.includes(filterLabel) || remove.includes(filterLabel)) labelList.adjust(id, add.includes(filterLabel));
+    // A label that archives the chat on WhatsApp ("Needy"): say what WhatsApp did, and list it under Archive.
+    if (answer?.archived === true) { setNotice("Label added. The chat was moved to Archived on WhatsApp."); if (archiveFilter) labelList.adjust(id,true); }
+    else if (answer?.archived === false) setNotice("Label added, but WhatsApp did not move the chat to Archived. Remove the label and add it again, or archive the chat on the phone.");
     setAudience(previous => {
       if (!previous || !Array.isArray(previous.members) || (!add.includes(previous.labelId) && !remove.includes(previous.labelId))) return previous;
       const had = previous.members.includes(id), has = add.includes(previous.labelId);
@@ -1486,10 +1492,11 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
           <label htmlFor="business-label" className="visually-hidden">Campaign</label>
           {/* One row (filter + icon actions) so the chat list starts high in the sidebar. */}
           <div className="label-picker-row">
-            <Dropdown id="business-label" label="Campaign" value={filterLabel} disabled={sending} icon={filterLabel?undefined:"tag"}
-              searchPlaceholder="Search campaigns" onChange={value=>{setLabelFilter(value);openChat(value ? "label:"+value : "");}}
+            <Dropdown id="business-label" label="Campaign" value={filterLabel} disabled={sending} icon={archiveFilter?"archive":filterLabel?undefined:"tag"}
+              searchPlaceholder="Search campaigns" onChange={value=>{setLabelFilter(value);openChat(value && value !== ARCHIVED ? "label:"+value : "");}}
               options={[{value:"",label:"All chats",description:"No campaign filter",icon:"chat"},
-                ...(filterLabel && !labels?.some(item=>item.id===filterLabel) ? [{value:filterLabel,label:"Unavailable campaign"}] : []),
+                {value:ARCHIVED,label:"Archive",description:"Chats archived on WhatsApp",icon:"archive"},
+                ...(filterLabel && !archiveFilter && !labels?.some(item=>item.id===filterLabel) ? [{value:filterLabel,label:"Unavailable campaign"}] : []),
                 ...(labels??[]).map(item=>({value:item.id,label:item.name||"Campaign "+item.id,swatch:labelColor(item)}))]}/>
             <label className="unread-filter" title="Show only unread chats">
               <input type="checkbox" checked={unreadOnly} onChange={event=>setUnreadOnly(event.target.checked)}/>Unread
@@ -1497,7 +1504,8 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
             <button type="button" className="label-tool" aria-label="Manage campaigns" title="Manage campaigns" disabled={sending} onPointerEnter={ManageLabels.preload} onFocus={ManageLabels.preload} onClick={()=>setManagingLabels(true)}><Icon name="sliders" size={17}/></button>
             <button type="button" className="label-tool" aria-label="Refresh campaigns" title="Refresh campaigns" disabled={sending} onClick={()=>refreshLabels(value=>value+1)}><Icon name="refresh" size={17}/></button>
           </div>
-          {labelError ? <small className="error" role="alert">{labelError}</small>
+          {archiveFilter ? (labelList.error ? <small className="error" role="alert">{labelList.error}</small> : <small role="status">{!filterLoaded ? "Loading chats…" : labelReach}</small>)
+            : labelError ? <small className="error" role="alert">{labelError}</small>
             : !labels ? <small role="status">Loading campaigns…</small>
             : !labels.length ? <small role="status">Create a campaign (a WhatsApp Business label), add your chats to it, then refresh here.</small>
             : filterLabel && (labelList.error ? <small className="error" role="alert">{labelList.error}</small>
@@ -1541,9 +1549,9 @@ export default function App({onLogout,nav,panel,role,username,fullName,onShowCha
           })}
           {(unreadOnly || split) && !chatRows.length && !remote.loading && !morePages && !(filterLabel && !filterLoaded)
             && (!unreadOnly || (reads.enabled !== null && loaded && (!restricted || assignedNumbers) && (!listTabs || split))) &&
-            <p className="chat-tab-empty" role="status">{unreadOnly ? "No unread chats" : listTab === "assigned" ? "No assigned chats" : "Every customer here is assigned"}{filterLabel ? " in this campaign." : "."}</p>}
+            <p className="chat-tab-empty" role="status">{unreadOnly ? "No unread chats" : listTab === "assigned" ? "No assigned chats" : "Every customer here is assigned"}{archiveFilter ? " in the archive." : filterLabel ? " in this campaign." : "."}</p>}
           {remote.loading && !remote.directory.size && <ListLoader rows={threads.size ? 3 : 7} label="Loading chats…"/>}
-          {filterLabel && !filterLoaded && !labelList.error && <ListLoader rows={5} label="Loading the campaign’s chats…"/>}
+          {filterLabel && !filterLoaded && !labelList.error && <ListLoader rows={5} label={archiveFilter ? "Loading the archived chats…" : "Loading the campaign’s chats…"}/>}
           {!remote.loading && (moreRows || morePages) && <MoreChats onMore={showMoreChats}
             busy={!moreRows && pager.loadingMore} error={moreRows ? "" : pager.moreError} progress={Math.min(rowLimit,chatRows.length)}/>}
         </nav>{remote.error &&<div className="error" role="status">{remote.error}<button type="button" onClick={remote.retry}>Retry history sync</button></div>}{storageError && <small className="error" role="alert">{storageError}</small>}

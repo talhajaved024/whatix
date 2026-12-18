@@ -62,6 +62,8 @@ const shown=(chat,rows)=>listed.test(idOf(chat)) &&
   (!isSystemRow(chat.lastMessage) || !Array.isArray(rows) || rows.some(row=>!isSystemRow(row)));
 // When the chat was pinned in WhatsApp itself (seconds), or 0: not pinned there.
 export const phonePin=chat=>{const inner=chat?._chat;return Number(inner?.pin)>0?Number(inner.pin):inner?.pinned===true?1:0;};
+// Whether WhatsApp keeps the chat under Archived.
+export const isArchived=chat=>chat?._chat?.archived===true;
 // When a chat was last active, in seconds.
 const activity=chat=>Math.max(Number(chat?._chat?.t)||0,Number(chat?.lastMessage?.timestamp)||0);
 
@@ -120,7 +122,8 @@ export function slimChat(chat){
   // pin / pinned: whether the chat is pinned in WhatsApp itself (on the phone), as the
   // engine reports it (WEBJS: pin, the time it was pinned; others: pinned). Read only:
   // WAHA has no way to pin a chat. The browser lists these chats first (10 December 2026).
-  const inner=pick(chat._chat,['t','name','pin','pinned']);
+  // archived: the chat is in WhatsApp's Archived chats (WEBJS; the Chat tab's Archive filter).
+  const inner=pick(chat._chat,['t','name','pin','pinned','archived']);
   if(inner)row._chat=inner;
   return row;
 }
@@ -304,7 +307,7 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
       changed=false;
       for(const chat of rows){
         const known=current.index.get(idOf(chat));
-        if(!known || messageKey(known.lastMessage)!==messageKey(chat.lastMessage) || (known.name??null)!==(chat.name??null) || phonePin(known)!==phonePin(chat))changed=true;
+        if(!known || messageKey(known.lastMessage)!==messageKey(chat.lastMessage) || (known.name??null)!==(chat.name??null) || phonePin(known)!==phonePin(chat) || isArchived(known)!==isArchived(chat))changed=true;
         fresh.push(chat);
       }
       offset+=rows.length;
@@ -324,7 +327,7 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
       ids.add(id);
       const row=slimChat(chat),known=current.index.get(id);
       // A live message placed while this was read is newer than what WAHA said.
-      if(known && activity(known)>activity(row))moved.push({...row,lastMessage:known.lastMessage,_chat:{...known._chat,pin:row._chat?.pin,pinned:row._chat?.pinned}});
+      if(known && activity(known)>activity(row))moved.push({...row,lastMessage:known.lastMessage,_chat:{...known._chat,pin:row._chat?.pin,pinned:row._chat?.pinned,archived:row._chat?.archived}});
       else top.push(row);
     }
     // WAHA's whole list fitted in what was read: that is the list (deleted chats go).
@@ -361,11 +364,24 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
     current.rows=[row,...current.rows.filter(item=>item!==known)];
     current.index.set(chatId,row);
   }
+  // A chat was archived or taken out of the archive: its row says so at once (the next check
+  // of the list reads it from WhatsApp anyway).
+  function setArchived(chatId,flag){
+    const current=list,known=current?.index.get(chatId);
+    if(!known || isArchived(known)===!!flag)return;
+    const row={...known,_chat:{...known._chat,archived:!!flag}};
+    const at=current.rows.indexOf(known);
+    if(at>=0)current.rows[at]=row;
+    current.index.set(chatId,row);
+    version++;
+  }
   // A WAHA event of this number (server.js upstream hub).
   function observe(event){
     const msg=event?.payload;
     if(!msg || typeof msg!=='object')return;
     const chatId=msg.fromMe?msg.to:msg.from;
+    // WhatsApp moved a chat into or out of Archived (payload {id, archived}).
+    if(event.event==='chat.archive'){if(typeof msg.id==='string' && typeof msg.archived==='boolean')setArchived(msg.id,msg.archived);return;}
     if(event.event==='message'){version++;place(chatId,msg);return;}
     if(event.event!=='message.ack' || !list)return;
     // A receipt for a chat's last message: its ticks in the preview.
@@ -543,5 +559,19 @@ export function chatList({base,session,headers,ttlMs=15000,checkMs=60000,fullMs=
     }
     return {chats,recent,phones:phonesOf(chats)};
   }
-  return {get,groups,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor,lastActive,lastActiveChat,has,rowsOf,version:()=>version};
+  // The customers' chats WhatsApp keeps under Archived, from the list in memory (never a WAHA
+  // request): [{id, at}], direct chats the browser would list, newest activity first.
+  function archived(account){
+    if(!has(account))return [];
+    const out=[];
+    for(const chat of list.rows){
+      if(!isArchived(chat))continue;
+      const id=idOf(chat);
+      if(!/^\d+@(?:c\.us|lid)$/.test(id))continue;
+      if(!shown(chat,isSystemRow(chat.lastMessage)?noticeFor(chat):null))continue;
+      out.push({id,at:timeOf(chat)||0});
+    }
+    return out.sort((a,b)=>b.at-a.at);
+  }
+  return {get,groups,page,observe,sent,watch,recheck,reset,phoneOfLid,idsFor,lastActive,lastActiveChat,has,rowsOf,archived,setArchived,version:()=>version};
 }

@@ -19,6 +19,10 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import {authorizedFetch} from "./auth.js";
 
 export const PAGE = 20;
+// The filter's "Archive" choice (18 December 2026): not a campaign, but the customers whose
+// chat WhatsApp keeps under Archived (backend /api/archived-chats, the same answer shape).
+// The value can never be a label's ID (those are letters, digits, _ and -).
+export const ARCHIVED = "@archived";
 const REFRESH = 60000, SOON = 2000, SOON_MAX = 5;
 // guessed: the list so far was read before the server knew every chat's time (just after
 // it started), so its order may be off: the next read of the first page replaces it.
@@ -34,9 +38,9 @@ export function useLabelChats(labelId, take, revision = 0) {
     const controller = new AbortController(), {signal} = controller;
     let timer = null, soon = 0;
     async function read(offset) {
-      const response = await authorizedFetch("/api/label-chats/" + encodeURIComponent(labelId) + "?limit=" + PAGE + "&offset=" + offset, {cache:"no-store",signal});
+      const response = await authorizedFetch((labelId === ARCHIVED ? "/api/archived-chats" : "/api/label-chats/" + encodeURIComponent(labelId)) + "?limit=" + PAGE + "&offset=" + offset, {cache:"no-store",signal});
       const body = await response.json().catch(() => null);
-      if (!response.ok || !Array.isArray(body?.members)) throw new Error(typeof body?.error === "string" ? body.error : "The campaign’s chats could not be loaded (HTTP " + response.status + ").");
+      if (!response.ok || !Array.isArray(body?.members)) throw new Error(typeof body?.error === "string" ? body.error : (labelId === ARCHIVED ? "The archived chats" : "The campaign’s chats") + " could not be loaded (HTTP " + response.status + ").");
       signal.throwIfAborted();
       take({chats:body.chats ?? [],recent:body.recent,phones:body.phones});
       return body;

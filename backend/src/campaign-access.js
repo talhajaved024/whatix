@@ -88,7 +88,7 @@ export function campaignAccess({session,base,headers,store,requirements,primary,
       const get=method==='GET',post=method==='POST';
       const check=async id=>(await allowed(access,id))?next():res.sendStatus(403);
       // /label-board answers a regular user with their own labels and customers only (label-board.js boardView).
-      if(get && ['/inbox-availability','/campaign-contacts','/incoming-text','/business-labels/history-changes','/label-board'].includes(path))return next();
+      if(get && ['/inbox-availability','/campaign-contacts','/incoming-text','/business-labels/history-changes','/label-board','/archived-chats'].includes(path))return next();   // /archived-chats answers their own customers only
       // /label-chats/:label (the Chat tab's campaign filter): a label they may use; the route answers their own customers only.
       const labelChats=get && /^\/label-chats\/([\w-]+)$/.exec(path);
       if(labelChats)return labelAllowed(access,labelChats[1])?next():res.sendStatus(403);
